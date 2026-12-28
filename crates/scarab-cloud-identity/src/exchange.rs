@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::signing::CredentialStep;
-use crate::{CloudIdentityError, CloudIdentityId, CloudIdentityName};
+use crate::{CloudIdentityError, CloudIdentityId, CloudIdentityName, CloudIdentityTargetName};
 
 /// How long an exchange is open: long enough for a plugin to make a key,
 /// have it signed and call the cloud once, and no longer.
@@ -165,10 +165,14 @@ pub struct StepCredentialExchange {
     pub installation_id: String,
     pub identity_id: CloudIdentityId,
     pub identity_name: CloudIdentityName,
+    /// The identity's target the certificate is for, which it names. `None`
+    /// for an identity with no targets.
+    pub target: Option<CloudIdentityTargetName>,
     /// The Step the certificate is for: its org, Project, Environment (or
     /// none), Run, Attempt and Step.
     pub step: CredentialStep,
-    /// The identity's settings when the exchange started: what the exchange
+    /// The identity's settings, its target's when it has targets, when the
+    /// exchange started: what the exchange
     /// rules' `setting` bindings resolve to.
     pub settings: Map<String, Value>,
     /// The certificate core signed for the exchange, as DER; `None` until

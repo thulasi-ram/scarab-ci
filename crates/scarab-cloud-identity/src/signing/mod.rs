@@ -19,6 +19,7 @@ pub use certificate::{ca_certificate, CertificateAuthority, SignedCertificate};
 pub use token::{SignedToken, TokenIssuer, TokenKeys, TOKEN_LIFETIME_SECS};
 
 use scarab_project::EnvironmentId;
+use token::TokenDestination;
 
 use crate::{
     CloudIdentity, CloudIdentityForm, CLOUD_IDENTITY_ID_PREFIX, CLOUD_IDENTITY_ID_RANDOM_CHARS,
@@ -134,7 +135,9 @@ impl CloudIdentitySigner {
         }
     }
 
-    /// A token for `step` as `identity`, which must be a `token` identity,
+    /// A token for `step` as `identity`, which must be a `token` identity
+    /// whose target, if it has targets, is chosen
+    /// ([`CloudIdentityService::for_target`](crate::CloudIdentityService::for_target)),
     /// issued at `now` (unix seconds) with the token id `jti`.
     pub fn sign_token(
         &self,
@@ -145,12 +148,25 @@ impl CloudIdentitySigner {
     ) -> Result<SignedToken, SigningError> {
         let audience = identity.service.audience().ok_or_else(|| {
             SigningError::Refused(format!(
-                "cloud identity `{}` is a certificate identity; it gets no token",
-                identity.name
+                "cloud identity `{}` gets no token: {}",
+                identity.name,
+                match identity.form() {
+                    CloudIdentityForm::Certificate => "it is a certificate identity",
+                    CloudIdentityForm::Token => "it has targets, and none is chosen",
+                }
             ))
         })?;
-        self.tokens
-            .sign(&self.issuer, &identity.id, audience, step, now, jti)
+        self.tokens.sign(
+            &self.issuer,
+            &identity.id,
+            TokenDestination {
+                audience,
+                target: identity.service.target(),
+            },
+            step,
+            now,
+            jti,
+        )
     }
 
     /// A certificate for `step` as `identity`, which must be a
@@ -171,24 +187,39 @@ impl CloudIdentitySigner {
                 identity.name
             )));
         }
-        self.ca.sign_leaf(&identity.id, step, csr_der, now, serial)
+        if !identity.service.target_names().is_empty() {
+            return Err(SigningError::Refused(format!(
+                "cloud identity `{}` gets no certificate: it has targets, and none is chosen",
+                identity.name
+            )));
+        }
+        self.sign_certificate_for(
+            &identity.id,
+            identity.service.target(),
+            step,
+            csr_der,
+            now,
+            serial,
+        )
     }
 
-    /// A certificate for `step` as the `certificate` identity `identity`,
-    /// for the key of the CSR `csr_der`, as
+    /// A certificate for `step` as the `certificate` identity `identity`, with
+    /// the target `target` of it (`None` for one with no targets), for the key of the CSR `csr_der`, as
     /// [`sign_certificate`](Self::sign_certificate) signs one. For a step
     /// credential exchange, which core starts only for a `certificate`
-    /// identity and which holds the identity's id and the Step, not the
-    /// whole identity.
+    /// identity and which holds the identity's id, its target and the Step,
+    /// not the whole identity.
     pub fn sign_certificate_for(
         &self,
         identity: &crate::CloudIdentityId,
+        target: Option<&crate::CloudIdentityTargetName>,
         step: &CredentialStep,
         csr_der: &[u8],
         now: i64,
         serial: [u8; 16],
     ) -> Result<SignedCertificate, SigningError> {
-        self.ca.sign_leaf(identity, step, csr_der, now, serial)
+        self.ca
+            .sign_leaf(identity, target, step, csr_der, now, serial)
     }
 
     /// The CA certificate that signs every leaf, as DER: the chain a

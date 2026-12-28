@@ -56,6 +56,7 @@ fn step(id: &str) -> Step {
         secrets: strings(&[]),
         env_secrets: None,
         identities: None,
+        identity_targets: None,
         placement_profiles: strings(&[]),
         deploy: false,
         forge_token: Some(ForgeToken::Read),

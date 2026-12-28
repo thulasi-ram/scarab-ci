@@ -10,9 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
+use base64::Engine;
 use serde_json::{json, Value};
 
-use scarab_cloud_identity::{CloudIdentity, CloudIdentityStore, LibraryLimit};
+use scarab_cloud_identity::{
+    CloudIdentity, CloudIdentityForm, CloudIdentityService, CloudIdentityStore, LibraryLimit,
+};
 use scarab_engine::ports::ExecState;
 use scarab_engine::{RunStatus, StepStatus, MAX_DELIVERY_ATTEMPTS};
 use scarab_plugin::{PluginConnection, PluginStore};
@@ -155,6 +158,88 @@ async fn each_identity_goes_to_its_own_region() {
     assert_eq!(stack.journaled().await, [delivered(EU), delivered(US)]);
 }
 
+/// An identity with two targets, and a Step that names one: the plugin is
+/// told that target's settings and no other's, the certificate names it, and
+/// the broker refuses the plugin a request for the other target's role. The
+/// Run page says which target the Step was given.
+///
+/// Kills: an exchange, or its binding on the broker, that has the settings of
+/// every target, with which a Step for `data` gets a session in `web`; a
+/// certificate a cloud's rule cannot tell from the other target's.
+#[tokio::test]
+async fn an_exchange_is_for_the_target_the_step_names() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    let settings_of = |role: &str| json!({"role": role, "trust_anchor": TRUST_ANCHOR});
+    let deploy = CloudIdentity {
+        service: CloudIdentityService::with_targets(
+            CloudIdentityForm::Certificate,
+            Some("cloud".into()),
+            json!({"data": settings_of("role/data"), "web": settings_of("role/web")}),
+        )
+        .unwrap(),
+        ..identity(1, "deploy", "cloud", settings())
+    };
+    stack.define(&deploy).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    stack.plugin_does(move |core| {
+        let record = record.clone();
+        async move {
+            let (leaf, expires_at) = core.sign().await;
+            let mut other = core.declared_body();
+            other["roleArn"] = json!("role/web");
+            let refused = core.send(&leaf, &other, &[]).await.status();
+            let session = core.send(&leaf, &core.declared_body(), &[]).await;
+            let statuses = [refused, session.status()];
+            record.lock().unwrap().push((statuses, leaf));
+            gives(&session.text().await.unwrap(), expires_at)
+        }
+    });
+    let run = stack.push("{ name: deploy, target: data }").await;
+    stack.backend.script_outcome(ExecState::Succeeded);
+    stack.launch(&run).await;
+
+    let asked = stack.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["settings"], settings_of("role/data"));
+    let (statuses, leaf) = seen.lock().unwrap().pop().expect("one exchange");
+    assert_eq!(statuses, [StatusCode::FORBIDDEN, StatusCode::OK]);
+    let roles: Vec<Value> = stack
+        .cloud
+        .seen()
+        .iter()
+        .map(|body| body["roleArn"].clone())
+        .collect();
+    assert_eq!(roles, ["role/data"]);
+    let leaf = base64::engine::general_purpose::STANDARD
+        .decode(leaf)
+        .unwrap();
+    let (_, leaf) = x509_parser::parse_x509_certificate(&leaf).unwrap();
+    let uid: Vec<&str> = leaf
+        .subject()
+        .iter_attributes()
+        .filter(|a| a.attr_type().to_id_string() == "0.9.2342.19200300.100.1.1")
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(uid, ["data"]);
+
+    let (_, launched) = stack.launched(&run).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    assert_eq!(admitted.len(), 1);
+    let given = format!(
+        r#""cloud_identities":[{{"name":"deploy","id":"{}","target":"data"}}]"#,
+        deploy.id
+    );
+    let page = stack.page(&run).await;
+    assert!(page.contains(&given), "{page}");
+    assert!(!page.contains("role/data"), "settings: {page}");
+    stack.cleanup().await;
+}
+
 /// The host is the one of the settings the exchange started with. During an
 /// exchange that started for the EU: the plugin asks for another `Host`; the
 /// identity moves to another region; the connection is bound to a template
@@ -198,7 +283,7 @@ async fn nothing_during_an_exchange_moves_its_host() {
         let (seen, pg, moved) = (seen.clone(), pg.clone(), moved.clone());
         async move {
             let (leaf, _) = core.sign().await;
-            assert!(pg.update_cloud_identity(&moved, None).await.unwrap());
+            assert!(pg.update_cloud_identity(&moved, &moved).await.unwrap());
             let sent = core.send(&leaf, &signed_body(&core), &[]).await;
             seen.lock().unwrap().push(sent.status());
             refuses(WORDS)
@@ -210,7 +295,7 @@ async fn nothing_during_an_exchange_moves_its_host() {
         updated_at: 3,
         ..deploy
     };
-    assert!(stack.pg.update_cloud_identity(&back, None).await.unwrap());
+    assert!(stack.pg.update_cloud_identity(&back, &back).await.unwrap());
 
     let (seen, pg) = (statuses.clone(), stack.pg.clone());
     stack.plugin_does(move |core| {
@@ -822,11 +907,11 @@ async fn an_identity_limited_to_a_library_asks_its_plugin_nothing_for_another_st
             source: "github.com/acme/libs//image.yaml".into(),
             repository_id: 100,
         }),
-        ..deploy
+        ..deploy.clone()
     };
     assert!(stack
         .pg
-        .update_cloud_identity(&limited, None)
+        .update_cloud_identity(&limited, &deploy)
         .await
         .unwrap());
     stack.launch(&run).await;

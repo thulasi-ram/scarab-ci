@@ -18,10 +18,10 @@ use std::collections::BTreeSet;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_cloud_identity::{
-    CloudIdentity, CloudIdentityError, CloudIdentityForm, CloudIdentityId, CloudIdentityName,
-    CloudIdentityService, LibraryLimit,
+    target_changes, CloudIdentity, CloudIdentityError, CloudIdentityForm, CloudIdentityId,
+    CloudIdentityName, CloudIdentityService, LibraryLimit,
 };
 use scarab_engine::DbError;
 use scarab_identity::{Action, Principal};
@@ -36,6 +36,7 @@ use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_org, stored_project_name};
 use crate::state::AppState;
+use crate::step_up::GuardCtx;
 
 /// How a Step receives an identity's credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -98,6 +99,15 @@ pub struct CreateCloudIdentityRequest {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub settings: Option<serde_json::Value>,
+    /// The identity's targets, 1 to 32: an object of a target's name (the rule
+    /// of `name`) to what it has, a `certificate` identity's plugin settings
+    /// (each checked as `settings` is) or a `token` one's
+    /// `{"audience": "..."}`. A Step then names the target it gets
+    /// credentials for. `audience` and `settings` are left out: each target
+    /// has its own. `null` or left out: an identity with no targets.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub targets: Option<serde_json::Value>,
     /// Limit the identity to the Steps of one installed library. `null` or
     /// left out: any Step that asks for it may have it.
     #[serde(default)]
@@ -147,18 +157,44 @@ impl CreateCloudIdentityRequest {
         }
         Ok((
             CloudIdentityName::parse(&self.name)?,
-            CloudIdentityService::new(
+            service_of(
                 self.form.into(),
                 self.audience.clone(),
                 self.plugin.clone(),
                 self.settings.clone(),
+                self.targets.clone(),
             )?,
         ))
     }
 }
 
+/// The service of a `form` identity from a request's parts. One with targets
+/// has its audience or its settings in each target, so a request that has them
+/// beside `targets` too is refused, not read in part.
+fn service_of(
+    form: CloudIdentityForm,
+    audience: Option<String>,
+    plugin: Option<String>,
+    settings: Option<serde_json::Value>,
+    targets: Option<serde_json::Value>,
+) -> Result<CloudIdentityService, CloudIdentityError> {
+    let Some(targets) = targets else {
+        return CloudIdentityService::new(form, audience, plugin, settings);
+    };
+    let has_settings = settings
+        .is_some_and(|s| !(s.is_null() || s.as_object().is_some_and(serde_json::Map::is_empty)));
+    if audience.is_some() || has_settings {
+        return Err(CloudIdentityError::Invalid(
+            "an identity with `targets` has an audience or settings in each target; leave \
+             `audience` and `settings` out"
+                .into(),
+        ));
+    }
+    CloudIdentityService::with_targets(form, plugin, targets)
+}
+
 /// `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
-/// audience, plugin, settings and library limit, under the rules of its form. Another key
+/// audience, plugin, settings, targets and library limit, under the rules of its form. Another key
 /// (`name`, `form`, `project`, `environment`) is 400, naming it.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +206,14 @@ pub struct UpdateCloudIdentityRequest {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub settings: Option<serde_json::Value>,
+    /// Every target the identity has from now on, as in the request that
+    /// defines one, or `null` for none. An identity that has targets is
+    /// changed only by a request that has this field: left out, the request
+    /// is refused with 400, so a client that does not know of them cannot
+    /// remove them.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(value_type = Option<Object>)]
+    pub targets: Option<Option<serde_json::Value>>,
     /// The one library whose Steps may have the identity, or `null` for any
     /// Step. An identity that has a limit is changed only by a request that
     /// has this field: left out, the request is refused with 400, so a client
@@ -228,8 +272,13 @@ pub struct CloudIdentityDto {
     pub form: CloudIdentityFormDto,
     pub audience: Option<String>,
     pub plugin: Option<String>,
+    /// Empty for an identity with targets.
     #[schema(value_type = Object)]
     pub settings: serde_json::Value,
+    /// Its targets, by name: each one's plugin settings, or
+    /// `{"audience": "..."}` for a `token` identity. `null` for none.
+    #[schema(value_type = Option<Object>)]
+    pub targets: Option<serde_json::Value>,
     /// The one library whose Steps may have it; `null` for any Step.
     pub only_library: Option<LibraryLimitDto>,
     /// Unix ms.
@@ -260,6 +309,7 @@ impl CloudIdentityDto {
             audience: service.audience().map(str::to_string),
             plugin: service.plugin().map(str::to_string),
             settings: service.settings(),
+            targets: service.targets(),
             only_library: identity.only_library.as_ref().map(|l| LibraryLimitDto {
                 source: l.source.clone(),
                 repository_id: l.repository_id,
@@ -291,8 +341,9 @@ impl CloudIdentityDto {
 
 /// A `certificate` identity's settings checked against the settings its
 /// plugin's manifest declares (ADR-0090): the plugin must be installed in
-/// `org` and approved to provide step credentials. A `token` identity has
-/// none to check.
+/// `org` and approved to provide step credentials. The settings of each of its
+/// targets are checked, and the refusal names the target. A `token` identity
+/// has none to check.
 async fn check_plugin_settings(
     st: &AppState,
     org: &str,
@@ -317,13 +368,44 @@ async fn check_plugin_settings(
         .filter(|i| i.manifest.provides_step_credentials())
         .and_then(|i| i.manifest.step_credential())
         .ok_or_else(not_serving)?;
-    let settings = match service.settings() {
-        serde_json::Value::Object(map) => map,
-        _ => serde_json::Map::new(),
+    let check = |settings: serde_json::Value| {
+        let settings = match settings {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        registration
+            .check_identity_settings(&settings)
+            .map_err(|e| format!("settings: {e}"))
     };
-    registration
-        .check_identity_settings(&settings)
-        .map_err(|e| ApiError::BadRequest(format!("settings: {e}")))
+    match service.targets() {
+        Some(serde_json::Value::Object(targets)) => {
+            for (target, settings) in targets {
+                check(settings)
+                    .map_err(|e| ApiError::BadRequest(format!("target `{target}`: {e}")))?;
+            }
+            Ok(())
+        }
+        _ => check(service.settings()).map_err(ApiError::BadRequest),
+    }
+}
+
+/// Say in the operation's audit record which targets it adds, changes and
+/// removes, by name. The guard writes the record once the handler answers.
+fn note_target_changes(
+    guard: &GuardCtx,
+    was: Option<&CloudIdentityService>,
+    now: Option<&CloudIdentityService>,
+) {
+    let changes = target_changes(was, now);
+    for (key, names) in [
+        ("targets_added", changes.added),
+        ("targets_changed", changes.changed),
+        ("targets_removed", changes.removed),
+    ] {
+        if !names.is_empty() {
+            guard.note_completed(key, names.into());
+        }
+    }
 }
 
 /// The limit `asked` sets: its repository is the one the org's installed
@@ -558,7 +640,7 @@ pub(crate) async fn list_cloud_identities(
     summary = "Define a cloud identity",
     responses(
         (status = 201, body = CloudIdentityDto, description = "defined"),
-        (status = 400, description = "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"),
+        (status = 400, description = "a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "cloud identities not configured"),
         (status = 409, description = "no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
@@ -566,6 +648,7 @@ pub(crate) async fn list_cloud_identities(
 )]
 pub(crate) async fn create_cloud_identity(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
     StrictJson(req): StrictJson<CreateCloudIdentityRequest>,
@@ -638,6 +721,7 @@ pub(crate) async fn create_cloud_identity(
         insert,
     )
     .await?;
+    note_target_changes(&guard, None, Some(&identity.service));
     Ok((
         StatusCode::CREATED,
         Json(CloudIdentityDto::read(&st, &identity).await?),
@@ -668,11 +752,11 @@ pub(crate) async fn get_cloud_identity(
     Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
-/// Change a cloud identity's audience, plugin, settings and library limit,
+/// Change a cloud identity's audience, plugin, settings, targets and library limit,
 /// under the rules of its form. Needs a step-up, and Administer on its Project for Project
 /// scope or on the Org for any other.
 ///
-/// Only these four change. Its scope, name and form are fixed: to move
+/// Only these five change. Its scope, name and form are fixed: to move
 /// it to another scope, create a new identity there, which gets a new id,
 /// so the cloud's trust rule has to be changed on purpose to trust it.
 #[utoipa::path(
@@ -686,14 +770,15 @@ pub(crate) async fn get_cloud_identity(
     summary = "Change a cloud identity",
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
-        (status = 400, description = "no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
+        (status = 400, description = "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured"),
-        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since")
+        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them")
     )
 )]
 pub(crate) async fn update_cloud_identity(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
     StrictJson(req): StrictJson<UpdateCloudIdentityRequest>,
@@ -701,12 +786,31 @@ pub(crate) async fn update_cloud_identity(
     let (mut identity, _) =
         authorized_identity(&st, &headers, IdentityAccess::Write, &org, &id).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
-    identity.service =
-        CloudIdentityService::new(identity.form(), req.audience, req.plugin, req.settings)
-            .map_err(identity_err)?;
+    if req.targets.is_none() && !identity.service.target_names().is_empty() {
+        let names: Vec<String> = identity
+            .service
+            .target_names()
+            .iter()
+            .map(|t| format!("`{t}`"))
+            .collect();
+        return Err(ApiError::BadRequest(format!(
+            "this identity has targets ({}); send `targets` with every one it keeps, or `null` \
+             to make it an identity with none",
+            names.join(", ")
+        )));
+    }
+    let service = service_of(
+        identity.form(),
+        req.audience,
+        req.plugin,
+        req.settings,
+        req.targets.flatten(),
+    )
+    .map_err(identity_err)?;
+    let read = identity.clone();
+    identity.service = service;
     check_plugin_settings(&st, &org, &identity.service).await?;
-    let was = identity.only_library.take();
-    identity.only_library = match (req.only_library, &was) {
+    identity.only_library = match (req.only_library, &read.only_library) {
         (Some(Some(asked)), was) => Some(library_limit(&st, &org, asked, was.as_ref()).await?),
         (Some(None), _) | (None, None) => None,
         (None, Some(limit)) => {
@@ -719,22 +823,25 @@ pub(crate) async fn update_cloud_identity(
     };
     identity.updated_at = st.clock.now().await.0;
     let updated = store
-        .update_cloud_identity(&identity, was.as_ref())
+        .update_cloud_identity(&identity, &read)
         .await
         .map_err(identity_err)?;
     if !updated {
-        // Deleted, or its limit changed, since it was read.
+        // Deleted, or its limit or its targets changed, since it was read.
         let now = store
             .cloud_identity(&org, &identity.id)
             .await
             .map_err(identity_err)?;
         return Err(match now {
             Some(_) => ApiError::Conflict(
-                "the library this identity is limited to changed since; read it again".into(),
+                "someone changed this identity's targets or the library it is limited to since it \
+                 was read; reload it and make the change again"
+                    .into(),
             ),
             None => ApiError::NotFound,
         });
     }
+    note_target_changes(&guard, Some(&read.service), Some(&identity.service));
     Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
@@ -757,6 +864,7 @@ pub(crate) async fn update_cloud_identity(
 )]
 pub(crate) async fn delete_cloud_identity(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
@@ -768,6 +876,7 @@ pub(crate) async fn delete_cloud_identity(
         .await
         .map_err(identity_err)?
     {
+        note_target_changes(&guard, Some(&identity.service), None);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)

@@ -44,6 +44,28 @@ fn identity(form: CloudIdentityForm) -> CloudIdentity {
     }
 }
 
+/// [`identity`] with the targets `data` and `web`, `data` chosen.
+fn identity_for_data(form: CloudIdentityForm) -> CloudIdentity {
+    let (plugin, targets) = match form {
+        CloudIdentityForm::Token => (
+            None,
+            serde_json::json!({
+                "data": {"audience": "sts.example"},
+                "web": {"audience": "web.example"}
+            }),
+        ),
+        CloudIdentityForm::Certificate => (
+            Some("aws".into()),
+            serde_json::json!({"data": {"role": "data"}, "web": {"role": "web"}}),
+        ),
+    };
+    let service = CloudIdentityService::with_targets(form, plugin, targets).unwrap();
+    CloudIdentity {
+        service: service.for_target(Some("data")).unwrap(),
+        ..identity(form)
+    }
+}
+
 fn step(environment: Option<CredentialEnvironment>) -> CredentialStep {
     CredentialStep {
         org: "acme".into(),
@@ -110,7 +132,8 @@ fn verified_claims(token: &str, jwks: &serde_json::Value) -> serde_json::Value {
 /// with the Environment by id. Kills: a `sub` that is the name (guessable,
 /// and the same for a new identity of the name), the Environment by name
 /// (a new `prod` would inherit trust), a longer lifetime, a repository id
-/// that is a number.
+/// that is a number, a target's name in a token of an identity with none, or
+/// missing from one of an identity that has them.
 #[test]
 fn a_token_names_the_identity_and_the_environment_id() {
     let signer = signer(&rsa_pem(2048));
@@ -149,6 +172,21 @@ fn a_token_names_the_identity_and_the_environment_id() {
         claims["jti"],
         "each token has its own id"
     );
+
+    let for_data = signer
+        .sign_token(
+            &identity_for_data(CloudIdentityForm::Token),
+            &step(Some(prod())),
+            NOW,
+            [3; 16],
+        )
+        .unwrap();
+    let of_data = verified_claims(&for_data.jwt, &signer.trust().jwks);
+    assert_eq!(
+        of_data["sub"], claims["sub"],
+        "one subject for every target"
+    );
+    assert_eq!(of_data["scarab"]["target"], "data");
 }
 
 /// With no Environment the claim is `none` and no name is sent; with no
@@ -243,7 +281,8 @@ fn a_bad_token_key_file_is_refused_without_its_bytes() {
 /// certificate that cannot sign others; and it verifies against the CA.
 /// What the CSR asked for (its subject, a name, CA:true) is ignored.
 /// Kills: a leaf that copies the CSR's subject or extensions (a Step could
-/// name itself anything), the Environment by name, a CA leaf.
+/// name itself anything), the Environment by name, a CA leaf, a UID for an
+/// identity with no targets, or none for one that has them.
 #[test]
 fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     let signer = signer(&rsa_pem(2048));
@@ -284,6 +323,29 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     assert_eq!(
         strings(&mut subject.iter_state_or_province()),
         ["9007199254740993"]
+    );
+    let uid = |leaf: &X509Certificate| {
+        let is_uid = |a: &&AttributeTypeAndValue| {
+            a.attr_type().to_id_string() == "0.9.2342.19200300.100.1.1"
+        };
+        strings(&mut leaf.subject().iter_attributes().filter(is_uid))
+    };
+    assert!(uid(&leaf).is_empty());
+    let for_data = signer
+        .sign_certificate(
+            &identity_for_data(CloudIdentityForm::Certificate),
+            &step(Some(prod())),
+            csr.der(),
+            NOW,
+            [0xac; 16],
+        )
+        .unwrap();
+    let (_, of_data) = parse_x509_certificate(&for_data.der).unwrap();
+    assert_eq!(uid(&of_data), ["data"]);
+    assert_eq!(
+        strings(&mut of_data.subject().iter_common_name()),
+        [id.id.as_str()],
+        "one subject for every target"
     );
     assert_eq!(leaf.validity().not_before.timestamp(), NOW - 60);
     assert_eq!(leaf.validity().not_after.timestamp(), NOW + 300);

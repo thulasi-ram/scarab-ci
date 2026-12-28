@@ -35,6 +35,11 @@ policy_struct! {
         /// Absent from inputs recorded before it existed, so a rule reads it
         /// as `has(step.identities) && 'NAME' in step.identities`.
         pub identities: Option<Capped<String, MAX_IDENTITIES>>,
+        /// The target of each cloud identity the Step names one for, as
+        /// `<identity>/<target>`, such as `ecr-push/data`. Absent from inputs
+        /// recorded before it existed, so a rule reads it as
+        /// `has(step.identity_targets) && 'NAME/TARGET' in step.identity_targets`.
+        pub identity_targets: Option<Capped<String, MAX_IDENTITIES>>,
         pub forge_token: Option<ForgeToken>,
         /// The sandbox the Step asks for (`security.sandbox`), e.g.
         /// `rootless-buildkit`. Absent when it asks for none, and from

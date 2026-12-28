@@ -87,6 +87,8 @@ pub struct SecretInjectingExecutor {
     /// chosen connection is no longer bound opens no wait. `None` (a
     /// hand-built executor) checks nothing.
     plugins: Option<Arc<dyn scarab_plugin::PluginStore>>,
+    /// What each launch gives a Step, recorded on its Run.
+    given: withheld::GivenLog,
 }
 
 /// What the launch decorators learn from a Step's admission.
@@ -624,6 +626,7 @@ fn step_admit_input(
                 )
                 .map_err(|e| e.to_string())?,
             ),
+            identity_targets: Some(rc::identity_targets(s, &what).map_err(|e| e.to_string())?),
             forge_token: s.forge_token.map(|t| match t {
                 scarab_pipeline::ForgeToken::Read => rc::ForgeToken::Read,
                 scarab_pipeline::ForgeToken::Write => rc::ForgeToken::Write,
@@ -698,6 +701,7 @@ impl SecretInjectingExecutor {
             approver_standing: None,
             cloud_identities: None,
             plugins: None,
+            given: withheld::GivenLog::default(),
         }
     }
 
@@ -875,7 +879,10 @@ impl SecretInjectingExecutor {
                     .run_deploy_context(&step.run)
                     .await
                     .map_err(|e| ExecError::Other(e.to_string()))?;
-                let occasion = Occasion::Refresh { held: &held };
+                let occasion = Occasion::Refresh {
+                    held: &held,
+                    targets: &spec.identity_targets,
+                };
                 let decisions = crate::exec::cloud_identity::decide_cloud_identities(
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
@@ -939,6 +946,21 @@ impl SecretInjectingExecutor {
             ..spec.clone()
         };
         self.inner.refresh_identity_tokens(step, &spec).await
+    }
+
+    /// Launch `step` with the launch copy `spec`, whose credentials are all
+    /// decided: the forge layer above put its own there. What it gives the
+    /// Step is on the Run's event log first.
+    async fn launch_recorded(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<ExecHandle, ExecError> {
+        let now = self.clock.now().await;
+        let given = self.given.record(self.db.as_ref(), step, spec, now).await?;
+        let handle = self.inner.launch(step, spec).await?;
+        self.given.launched(step, given.as_ref());
+        Ok(handle)
     }
 
     /// The launch's checks of `step` as things stand now, for a refresh: a
@@ -1252,6 +1274,7 @@ impl Executor for SecretInjectingExecutor {
         // withheld list.
         let occasion = Occasion::Launch {
             names: &names,
+            targets: &spec.identity_targets,
             step_env: &spec.env,
             secrets: &spec.secrets,
         };
@@ -1323,7 +1346,7 @@ impl Executor for SecretInjectingExecutor {
                 self.clock.now().await,
             )
             .await;
-            return self.inner.launch(step, spec).await;
+            return self.launch_recorded(step, spec).await;
         };
         // One Project within one Environment (ADR-0071 §6) — the Project's
         // name is its repo's forge name (1:1 in v1, ADR-0046).
@@ -1394,7 +1417,7 @@ impl Executor for SecretInjectingExecutor {
                  remove `env: true` and read the file $SCARAB_SECRETS/{name}"
             )));
         }
-        self.inner.launch(step, &spec).await
+        self.launch_recorded(step, &spec).await
     }
 
     async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {

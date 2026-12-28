@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scarab_cloud_identity::TargetRefusal;
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
     GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
@@ -76,6 +77,12 @@ pub(crate) struct Decided<'a> {
 /// refuses the Run, optional entries included: the org chose both identities,
 /// and leaving one out would run the Step with a role nobody picked.
 ///
+/// So does a target that the identity the org chose does not have, one named
+/// for an identity with no targets, and none named for one with targets (ADR
+/// 0105), optional entries included: `optional` covers what the org did not
+/// set up, and this is a mistake in the Pipeline file. Two entries of a Step
+/// that get one identity for two targets refuse it too ([`two_targets`]).
+///
 /// What a missing optional secret leaves is final for the Run: the Step no
 /// longer declares it, so it may need no approval gate, and one set later is
 /// not given to it.
@@ -138,11 +145,15 @@ pub(crate) async fn decide<'a>(
         for request in step.library_requests.clone() {
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
-                PermissionKind::CloudIdentity => {
-                    identity_missing(&request, &link, org, held.step(step), &mut identities)
-                        .await
-                        .map_err(|e| store(format!("cloud identity store: {e}")))?
-                }
+                PermissionKind::CloudIdentity => identity_missing(
+                    &request,
+                    &step.origin,
+                    org,
+                    held.step(step),
+                    &mut identities,
+                )
+                .await
+                .map_err(|e| store(format!("cloud identity store: {e}")))?,
                 PermissionKind::RegistryCredential | PermissionKind::ForgeCredentials => {
                     let grant = if request.kind == PermissionKind::ForgeCredentials {
                         TrustGrant::ForgeCredentials
@@ -196,8 +207,8 @@ pub(crate) async fn decide<'a>(
             };
             // A fork's Run is not refused for what the org did not set up. Its
             // forge token is the exception: today's rule refuses it as well.
-            let runs_without =
-                request.optional || (fork && request.kind != PermissionKind::ForgeCredentials);
+            let runs_without = !missing.pipeline_mistake
+                && (request.optional || (fork && request.kind != PermissionKind::ForgeCredentials));
             if !runs_without {
                 refusals.push(format!(
                     "step `{}`: {library} needs {}, and {}",
@@ -214,8 +225,12 @@ pub(crate) async fn decide<'a>(
             decided.withheld.extend(missing.withheld);
         }
         if refusals.len() == refused {
-            let clashes = identities.clashes(step);
-            refusals.extend(clashes.iter().map(|c| library_clash(step, &library, c)));
+            if let Some(refusal) = two_targets(step, &library) {
+                refusals.push(refusal);
+            } else {
+                let clashes = identities.clashes(step);
+                refusals.extend(clashes.iter().map(|c| library_clash(step, &library, c)));
+            }
         }
         steps.insert(step.id.clone(), decided);
     }
@@ -238,6 +253,41 @@ struct Missing {
     /// the launch says it already: a `registry_auth` Step whose library is
     /// not trusted.
     withheld: Option<Withheld>,
+    /// The Pipeline file names it wrong, so an optional entry refuses the Run
+    /// too.
+    pipeline_mistake: bool,
+}
+
+/// The refusal of `step`, which `library` wrote, when two of its entries get
+/// one cloud identity for two targets: a Step gets an identity once.
+fn two_targets(step: &StepSpec, library: &str) -> Option<String> {
+    let given: Vec<(&str, &str, &str)> = step
+        .library_requests
+        .iter()
+        .filter(|r| r.given)
+        .filter_map(|r| {
+            Some((
+                r.identity.as_deref()?,
+                r.name.as_deref()?,
+                r.target.as_deref()?,
+            ))
+        })
+        .collect();
+    given
+        .iter()
+        .enumerate()
+        .find_map(|(i, (identity, entry, target))| {
+            let (_, other_entry, other_target) = given[i + 1..]
+                .iter()
+                .find(|(other, _, other_target)| other == identity && other_target != target)?;
+            Some(format!(
+                "step `{}`: {library} gets cloud identity `{identity}` with target `{target}` for \
+             `{entry}` and with target `{other_target}` for `{other_entry}`, and a step gets an \
+             identity once, for one target. Name one target for both, or an org admin chooses \
+             another identity for one of them {ON_THE_LIBRARY_PAGE}",
+                step.id
+            ))
+        })
 }
 
 /// `a cloud identity for `registry` (Pushes the image)`.
@@ -318,6 +368,7 @@ fn fork_code(request: &LibraryRequest) -> Missing {
             WithheldCause::ForkCode,
             why,
         ),
+        pipeline_mistake: false,
     }
 }
 
@@ -363,6 +414,7 @@ impl<'a> SecretNames<'a> {
         let missing = |cause, why: String| Missing {
             withheld: withheld(request, WithheldKind::Secrets, cause, &why),
             refused: why,
+            pipeline_mistake: false,
         };
         let Some((scope, environment)) = &self.scope else {
             return Ok(Some(missing(
@@ -395,18 +447,22 @@ impl<'a> SecretNames<'a> {
 }
 
 /// Why the Step has no identity for `request`, or `None` when it has the one
-/// the org chose. An entry with no choice is never looked up by its own name.
+/// the org chose, with the target the Pipeline names for it. `origin` is the
+/// Step's: more than one link means that another library, or a file of the
+/// repository, invokes the library. An entry with no choice is never looked up by its own name.
 /// `written_by` is the installed version that wrote the Step, for an identity
 /// limited to a library.
 async fn identity_missing(
     request: &LibraryRequest,
-    link: &OriginEntry,
+    origin: &[OriginEntry],
     org: &str,
     written_by: Option<&VersionHolds>,
     identities: &mut IdentityLookup<'_>,
 ) -> Result<Option<Missing>, String> {
     let kind = WithheldKind::CloudIdentity;
-    let installed = link.kind == OriginKind::Library;
+    let installed = origin
+        .last()
+        .is_some_and(|link| link.kind == OriginKind::Library);
     let Some(identity) = &request.identity else {
         return Ok(Some(if installed {
             Missing {
@@ -420,6 +476,7 @@ async fn identity_missing(
                     WithheldCause::NotChosen,
                     "the org has chosen none",
                 ),
+                pipeline_mistake: false,
             }
         } else {
             let why = "an org chooses one only for an installed library, and this is a file of \
@@ -427,17 +484,39 @@ async fn identity_missing(
             Missing {
                 refused: why.to_string(),
                 withheld: withheld(request, kind, WithheldCause::NotChosen, why),
+                pipeline_mistake: false,
             }
         }));
     };
-    Ok(identities.missing(identity, written_by).await?.map(|m| {
+    let target = request.target.as_deref();
+    let missing = identities.missing(identity, target, written_by).await?;
+    Ok(missing.map(|m| {
         let why = identities.why(identity, &m);
         Missing {
+            pipeline_mistake: matches!(m, IdentityMissing::Target(_)),
             // The other causes say themselves what is wrong and where.
-            refused: match m {
+            refused: match &m {
                 IdentityMissing::NotDefined => format!(
                     "{why}. An org admin defines it, or chooses another {ON_THE_LIBRARY_PAGE}"
                 ),
+                IdentityMissing::Target(refusal) => {
+                    let entry = request.name.as_deref().unwrap_or_default();
+                    let fix = match (refusal, origin.len()) {
+                        (TargetRefusal::NeedsTarget { .. }, 0 | 1) => {
+                            format!(". Write `targets: {{ {entry}: <target> }}` on the invoke step")
+                        }
+                        (TargetRefusal::NeedsTarget { .. }, _) => format!(
+                            ". A Pipeline names a target only for a library it invokes itself: \
+                             invoke this one from the Pipeline file, or an org admin chooses an \
+                             identity with no targets {ON_THE_LIBRARY_PAGE}"
+                        ),
+                        (TargetRefusal::NoTargets, _) => {
+                            format!(". Remove `{entry}` from `targets` on the invoke step")
+                        }
+                        (TargetRefusal::Unknown { .. }, _) => String::new(),
+                    };
+                    format!("that identity {refusal}{fix}")
+                }
                 _ => why.clone(),
             },
             withheld: withheld(request, kind, m.cause(), &why),
@@ -473,5 +552,6 @@ fn grant_missing(request: &LibraryRequest, library: OriginKind, org: &str) -> Mi
                 )
             })
             .flatten(),
+        pipeline_mistake: false,
     }
 }

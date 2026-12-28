@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::event::{GivenCloudIdentity, GivenForgeToken, GivenRegistryCredential, StepCredentials};
 use crate::{
     ExecError, MountedIdentity, MountedRepo, MountedValue, MountedValueKind, RunId, StepRun,
     StepSpec, Timestamp,
@@ -859,6 +860,60 @@ impl crate::StepSpec {
             }
         }
         out
+    }
+
+    /// What this launch copy of a Step's spec, with each credential decided,
+    /// gives the Attempt `step` launches: names, ids and flags, never a value.
+    /// `None` when it gives none.
+    pub fn credentials_given(&self, step: &StepRun) -> Option<StepCredentials> {
+        let forge_token = self.forge_token.as_ref().and_then(|f| {
+            let minted = f.credential.as_ref()?.minted;
+            Some(GivenForgeToken {
+                repository: format!("{}/{}", f.owner, f.name),
+                access: match f.access {
+                    scarab_pipeline::ForgeToken::Read => "read",
+                    scarab_pipeline::ForgeToken::Write => "write",
+                }
+                .to_string(),
+                minted,
+            })
+        });
+        let registry_source = self.registry_auth.as_ref().and_then(|r| {
+            if r.registry_auth_json.is_some() {
+                Some("secret")
+            } else if r.derived_auth.is_some() {
+                Some("forge")
+            } else {
+                r.from_placement_profile.then_some("placement_profile")
+            }
+        });
+        let given = StepCredentials {
+            step: step.step.0.clone(),
+            attempt: step.current_attempt()?.id.0.clone(),
+            secrets: self
+                .resolved_secrets
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect(),
+            cloud_identities: self
+                .admitted_identities
+                .iter()
+                .map(|a| GivenCloudIdentity {
+                    name: a.name.clone(),
+                    id: a.id.clone(),
+                    target: self.identity_targets.get(&a.name).cloned(),
+                })
+                .collect(),
+            forge_token,
+            registry_credential: registry_source.map(|source| GivenRegistryCredential {
+                source: source.to_string(),
+            }),
+        };
+        let nothing = given.secrets.is_empty()
+            && given.cloud_identities.is_empty()
+            && given.forge_token.is_none()
+            && given.registry_credential.is_none();
+        (!nothing).then_some(given)
     }
 }
 

@@ -191,6 +191,14 @@ type CloudIdentityDto = components["schemas"]["CloudIdentityDto"];
 
 const day = 24 * 60 * min;
 
+/** The aws plugin's settings for one of Acme's staging accounts. */
+const stagingAccount = (account: string) => ({
+  role_arn: `arn:aws:iam::${account}:role/app-secrets-read`,
+  profile_arn: `arn:aws:rolesanywhere:eu-west-1:${account}:profile/1c2d3e4f-5061-7283-94a5-b6c7d8e9f0a1`,
+  trust_anchor_arn: `arn:aws:rolesanywhere:eu-west-1:${account}:trust-anchor/8e7d6c5b-4a39-2817-06f5-e4d3c2b1a09f`,
+  region: "eu-west-1",
+});
+
 export const cloudIdentities: CloudIdentityDto[] = [
   {
     id: "ciq7m2k4x9p3w6r5t8v2n4b7c3",
@@ -241,6 +249,26 @@ export const cloudIdentities: CloudIdentityDto[] = [
     created_at: ago(4 * day),
     created_by: "a.kim",
     updated_at: ago(4 * day),
+    only_library: null,
+  },
+  {
+    // One identity for two accounts: the Pipeline names the target.
+    id: "cit4g7e2t5s3a6c4c7o2u5n3t6",
+    org: "acme",
+    project: null,
+    environment: "staging",
+    name: "aws-app-secrets-read",
+    form: "certificate",
+    audience: null,
+    plugin: "aws",
+    settings: {},
+    targets: {
+      data: stagingAccount("444455556666"),
+      web: stagingAccount("111122223333"),
+    } as unknown as Record<string, never>,
+    created_at: ago(8 * day),
+    created_by: "a.kim",
+    updated_at: ago(1 * day),
     only_library: null,
   },
   {
@@ -341,6 +369,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         audience: req.audience ?? null,
         plugin: req.plugin ?? null,
         settings: req.settings ?? {},
+        targets: req.targets ?? null,
         created_at: at,
         created_by: "a.kim",
         updated_at: at,
@@ -384,6 +413,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         audience: req.audience ?? null,
         plugin: req.plugin ?? null,
         settings: req.settings ?? {},
+        targets: req.targets ?? null,
         only_library: req.only_library ?? null,
         updated_at: Date.now(),
       };

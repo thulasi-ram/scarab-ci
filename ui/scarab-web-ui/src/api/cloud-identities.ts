@@ -20,18 +20,28 @@ export type CloudIdentityScope = { project?: string; environment?: string };
 export type LibraryLimit = components["schemas"]["LibraryLimitDto"];
 
 /** What an identity serves: an audience (`token`) or a plugin and its
- *  settings (`certificate`). The only part an edit changes. */
+ *  settings (`certificate`), or those once for each of its targets, by the
+ *  target's name. The only part an edit changes. */
 export type CloudIdentityService =
   | { form: "token"; audience: string }
-  | { form: "certificate"; plugin: string; settings: Record<string, string> };
+  | { form: "token"; targets: Record<string, { audience: string }> }
+  | { form: "certificate"; plugin: string; settings: Record<string, string> }
+  | { form: "certificate"; plugin: string; targets: Record<string, Record<string, string>> };
+
+/** The schema types settings and targets as opaque objects; core keeps their
+ *  values as strings. */
+const opaque = (o: object) => o as unknown as Record<string, never>;
 
 /** The body of a create or an edit: the fields the form takes, the others
- *  left out (the server refuses an audience on a certificate identity). */
+ *  left out (the server refuses an audience on a certificate identity).
+ *  `targets` is always sent, `null` for none: the server refuses a change to
+ *  an identity with targets that does not name them. */
 function serviceBody(s: CloudIdentityService) {
+  const plugin = s.form === "certificate" ? { plugin: s.plugin } : {};
+  if ("targets" in s) return { ...plugin, targets: opaque(s.targets) };
   return s.form === "token"
-    ? { audience: s.audience }
-    : // The schema types settings as an opaque object; core keeps them as strings.
-      { plugin: s.plugin, settings: s.settings as unknown as Record<string, never> };
+    ? { audience: s.audience, targets: null }
+    : { ...plugin, settings: opaque(s.settings), targets: null };
 }
 
 /**
@@ -99,8 +109,8 @@ export async function createCloudIdentity(
   return data;
 }
 
-/** Replace an identity's audience, or its plugin and settings, and the
- *  library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name and
+/** Replace an identity's audience, or its plugin and settings, its targets,
+ *  and the library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name and
  *  form stay. The limit is always sent: the server refuses a change to a
  *  limited identity that does not name it. */
 export async function updateCloudIdentity(

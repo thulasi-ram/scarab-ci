@@ -1,11 +1,11 @@
-//! [`StepCredentialExchangeStore`] on Postgres (migrations 0138, 0155 and
-//! 0170): one row per open exchange, keyed by the SHA-256 of its token.
+//! [`StepCredentialExchangeStore`] on Postgres (migrations 0138, 0155,
+//! 0170 and 0177): one row per open exchange, keyed by the SHA-256 of its token.
 
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
-    CloudIdentityError, CloudIdentityId, CloudIdentityName, CloudRefusal, ExchangeAnswers,
-    StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    CloudIdentityError, CloudIdentityId, CloudIdentityName, CloudIdentityTargetName, CloudRefusal,
+    ExchangeAnswers, StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
     MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_project::EnvironmentId;
@@ -15,7 +15,7 @@ use crate::PostgresDb;
 
 const COLUMNS: &str = "token_sha256, installation_id, identity_id, identity_name, org, project, \
      repository_id, environment_id, environment_name, run_id, attempt_id, step_id, settings, \
-     certificate, created_at, expires_at";
+     certificate, created_at, expires_at, target";
 
 fn store_err(e: sqlx::Error) -> CloudIdentityError {
     CloudIdentityError::Backend(e.to_string())
@@ -31,6 +31,7 @@ fn exchange_from_row(
     };
     let identity_id: String = row.try_get("identity_id").map_err(store_err)?;
     let identity_name: String = row.try_get("identity_name").map_err(store_err)?;
+    let target: Option<String> = row.try_get("target").map_err(store_err)?;
     let environment_id: Option<String> = row.try_get("environment_id").map_err(store_err)?;
     let environment_name: Option<String> = row.try_get("environment_name").map_err(store_err)?;
     let environment = match (environment_id, environment_name) {
@@ -60,6 +61,11 @@ fn exchange_from_row(
         identity_id: CloudIdentityId::parse(&identity_id)
             .map_err(|e| corrupt(format!("it cannot read: {e}")))?,
         identity_name: CloudIdentityName::parse(&identity_name)
+            .map_err(|e| corrupt(format!("it cannot read: {e}")))?,
+        target: target
+            .as_deref()
+            .map(CloudIdentityTargetName::parse)
+            .transpose()
             .map_err(|e| corrupt(format!("it cannot read: {e}")))?,
         step: CredentialStep {
             org: row.try_get("org").map_err(store_err)?,
@@ -105,9 +111,9 @@ impl StepCredentialExchangeStore for PostgresDb {
             "INSERT INTO step_credential_exchanges
                  (token_sha256, installation_id, identity_id, identity_name, org, project,
                   environment_id, environment_name, run_id, attempt_id, step_id, settings,
-                  certificate, created_at, expires_at, repository_id)
+                  certificate, created_at, expires_at, repository_id, target)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14,
-                     $15)",
+                     $15, $16)",
         )
         .bind(&exchange.token_sha256)
         .bind(&exchange.installation_id)
@@ -124,6 +130,7 @@ impl StepCredentialExchangeStore for PostgresDb {
         .bind(exchange.created_at)
         .bind(exchange.expires_at)
         .bind(repository_id)
+        .bind(exchange.target.as_ref().map(|t| t.as_str()))
         .execute(&mut *tx)
         .await
         .map_err(store_err)?;

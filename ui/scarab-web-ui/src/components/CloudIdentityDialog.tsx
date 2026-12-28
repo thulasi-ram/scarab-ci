@@ -4,7 +4,8 @@
 // Environment is always shown: when none can be picked, the form says why.
 // Nothing is created until the Environments are read. An edit changes only
 // what the identity serves (the token's audience, or the plugin and its
-// settings) and the library it is limited to. Environment, name and form are
+// settings, or those for each of its targets) and the library it is limited
+// to. Environment, name and form are
 // fixed, because the cloud's trust rule pins the id.
 // A certificate identity's settings are sent only once the picked plugin's
 // settings have loaded, so an edit never replaces them with none.
@@ -26,6 +27,7 @@ import {
   createScope,
   filledSettings,
   heldSettings,
+  heldTargets,
   identityEnvironment,
   limitChoices,
   limitKey,
@@ -34,13 +36,18 @@ import {
   pickedPlugin,
   pluginStateLabel,
   settingError,
+  targetChangeNotes,
+  targetNames,
+  targetsReady,
   type EnvironmentChoice,
+  type TargetDraft,
 } from "../cloud-identities";
 import { orgHref } from "../settings-nav";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
-import { Field, Input, Select } from "./Field";
+import { AudienceField, SettingFields, TargetList } from "./CloudIdentityTargets";
+import { Checkbox, Field, Input, Select } from "./Field";
 
 /** What a Step loses by asking for an identity on an install whose placement
  *  config sets a ServiceAccount. It does not name the ServiceAccount: a
@@ -148,6 +155,20 @@ export default function CloudIdentityDialog(props: {
   const [settings, setSettings] = createSignal<Record<string, string>>(
     props.identity ? heldSettings(props.identity) : {},
   );
+  const hadTargets = props.identity ? targetNames(props.identity) : [];
+  const [several, setSeveral] = createSignal(hadTargets.length > 0);
+  const [targets, setTargets] = createSignal<TargetDraft[]>(props.identity ? heldTargets(props.identity) : []);
+  /** Turned on with none: the first target starts with what the identity has. */
+  const onSeveral = (on: boolean) => {
+    if (on && targets().length === 0) setTargets([{ name: "", audience: audience(), settings: settings() }]);
+    setSeveral(on);
+  };
+  const changeNotes = () =>
+    targetChangeNotes(
+      editing(),
+      hadTargets,
+      several() ? targets().map((t) => t.name.trim()).filter((n) => n !== "") : [],
+    );
 
   // Read at the identity's scope, or for a new one at the page's level: a
   // repository's admin may read them for its Project.
@@ -191,16 +212,27 @@ export default function CloudIdentityDialog(props: {
   const choices = () => limitChoices(libraries()?.list ?? [], props.identity?.only_library);
   const limit = () => choices().find((c) => c.key === limited())?.limit ?? null;
 
-  const errorOf = (key: string) => {
-    const rule = rules().find((r) => r.name === key);
-    return rule ? settingError(rule, (settings()[key] ?? "").trim()) : null;
-  };
+  /** What each target sends, by its name. */
+  const perTarget = <T,>(of: (t: TargetDraft) => T): Record<string, T> =>
+    Object.fromEntries(targets().map((t) => [t.name.trim(), of(t)]));
 
   const service = (): CloudIdentityService | null => {
+    if (several()) {
+      if (form() === "token") {
+        if (!targetsReady(targets(), null)) return null;
+        return { form: "token", targets: perTarget((t) => ({ audience: t.audience.trim() })) };
+      }
+      if (!picked().known || !targetsReady(targets(), rules())) return null;
+      return {
+        form: "certificate",
+        plugin: plugin(),
+        targets: perTarget((t) => filledSettings(rules(), t.settings)),
+      };
+    }
     if (form() === "token") {
       return audience().trim() ? { form: "token", audience: audience().trim() } : null;
     }
-    if (!picked().known || rules().some((r) => errorOf(r.name) !== null)) return null;
+    if (!picked().known || rules().some((r) => settingError(r, (settings()[r.name] ?? "").trim()) !== null)) return null;
     return { form: "certificate", plugin: plugin(), settings: filledSettings(rules(), settings()) };
   };
   const ready = () =>
@@ -352,7 +384,10 @@ export default function CloudIdentityDialog(props: {
                 value={plugin()}
                 onValue={(v) => {
                   setPlugin(v);
-                  if (v !== props.identity?.plugin) setSettings({});
+                  if (v !== props.identity?.plugin) {
+                    setSettings({});
+                    setTargets((held) => held.map((t) => ({ ...t, settings: {} })));
+                  }
                 }}
               >
                 <option value="">pick a plugin</option>
@@ -373,29 +408,41 @@ export default function CloudIdentityDialog(props: {
             </Field>
           </Show>
         </div>
+        <Checkbox
+          checked={several()}
+          onChecked={onSeveral}
+          label="Has targets"
+          help="For one identity used in several places, such as two AWS accounts: each target has its own values, and the Pipeline names the one a step gets. They share this identity's id and who may have it."
+        />
+        <For each={changeNotes()}>
+          {(note) => (
+            <p class="plg-warn" role="status">
+              <Icon icon="alert-triangle" size={12} /> {note}
+            </p>
+          )}
+        </For>
       </ModalSection>
 
       <Show
         when={form() === "certificate"}
         fallback={
-          <ModalSection title="Token">
-            <Field
-              label="Audience"
-              required
-              help="The token's aud claim: what the cloud's trust rule expects."
+          <ModalSection title={several() ? "Targets" : "Token"}>
+            <Show
+              when={several()}
+              fallback={<AudienceField autofocus={editing()} value={audience()} onValue={setAudience} />}
             >
-              <Input
-                mono
-                autofocus={editing()}
-                placeholder="//iam.googleapis.com/projects/…/providers/scarab"
-                value={audience()}
-                onValue={setAudience}
+              <TargetList
+                targets={targets()}
+                onTargets={setTargets}
+                fields={(target, change) => (
+                  <AudienceField value={target().audience} onValue={(v) => change({ audience: v })} />
+                )}
               />
-            </Field>
+            </Show>
           </ModalSection>
         }
       >
-        <ModalSection title="Settings">
+        <ModalSection title={several() ? "Targets" : "Settings"}>
           {/* The error stays while they are read again. */}
           <Show when={!installs.loading || installs.error} fallback={<p class="f-help">loading plugins…</p>}>
             <Show when={installs.error}>
@@ -430,24 +477,28 @@ export default function CloudIdentityDialog(props: {
                   </p>
                 )}
               </Show>
-              <For each={rules()}>
-                {(r) => (
-                  <Field
-                    class="ci-setting"
-                    plainLabel
-                    label={<span class="mono">{r.name}</span>}
-                    required={!r.optional}
-                    error={(settings()[r.name] ?? "") === "" ? null : errorOf(r.name)}
-                  >
-                    <Input
-                      mono
-                      placeholder={r.pattern}
-                      value={settings()[r.name] ?? ""}
-                      onValue={(v) => setSettings((s) => ({ ...s, [r.name]: v }))}
+              <Show
+                when={several()}
+                fallback={
+                  <SettingFields
+                    rules={rules()}
+                    values={settings()}
+                    onValue={(name, v) => setSettings((s) => ({ ...s, [name]: v }))}
+                  />
+                }
+              >
+                <TargetList
+                  targets={targets()}
+                  onTargets={setTargets}
+                  fields={(target, change) => (
+                    <SettingFields
+                      rules={rules()}
+                      values={target().settings}
+                      onValue={(name, v) => change({ settings: { ...target().settings, [name]: v } })}
                     />
-                  </Field>
-                )}
-              </For>
+                  )}
+                />
+              </Show>
               <Show when={plugin() === ""}>
                 <p class="f-help">Pick a plugin to see what it needs.</p>
               </Show>

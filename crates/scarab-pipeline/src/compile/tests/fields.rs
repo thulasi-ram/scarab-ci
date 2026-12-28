@@ -1,7 +1,7 @@
 //! Step fields: secrets, security, placement and retention profiles.
 
 use super::{compile, errors, parse_error};
-use crate::ir::PipelineIr;
+use crate::ir::{PipelineIr, IR_VERSION_IDENTITY_TARGETS};
 use crate::step::{
     default_profile, profile_named, validate_profile_registry, PlacementProfile, RetentionProfile,
     SecretRef, MAX_STEP_TIMEOUT_SECS,
@@ -161,6 +161,105 @@ fn identities_are_names_on_a_pipeline_step() {
         &libs,
     );
     assert!(e.iter().any(|d| d.contains("identities")), "{e:?}");
+}
+
+/// ADR 0105: a Step names a target of an identity as text, or as one matrix
+/// dimension, and each instance holds the text. Anything else, and a name no
+/// target can have, is refused naming the Step and the identity. An AWS
+/// account id is a name, and needs no quotes.
+/// Kills: a target kept as a template, which Run creation and a Policy would
+/// read as text; an `inputs` target, with which whoever starts the Run
+/// chooses the account; an IR version an older server would still run.
+#[test]
+fn a_step_names_the_target_of_an_identity_as_text_or_a_matrix_dimension() {
+    let step = |target: &str, more: &str| {
+        format!(
+            "interface: {{ inputs: [{{ name: account, type: string, required: false, default: \
+             data }}] }}\nsteps:\n  - {{ id: plan, image: busybox, results: [account] }}\n  - {{ \
+             id: s, image: busybox, needs: [plan], identities: [plain, {{ name: aws, target: \
+             {target} }}]{more} }}\n"
+        )
+    };
+    let targets = |ir: &PipelineIr| -> Vec<(String, Option<String>)> {
+        ir.steps
+            .iter()
+            .filter(|s| s.id != "plan")
+            .map(|s| {
+                assert_eq!(s.identity_names(), ["plain", "aws"], "{}", s.id);
+                assert_eq!(s.identities[0].target, None, "{}", s.id);
+                (s.id.clone(), s.identities[1].target.clone())
+            })
+            .collect()
+    };
+    let two = ", matrix: { dimensions: { account: [data, web] } }";
+    for (target, more, expect) in [
+        ("data", "", vec![("s", "data")]),
+        ("111122223333", "", vec![("s", "111122223333")]),
+        (
+            "\"${{ matrix.account }}\"",
+            two,
+            vec![("s[account=data]", "data"), ("s[account=web]", "web")],
+        ),
+    ] {
+        let ir = compile(&step(target, more));
+        let expect: Vec<_> = expect
+            .into_iter()
+            .map(|(id, t)| (id.to_string(), Some(t.to_string())))
+            .collect();
+        assert_eq!(targets(&ir), expect, "{target}");
+        assert_eq!(ir.ir_version, IR_VERSION_IDENTITY_TARGETS, "{target}");
+    }
+    let none = compile("steps:\n  - { id: s, image: busybox, identities: [aws] }\n");
+    assert!(none.ir_version < IR_VERSION_IDENTITY_TARGETS);
+
+    for (target, more, expect) in [
+        ("\"${{ inputs.account }}\"", "", "reads an input"),
+        (
+            "\"${{ outputs.plan.account }}\"",
+            "",
+            "reads a step's output",
+        ),
+        (
+            "\"team-${{ matrix.account }}\"",
+            two,
+            "write it as text, or as exactly",
+        ),
+        (
+            "\"${{ matrix.account }}\"",
+            "",
+            "has no matrix dimension `account`",
+        ),
+        (
+            "\"${{ matrix.account }}\"",
+            ", matrix: { dimensions: { account: [Data] } }",
+            "is `Data`; a target's name is 1-63 characters",
+        ),
+        ("\"\"", "", "a target's name is 1-63 characters"),
+        ("-data", "", "a target's name is 1-63 characters"),
+    ] {
+        let e = errors(&step(target, more));
+        assert!(
+            e.iter().any(|d| d.starts_with("step `s")
+                && d.contains("target of cloud identity `aws`")
+                && d.contains(expect)),
+            "{target}: {e:?}"
+        );
+    }
+    // One identity is given once, so for one target.
+    let e = errors(
+        "steps:\n  - { id: s, image: busybox, identities: [{ name: aws, target: data }, { name: \
+         aws, target: web }] }\n",
+    );
+    assert!(
+        e.iter().any(|d| d.contains("listed more than once")),
+        "{e:?}"
+    );
+    let e = errors("steps:\n  - { id: s, image: busybox, targets: { aws: data } }\n");
+    assert!(
+        e.iter().any(|d| d.contains("only valid on an `invoke` step")
+            && d.contains("target: <target>")),
+        "{e:?}"
+    );
 }
 
 /// `scarab validate` / lint: a command that reads `$NAME` for a secret

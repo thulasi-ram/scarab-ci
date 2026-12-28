@@ -8,11 +8,90 @@
 //!
 //! Only notices: nothing here refuses or fails a launch. A record that cannot
 //! be written is logged and the launch goes on.
+//!
+//! [`GivenLog`] is the other side: what each launch gives a Step, by name. A
+//! launch whose record cannot be written fails, so that no Step holds a
+//! credential nothing says it was given.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 use scarab_engine::{
-    Db, DeployContext, StepRun, StepSpec, StepWithheld, Timestamp, Withheld,
-    WithheldCause as Cause, WithheldKind as Kind, WithheldLog,
+    Db, DeployContext, EventKind, ExecError, StepCredentials, StepRun, StepSpec, StepWithheld,
+    Timestamp, Withheld, WithheldCause as Cause, WithheldKind as Kind, WithheldLog, EVENT_VERSION,
 };
+
+/// The most launches [`GivenLog`] remembers the record of.
+const MAX_REMEMBERED: usize = 1024;
+
+/// Records what each launch gives a Step ([`StepCredentials`]) on the Run's
+/// event log: one insert, and nothing read. A launch the backend refuses is
+/// tried again for the same Attempt, so it remembers what it recorded until
+/// the launch succeeds and does not write the same again. Another server, or
+/// this one after a restart, may: a reader takes the last of an Attempt.
+#[derive(Default)]
+pub(crate) struct GivenLog(Mutex<HashMap<(String, String, String), StepCredentials>>);
+
+impl GivenLog {
+    fn key(step: &StepRun, given: &StepCredentials) -> (String, String, String) {
+        (
+            step.run.0.clone(),
+            given.step.clone(),
+            given.attempt.clone(),
+        )
+    }
+
+    /// Record what the launch copy `spec` gives `step`, before the backend
+    /// starts it. Nothing when it gives no credential. The record to hand
+    /// [`launched`](Self::launched).
+    pub(crate) async fn record(
+        &self,
+        db: &dyn Db,
+        step: &StepRun,
+        spec: &StepSpec,
+        at: Timestamp,
+    ) -> Result<Option<StepCredentials>, ExecError> {
+        let Some(given) = spec.credentials_given(step) else {
+            return Ok(None);
+        };
+        let key = Self::key(step, &given);
+        if self.remembered().get(&key) == Some(&given) {
+            return Ok(Some(given));
+        }
+        db.append_event(&EventKind {
+            version: EVENT_VERSION,
+            run: step.run.clone(),
+            kind: given.payload(),
+            at,
+        })
+        .await
+        .map_err(|e| {
+            ExecError::Other(format!(
+                "recording the credentials this launch gives the step failed: {e}"
+            ))
+        })?;
+        let mut remembered = self.remembered();
+        if remembered.len() >= MAX_REMEMBERED {
+            remembered.clear();
+        }
+        remembered.insert(key, given.clone());
+        Ok(Some(given))
+    }
+
+    /// The launch that `given` was recorded for succeeded: nothing tries it
+    /// again.
+    pub(crate) fn launched(&self, step: &StepRun, given: Option<&StepCredentials>) {
+        if let Some(given) = given {
+            self.remembered().remove(&Self::key(step, given));
+        }
+    }
+
+    fn remembered(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<(String, String, String), StepCredentials>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 /// The number of the Attempt being launched, from 1. The `StepRun` a launch
 /// receives carries only that Attempt (the scheduler rebuilds it fenced to

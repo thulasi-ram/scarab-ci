@@ -3,6 +3,7 @@
 
 /// The verdicts of a Run's Check lanes.
 pub(crate) mod check_lanes;
+pub(crate) mod credentials;
 /// The files a Run took for its file inputs.
 pub(crate) mod file_params;
 /// The Run page's gate resolution per step.
@@ -638,6 +639,10 @@ pub struct StepStatusDto {
     /// recorded. Empty when nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<withheld::WithheldDto>,
+    /// The credentials this Step's latest Attempt was given, by name. Absent
+    /// when it got none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<credentials::StepCredentialsDto>,
     /// The privileged-only placement profile a Step with a privileged grant
     /// gets, as the placement config says now: not a record of where an
     /// attempt ran. Absent for a Step that needs none, a gate or a skipped
@@ -1120,6 +1125,7 @@ pub(crate) async fn get_run(
     // Read once, for the first waiting Environment approval gate.
     let mut approvers_needed: Option<bool> = None;
     let withheld_log = scarab_engine::WithheldLog::from_events(&events);
+    let credentials_log = scarab_engine::StepCredentialsLog::from_events(&events);
     // What this server's config withholds, and the stored Pipeline, read
     // only when a Step needs it.
     let server_facts = withheld_config::ServerFacts::of(&st);
@@ -1163,6 +1169,9 @@ pub(crate) async fn get_run(
         // A Skipped Step (its `when:` was false, or a Step it needs did not
         // succeed) never launched, so it was given nothing less.
         let skipped = s.status == scarab_engine::StepStatus::Skipped;
+        let given = s
+            .current_attempt()
+            .and_then(|a| credentials_log.of_attempt(&s.step, &a.id));
         let mut withheld = Vec::new();
         let mut privileged_placement = None;
         let mut privileged_on_shared_nodes = false;
@@ -1188,6 +1197,7 @@ pub(crate) async fn get_run(
                 asked,
                 written_by_repository,
                 &withheld_log,
+                given,
             );
             let declared_results: Vec<String> = if server_facts.needs_declared_results() {
                 stored_pipeline
@@ -1214,6 +1224,7 @@ pub(crate) async fn get_run(
             .map(|a| attempt_dto(&s.step, a, attempt_ends.finished_at(&s.step.0, a), &events))
             .collect();
         let allowed_failure = s.is_allowed_failure();
+        let credentials = given.cloned().map(credentials::StepCredentialsDto::from);
         let waits_on_approvers = if origin_view.environment_approval_gate
             && s.status == StepStatus::Pending
             && s.attempts
@@ -1272,6 +1283,7 @@ pub(crate) async fn get_run(
             skip_condition,
             secrets_withheld,
             withheld,
+            credentials,
             privileged_placement,
             privileged_on_shared_nodes,
         });

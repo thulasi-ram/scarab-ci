@@ -546,6 +546,7 @@ async fn start_inline_run(
             service_take: None,
             registry_auth_decided_off: false,
             identities: Vec::new(),
+            identity_targets: Default::default(),
             admitted_identities: Vec::new(),
             library: Default::default(),
             credential_server_token: None,

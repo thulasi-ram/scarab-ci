@@ -1006,7 +1006,7 @@ export interface paths {
         get: operations["get_cloud_identity"];
         /**
          * Change a cloud identity
-         * @description Only these four change. Its scope, name and form are fixed: to move
+         * @description Only these five change. Its scope, name and form are fixed: to move
          *     it to another scope, create a new identity there, which gets a new id,
          *     so the cloud's trust rule has to be changed on purpose to trust it.
          */
@@ -4692,7 +4692,13 @@ export interface components {
              *     scope, and when this server does not govern Environments.
              */
             project_eligible?: boolean | null;
+            /** @description Empty for an identity with targets. */
             settings: Record<string, never>;
+            /**
+             * @description Its targets, by name: each one's plugin settings, or
+             *     `{"audience": "..."}` for a `token` identity. `null` for none.
+             */
+            targets?: Record<string, never> | null;
             /**
              * Format: int64
              * @description Unix ms.
@@ -5079,6 +5085,15 @@ export interface components {
              *     nothing else in them. Refused for `token` unless empty.
              */
             settings?: Record<string, never> | null;
+            /**
+             * @description The identity's targets, 1 to 32: an object of a target's name (the rule
+             *     of `name`) to what it has, a `certificate` identity's plugin settings
+             *     (each checked as `settings` is) or a `token` one's
+             *     `{"audience": "..."}`. A Step then names the target it gets
+             *     credentials for. `audience` and `settings` are left out: each target
+             *     has its own. `null` or left out: an identity with no targets.
+             */
+            targets?: Record<string, never> | null;
         };
         /**
          * @description `POST /v1/connections` body (the manual path): the forge to
@@ -6292,6 +6307,29 @@ export interface components {
             installations: components["schemas"]["AppInstallationResultDto"][];
             /** @description Why the installations could not be listed, when they could not. */
             installations_unavailable?: string | null;
+        };
+        /** @description A cloud identity a Step got a credential for. */
+        GivenCloudIdentityDto: {
+            /** @description The subject of its credentials, which the cloud's own log shows. */
+            id: string;
+            name: string;
+            /**
+             * @description The identity's target the credential is for. Absent for an identity
+             *     with no targets.
+             */
+            target?: string | null;
+        };
+        /** @description The forge token a Step got. */
+        GivenForgeTokenDto: {
+            /**
+             * @description `read` or `write`: what the Step got, which can be less than its
+             *     Pipeline asks for.
+             */
+            access: string;
+            /** @description Made for this launch. `false`: the forge connection's own token. */
+            minted: boolean;
+            /** @description The one repository it is for, `<owner>/<name>`. */
+            repository: string;
         };
         /** @description An entry only the installed version has. */
         GonePermissionDto: {
@@ -10090,6 +10128,23 @@ export interface components {
              */
             retention_days: number;
         };
+        /**
+         * @description The credentials a Step's latest Attempt was launched with. Names only,
+         *     never a value.
+         */
+        StepCredentialsDto: {
+            cloud_identities?: components["schemas"]["GivenCloudIdentityDto"][];
+            forge_token?: null | components["schemas"]["GivenForgeTokenDto"];
+            /**
+             * @description Where its registry credential is from: `secret` (a `REGISTRY_AUTH`
+             *     secret), `forge` (the forge's own registry) or `placement_profile`
+             *     (the operator's placement config). Other values may follow. Absent
+             *     when it got none.
+             */
+            registry_credential?: string | null;
+            /** @description The secrets, by name. */
+            secrets?: string[];
+        };
         /** @description One step (IR subset): the step contract is an OCI `image` + `command`. */
         StepDto: {
             command?: string[];
@@ -10261,6 +10316,7 @@ export interface components {
              *     the Run's status.
              */
             check_lane?: string | null;
+            credentials?: null | components["schemas"]["StepCredentialsDto"];
             /**
              * @description This Step is marked `deploy: true` — the Step of a deploy
              *     Run that deploys. Omitted when false.
@@ -10567,7 +10623,7 @@ export interface components {
         };
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
-         *     audience, plugin, settings and library limit, under the rules of its form. Another key
+         *     audience, plugin, settings, targets and library limit, under the rules of its form. Another key
          *     (`name`, `form`, `project`, `environment`) is 400, naming it.
          */
         UpdateCloudIdentityRequest: {
@@ -10575,6 +10631,14 @@ export interface components {
             only_library?: null | components["schemas"]["LibraryLimitRequest"];
             plugin?: string | null;
             settings?: Record<string, never> | null;
+            /**
+             * @description Every target the identity has from now on, as in the request that
+             *     defines one, or `null` for none. An identity that has targets is
+             *     changed only by a request that has this field: left out, the request
+             *     is refused with 400, so a client that does not know of them cannot
+             *     remove them.
+             */
+            targets?: Record<string, never> | null;
         };
         /**
          * @description `PUT …/policies/{id}`: the whole Policy, replaced. Name exactly one of
@@ -12911,7 +12975,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept */
+            /** @description a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13049,7 +13113,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
+            /** @description no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13072,7 +13136,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since */
+            /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them */
             409: {
                 headers: {
                     [name: string]: unknown;

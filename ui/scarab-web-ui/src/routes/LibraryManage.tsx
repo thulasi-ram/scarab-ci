@@ -53,7 +53,7 @@ import {
   yanksOfLibrary,
 } from "../libraries";
 import { nameError } from "../cloud-identities";
-import { grantOf } from "../library-permissions";
+import { grantOf, innerHasIdentity } from "../library-permissions";
 import { absTime, relTime } from "../fmt";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
@@ -190,6 +190,11 @@ function Installation(props: {
   onRemoved: () => void;
 }) {
   const l = () => props.lib;
+  // Only when a library this one invokes has one: its targets are named.
+  const [innerIdentities] = createResource(
+    () => innerHasIdentity(l().permissions),
+    () => identitiesToPick(props.org),
+  );
   const trustOf = (grant: TrustGrant) =>
     props.libs.trusted_sources.find((t) => trustCovers(t, l()) && t.grant === grant);
   /** What the source holds that this version does not ask for. */
@@ -359,6 +364,7 @@ function Installation(props: {
             />
             <InnerLibraries
               p={p()}
+              identities={innerIdentities()?.list}
               href={(name) => {
                 const inner = props.libs.installations.find((x) => x.name === name);
                 return inner ? libraryManageHref(props.org, inner) : null;

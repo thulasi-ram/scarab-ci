@@ -604,6 +604,7 @@ pub const CLOUD_IDENTITY: Shape = Shape {
         ("plugin", "plugin", As::Plain),
         ("audience", "audience", As::Plain),
         ("settings", "settings", As::Keys(FreeForm::Other)),
+        ("targets", "targets", As::Keys(FreeForm::Other)),
     ],
     leave: &[
         "org",

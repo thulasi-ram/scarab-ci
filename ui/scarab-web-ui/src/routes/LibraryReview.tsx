@@ -56,6 +56,7 @@ import {
 } from "../libraries";
 import {
   carriedToTick,
+  innerHasIdentity,
   installGives,
   isOffered,
   kindLabel,
@@ -133,8 +134,11 @@ function Review(props: { org: string }) {
   const [changing, setChanging] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [identities] = createResource(
-    // Only when the library asks for one.
-    () => !!fetched()?.permissions.entries.some((e) => e.kind === "cloud_identity"),
+    // Only when the library asks for one, or one it invokes has one.
+    () => {
+      const p = fetched()?.permissions;
+      return !!p?.entries.some((e) => e.kind === "cloud_identity") || innerHasIdentity(p);
+    },
     () => identitiesToPick(props.org),
   );
   /** Whether the version is compared with an installed one. */
@@ -476,6 +480,7 @@ function Review(props: { org: string }) {
                 />
                 <InnerLibraries
                   p={f().permissions}
+                  identities={identities()?.list}
                   href={(name) => {
                     const l = libs()?.installations.find((x) => x.name === name);
                     return l ? libraryManageHref(props.org, l) : null;

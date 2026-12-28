@@ -82,12 +82,18 @@ pub const IR_VERSION_PLUGIN_CONNECTIONS: u32 = 9;
 /// `permissions:` list keeps its version.
 pub const IR_VERSION_LIBRARY_PERMISSIONS: u32 = 10;
 
+/// The IR version of a Pipeline with a Step that names a cloud identity target
+/// (ADR 0105): a server that predates it would not read the target, and would
+/// ask for the identity without one, so it refuses the Run's Steps by their
+/// version. A Pipeline that names no target keeps its version.
+pub const IR_VERSION_IDENTITY_TARGETS: u32 = 11;
+
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_LIBRARY_PERMISSIONS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_IDENTITY_TARGETS;
 
 fn default_ir_version() -> u32 {
     IR_VERSION

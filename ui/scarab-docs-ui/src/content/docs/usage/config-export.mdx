@@ -65,7 +65,7 @@ form that the Helm chart reads: see [For the Helm chart](#for-the-helm-chart).
 | `groups`, `forge_groups` | each group and its members. The members of a forge group are those Scarab last read; the export does not ask the forge |
 | `libraries` | installed libraries with their source and commit, trusted sources and yanks |
 | `library_permissions` | what each installed library asks for, and what the org gave it |
-| `cloud_identities` | name, id, form, scope, audience, the library limit, and the names of the settings |
+| `cloud_identities` | name, id, form, scope, audience, the library limit, the names of the settings, and the names of the targets |
 | `plugins`, `plugin_connections`, `plugin_links` | the installations with their image and manifest hash, what each connection slot points at, and the links |
 | `oauth_client_metadata_hosts`, `oauth_loopback_redirects` | which [apps](/scarab-ci/usage/connected-apps/) may connect |
 | `leak_check_limits` | how many leak checks one person may run |
@@ -154,7 +154,7 @@ The export prints `withheld: true` in their place:
 | Value | Printed with |
 |-------|--------------|
 | the values of a plugin's `config` | `--include-plugin-config` |
-| the settings of a cloud identity, an Environment's description, the reason of a library yank | `--include-free-form` |
+| the settings of a cloud identity and of its targets, an Environment's description, the reason of a library yank | `--include-free-form` |
 | the path of the URL a plugin connection or link points at, which can be a token. The scheme and host are printed as `origin` | `--include-free-form` |
 | a URL with a user, a query or a fragment in it | never |
 

@@ -230,6 +230,11 @@ policy_struct! {
         /// Absent from inputs recorded before it existed, so a rule reads it
         /// as `has(step.identities) && 'NAME' in step.identities`.
         pub identities: Option<Capped<String, MAX_IDENTITIES>>,
+        /// The target of each cloud identity the Step names one for, as
+        /// `<identity>/<target>`, such as `ecr-push/data`. Absent from inputs
+        /// recorded before it existed, so a rule reads it as
+        /// `has(step.identity_targets) && 'NAME/TARGET' in step.identity_targets`.
+        pub identity_targets: Option<Capped<String, MAX_IDENTITIES>>,
         pub placement_profiles: Capped<String, MAX_PLACEMENT_PROFILES>,
         pub deploy: bool,
         pub forge_token: Option<ForgeToken>,
@@ -436,6 +441,19 @@ pub fn capped<T, const N: usize>(
 ) -> Result<Capped<T, N>, CapExceeded> {
     let len = items.len();
     Capped::new(items).ok_or_else(|| cap_message(owner, len, noun, N))
+}
+
+/// Each cloud identity `step` names a target for, as `<identity>/<target>`.
+pub fn identity_targets(
+    step: &scarab_pipeline::StepSpec,
+    owner: &dyn Fn() -> String,
+) -> Result<Capped<String, MAX_IDENTITIES>, CapExceeded> {
+    let targets = step
+        .identity_targets()
+        .into_iter()
+        .map(|(identity, target)| format!("{identity}/{target}"))
+        .collect();
+    capped(targets, owner, "cloud identity targets")
 }
 
 fn cap_message(owner: &dyn Fn() -> String, len: usize, noun: &str, cap: usize) -> CapExceeded {
@@ -767,6 +785,7 @@ pub fn input_from_pipeline(
                 "secrets",
             )?),
             identities: Some(capped(s.identity_names(), &what, "cloud identities")?),
+            identity_targets: Some(identity_targets(s, &what)?),
             // A compiled Step holds a list; a map left by a Step that was not
             // inlined is refused, never read as no profile.
             placement_profiles: capped(

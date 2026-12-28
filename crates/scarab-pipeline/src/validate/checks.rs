@@ -374,6 +374,9 @@ pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>
             step.identities.len()
         ));
     }
+    // A library's two entries can stand for one identity with two targets: Run
+    // creation refuses that once each entry's `if` is decided, naming both.
+    let from_library = !step.origin.is_empty();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for name in step.identities.iter().map(|i| &i.name) {
         if !is_cloud_identity_name(name) {
@@ -383,9 +386,10 @@ pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>
                 step.id,
                 name.escape_debug()
             ));
-        } else if !seen.insert(name.as_str()) {
+        } else if !seen.insert(name.as_str()) && !from_library {
             diagnostics.push(format!(
-                "step `{}`: cloud identity `{name}` is listed more than once",
+                "step `{}`: cloud identity `{name}` is listed more than once; a step gets it \
+                 once, for one target",
                 step.id
             ));
         }

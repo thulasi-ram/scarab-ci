@@ -14,11 +14,12 @@ mod services;
 
 pub use credentials::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
-    cloud_identity_token_env, cloud_identity_token_file, is_cloud_identity_name, is_env_var_name,
-    is_secret_file_name, ForgeToken, IdentityRef, RegistryAuth, SecretRef,
-    CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
-    CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
-    MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES, SECRETS_DIR,
+    cloud_identity_token_env, cloud_identity_token_file, is_cloud_identity_name,
+    is_cloud_identity_target_name, is_env_var_name, is_secret_file_name, ForgeToken, IdentityRef,
+    RegistryAuth, SecretRef, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR,
+    CLOUD_IDENTITY_ENV_PREFIX, CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE,
+    FORGE_USERNAME_FILE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES,
+    SECRETS_DIR,
 };
 pub use failure::{
     is_check_lane_name, AllowFailure, ExitCodes, Retry, RetryOn, CHECK_LANE_NAME_MAX,
@@ -133,6 +134,15 @@ pub struct StepSpec {
     /// inlining — no compiled step retains it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub with: BTreeMap<String, String>,
+    /// On an [`invoke`](StepSpec::invoke) step of the Pipeline file: which
+    /// target each cloud identity of the library is used with (ADR 0105), by
+    /// the name of the entry in the library's `cloud_identities`. A value is
+    /// text, or `${{ matrix.<dim> }}` of the invoke step's own matrix. The org
+    /// chooses the identity and the Pipeline its target, so a library names
+    /// none. Consumed by inlining, onto
+    /// [`LibraryRequest::target`]: no compiled step retains it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, String>,
     /// `gate_after` and `gate_expires_after` (below), moved under `gate:` by
     /// ADR-0091 §1. A Pipeline file writes them under `gate:`, and the
     /// Pipeline check refuses them here with the `gate:` line to write. A
@@ -498,11 +508,22 @@ pub struct Needs(pub Vec<String>);
 /// The input a matrix dimension or a `registry_auth` written as text reads:
 /// `name` when the text is exactly one `${{ inputs.<name> }}` and nothing else.
 pub(crate) fn exact_input_name(text: &str) -> Option<String> {
+    exact_member(text, "inputs")
+}
+
+/// The matrix dimension a cloud identity target written as text reads: `dim`
+/// when the text is exactly one `${{ matrix.<dim> }}` and nothing else.
+pub(crate) fn exact_matrix_dimension(text: &str) -> Option<String> {
+    exact_member(text, "matrix")
+}
+
+/// `name` when `text` is exactly one `${{ <root>.<name> }}` and nothing else.
+fn exact_member(text: &str, root: &str) -> Option<String> {
     let (found, unterminated) = cel::scan_interpolations(text);
     match (found.as_slice(), unterminated) {
         ([only], None) if only.outer == (0..text.len()) => {
             match cel::path(text[only.inner.clone()].trim())?.as_slice() {
-                [var, name] if var == "inputs" => Some(name.clone()),
+                [var, name] if var == root => Some(name.clone()),
                 _ => None,
             }
         }

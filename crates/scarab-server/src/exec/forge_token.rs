@@ -956,6 +956,7 @@ impl ForgeCredentialExecutor {
         out.registry_auth_json = None;
         out.derived_auth = None;
         out.credential_eligible = false;
+        out.from_placement_profile = false;
         if config.locked_out || self.run_is_fork_code(step).await? {
             out.locked_out = true;
             if config.locked_out {
@@ -1078,6 +1079,7 @@ impl ForgeCredentialExecutor {
                 ),
             ));
         }
+        out.from_placement_profile = json.is_none() && derived.is_none() && profile_credential;
         out.registry_auth_json = json;
         out.derived_auth = derived;
         Ok(out)

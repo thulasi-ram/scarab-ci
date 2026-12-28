@@ -191,7 +191,13 @@ impl Stack {
         )
         .await
         .expect("the Run is created");
-        assert_eq!(runs.len(), 1);
+        let refused = self
+            .db
+            .refused_runs_for_tenant("acme", "web", 1)
+            .await
+            .unwrap();
+        let why: Vec<_> = refused.iter().map(|r| &r.message).collect();
+        assert_eq!(runs.len(), 1, "refused: {why:?}");
         runs[0].clone()
     }
 
@@ -274,22 +280,22 @@ impl Stack {
     }
 
     async fn detail(&self, run: &RunId) -> Value {
+        serde_json::from_str(&self.get(&format!("/v1/runs/{}", run.0)).await).unwrap()
+    }
+
+    /// What the server answers a GET of `uri`.
+    async fn get(&self, uri: &str) -> String {
         let resp = self
             .app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/v1/runs/{}", run.0))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 }
 
@@ -980,6 +986,151 @@ async fn a_push_step_before_approval_says_it_gets_the_repository_credential() {
             .any(|(_, c, _)| c == "not_set"),
         "the repository's value resolved: {detail}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// What a Step was given
+// ---------------------------------------------------------------------------
+
+/// A Step's latest Attempt says which credentials it was launched with, by
+/// name: a secret, a forge token and where the registry credential is from. A
+/// Step given none says nothing and leaves no event. No value is on the Run
+/// page or in the Run's events.
+/// Kills: a record of what the Pipeline asks for, made before each credential
+/// is decided; a value beside its name.
+#[tokio::test]
+async fn a_step_says_which_credentials_it_was_given_and_no_value() {
+    let yaml = format!(
+        r#"
+on:
+  push: {{}}
+environment: prod
+steps:
+  - {{ id: plain, image: busybox, command: ["true"] }}
+  - {{ id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN], forge_token: write }}
+  - id: image
+    invoke: lib:{BUILD_NAME}
+    with: {{ image: "ghcr.io/acme/web:1", push: true }}
+"#
+    );
+    // `forge_token: write` needs an Environment that limits its refs.
+    let rules = EnvironmentProtectionRules {
+        allowed_refs: vec!["refs/heads/main".into()],
+        ..Default::default()
+    };
+    let mut s = Stack::new(Store::InMemory, &yaml, rules).await.unwrap();
+    s.install_build_library().await;
+    let org = scarab_secrets::SecretScope::Org { org: "acme".into() };
+    s.secrets = Arc::new(
+        FakeSecrets::new()
+            .with_secret(&org, "DEPLOY_TOKEN", b"deploy-token-value")
+            .with_secret(
+                &org,
+                "REGISTRY_AUTH",
+                br#"{"auths":{"registry.corp":{"auth":"cmVnaXN0cnktdmFsdWU="}}}"#,
+            ),
+    );
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 8).await.unwrap();
+
+    let detail = s.detail(&run).await;
+    let given = |id: &str| -> Value {
+        let steps = detail["steps"].as_array().unwrap();
+        let step = steps.iter().find(|st| st["id"] == id);
+        step.unwrap_or_else(|| panic!("no step `{id}` in {detail}"))["credentials"].clone()
+    };
+    assert_eq!(
+        given("ship"),
+        serde_json::json!({
+            "secrets": ["DEPLOY_TOKEN"],
+            "forge_token": { "repository": "acme/web", "access": "write", "minted": true }
+        })
+    );
+    assert_eq!(
+        given(PUSH_STEP),
+        serde_json::json!({ "registry_credential": "secret" })
+    );
+    assert_eq!(given("plain"), Value::Null);
+
+    let events = s.get(&format!("/v1/runs/{}/events", run.0)).await;
+    assert_eq!(events.matches("StepCredentials").count(), 2, "{events}");
+    for value in [
+        "deploy-token-value",
+        "cmVnaXN0cnktdmFsdWU",
+        "fake-token-",
+        "fake-write-token-",
+    ] {
+        assert!(!events.contains(value), "{value}: {events}");
+        assert!(!detail.to_string().contains(value), "{value}: {detail}");
+    }
+}
+
+/// The record is written before the backend starts the Step. While the event
+/// log refuses it, the Step does not start; and a launch the backend fails
+/// and the scheduler tries again leaves one record, not one for each try.
+/// Kills: a Step that runs with credentials nobody recorded; an entry for
+/// each try.
+#[tokio::test]
+async fn a_step_does_not_start_until_what_it_is_given_is_recorded() {
+    let Some(mut s) = Stack::new(Store::Postgres, MISSING_SECRET_YAML, Default::default()).await
+    else {
+        return;
+    };
+    let org = scarab_secrets::SecretScope::Org { org: "acme".into() };
+    s.secrets = Arc::new(FakeSecrets::new().with_secret(&org, "DEPLOY_TOKEN", b"deploy-token"));
+    let pool = s._pg.as_ref().unwrap().pool.clone();
+    // The sequence counts the refused writes: it is not rolled back.
+    for sql in [
+        "CREATE SEQUENCE refused",
+        "CREATE FUNCTION refuse_record() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM nextval('refused'); RAISE EXCEPTION 'refused by the test'; END $$",
+        "CREATE TRIGGER refuse_record BEFORE INSERT ON events FOR EACH ROW
+         WHEN (NEW.payload->'Raw'->>'event' = 'StepCredentials')
+         EXECUTE FUNCTION refuse_record()",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let run = s.trigger(&push()).await;
+    let exec = s.executor();
+    let sched = Scheduler::new(
+        s.db.as_ref(),
+        s.clock.as_ref() as &dyn Clock,
+        exec.as_ref(),
+        "sched",
+    )
+    .with_outbox_visibility_ms(0);
+    s.backend.script_outcome(ExecState::Running);
+    sched.tick(&run).await.unwrap();
+    let refused: bool = sqlx::query_scalar("SELECT is_called FROM refused")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(refused, "the launch was tried");
+    let steps = s.db.steps_of_run(&run).await.unwrap();
+    let ship = FakeExecutor::handle_for(&steps[0]);
+    assert_eq!(s.backend.launch_count(&ship), 0, "nothing is started");
+
+    sqlx::query("DROP TRIGGER refuse_record ON events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let recorded = || async {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events
+             WHERE run_id = $1 AND payload->'Raw'->>'event' = 'StepCredentials'",
+        )
+        .bind(&run.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        count
+    };
+    s.backend
+        .fail_launches([scarab_engine::ExecError::Other("no node".into())]);
+    sched.tick(&run).await.unwrap();
+    assert_eq!((recorded().await, s.backend.launch_count(&ship)), (1, 0));
+    sched.tick(&run).await.unwrap();
+    assert_eq!((recorded().await, s.backend.launch_count(&ship)), (1, 1));
 }
 
 // ---------------------------------------------------------------------------

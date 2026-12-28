@@ -11,7 +11,7 @@ use rsa::{PrivateKey, PublicKey};
 use serde::Serialize;
 
 use super::{CredentialStep, SigningError};
-use crate::CloudIdentityId;
+use crate::{CloudIdentityId, CloudIdentityTargetName};
 
 /// How long a token lives: 10 minutes (ADR-0090).
 pub const TOKEN_LIFETIME_SECS: i64 = 10 * 60;
@@ -95,6 +95,13 @@ pub struct TokenKeys {
     published: Vec<PublicJwk>,
 }
 
+/// Where a token is for: the cloud it is shown to, and which target of the
+/// identity that is, both from the identity's chosen service.
+pub(super) struct TokenDestination<'a> {
+    pub(super) audience: &'a str,
+    pub(super) target: Option<&'a CloudIdentityTargetName>,
+}
+
 impl TokenKeys {
     /// The RSA private keys in `pem`, one or more `PRIVATE KEY` (PKCS#8) or
     /// `RSA PRIVATE KEY` (PKCS#1) blocks; text between blocks is ignored.
@@ -156,7 +163,7 @@ impl TokenKeys {
         &self,
         issuer: &TokenIssuer,
         identity: &CloudIdentityId,
-        audience: &str,
+        to: TokenDestination<'_>,
         step: &CredentialStep,
         now: i64,
         jti: [u8; 16],
@@ -167,7 +174,7 @@ impl TokenKeys {
         let claims = TokenClaims {
             iss: issuer.as_str(),
             sub: identity.as_str(),
-            aud: audience,
+            aud: to.audience,
             iat: now,
             nbf: now,
             exp: expires_at,
@@ -181,6 +188,7 @@ impl TokenKeys {
                 run_id: &step.run_id,
                 attempt: &step.attempt,
                 step_id: &step.step_id,
+                target: to.target.map(CloudIdentityTargetName::as_str),
             },
         };
         let jwt = jsonwebtoken::encode(&header, &claims, &self.signing)
@@ -231,6 +239,10 @@ struct ScarabClaims<'a> {
     run_id: &'a str,
     attempt: &'a str,
     step_id: &'a str,
+    /// The identity's target the token is for (ADR 0105). Left out for an
+    /// identity with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'a str>,
 }
 
 #[cfg(test)]

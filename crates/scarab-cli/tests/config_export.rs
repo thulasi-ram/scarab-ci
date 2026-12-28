@@ -36,6 +36,7 @@ const T0: i64 = 1_000_000_000;
 const SECRET: &str = "planted-secret-value";
 const CONFIG: &str = "planted-config-value";
 const DESCRIPTION: &str = "planted-description";
+const TARGET: &str = "planted-target-audience";
 const CA: &str = "planted-ca-pem";
 
 /// Text that a terminal shows in another order, with a character it hides.
@@ -268,6 +269,11 @@ async fn seed(pg: &PostgresDb, server: &str) {
         json!({ "name": "registry", "form": "token", "audience": "sts.example.com" }),
     )
     .await;
+    post(
+        "/v1/orgs/acme/cloud-identities",
+        json!({ "name": "vault", "form": "token", "targets": { "data": { "audience": TARGET } } }),
+    )
+    .await;
     for environment in [None, Some("prod")] {
         post(
             "/v1/secrets",
@@ -392,7 +398,11 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
         "web-uses-argo"
     );
     assert_eq!(names("groups"), ["platform"]);
-    assert_eq!(names("cloud_identities"), ["registry"]);
+    assert_eq!(names("cloud_identities"), ["registry", "vault"]);
+    assert_eq!(
+        doc["cloud_identities"][1]["targets"],
+        json!({ "data": { "withheld": true } })
+    );
     assert_eq!(names("plugins"), ["argo"]);
     assert_eq!(
         doc["plugins"][0]["config"]["REGION"],
@@ -412,7 +422,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     assert_eq!(secret["name"], "DEPLOY_TOKEN");
     assert_eq!(secret["org_default"], true);
     assert_eq!(secret["environments"], json!(["prod"]));
-    for planted in [SECRET, CONFIG, DESCRIPTION, CA] {
+    for planted in [SECRET, CONFIG, DESCRIPTION, TARGET, CA] {
         assert!(!yaml.contains(planted), "`{planted}` is in {yaml}");
     }
 

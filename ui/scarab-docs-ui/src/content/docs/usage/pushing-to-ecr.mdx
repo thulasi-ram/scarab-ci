@@ -486,6 +486,26 @@ Project:
 
 To keep the profile everywhere, choose **None** for `registry`.
 
+**Registries in two accounts.** When `staging` pushes to a registry in `111122223333` and one in `444455556666`, give
+`ecr-push` a [target](/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts) for each, named by its
+account, and name it on the invoke step:
+
+```yaml
+- id: image
+  needs: [checkout]
+  matrix:
+    dimensions:
+      account: ["111122223333", "444455556666"]
+  invoke: lib:scarab-ci::image::build
+  targets: { registry: "${{ matrix.account }}" }
+  with:
+    image: "${{ matrix.account }}.dkr.ecr.eu-west-1.amazonaws.com/app:${{ event.sha }}"
+    push: true
+```
+
+This builds the image twice, once for each registry, and the two images can have different digests. To push one
+build to both, push to one and let an ECR replication rule copy it.
+
 Choosing `ecr-push` for the library does not keep it from others: any Pipeline in the Projects it
 is defined for can list it on a step of its own. From 0.27.0, set **Given to** on the identity to the
 build library

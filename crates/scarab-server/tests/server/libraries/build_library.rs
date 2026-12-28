@@ -465,6 +465,7 @@ fn build_spec() -> StepSpec {
         org: None,
         project: None,
         identities: Vec::new(),
+        identity_targets: Default::default(),
         admitted_identities: Vec::new(),
         library: Default::default(),
         credential_server_token: None,
@@ -496,6 +497,7 @@ fn push_spec(forge_library: bool) -> StepSpec {
             registry_auth_json: None,
             derived_auth: None,
             credential_eligible: false,
+            from_placement_profile: false,
         }),
         ..build_spec()
     }

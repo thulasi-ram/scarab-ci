@@ -298,6 +298,28 @@ describe("Raw note", () => {
     expect(eventCategory(withheld)).toBe("warning");
   });
 
+  // Kills: "given [object Object]" for the registry credential, which the log
+  // holds as an object and the API as text.
+  it("renders what a step was given by name, on one line", () => {
+    const given = ev(17, {
+      Raw: {
+        event: "StepCredentials",
+        v: 1,
+        step: "ship",
+        attempt: "a1",
+        secrets: ["DEPLOY_TOKEN", "NPM_TOKEN"],
+        cloud_identities: [{ name: "aws-app-secrets-read", id: "ci1", target: "data" }],
+        forge_token: { repository: "acme/web", access: "write", minted: true },
+        registry_credential: { source: "secret" },
+      },
+    });
+    expect(describeEvent(given)).toBe(
+      "ship — given secrets DEPLOY_TOKEN, NPM_TOKEN; cloud identity aws-app-secrets-read, target data; " +
+        "forge token: write on acme/web; registry credential from the REGISTRY_AUTH secret",
+    );
+    expect(eventCategory(given)).toBe("info");
+  });
+
   it("renders a step waiting for the Data Depot as a warning", () => {
     const deferred = ev(15, {
       Raw: { event: "StepRetryDeferred", step: "test", attempt: "a2", not_before: 1_700_000_000_000 },

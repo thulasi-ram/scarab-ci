@@ -146,6 +146,81 @@ What the limit does not do:
   accept it.
 - **A 0.26 server ignores it.** Set a limit only when every server runs 0.27.0.
 
+### One identity for several accounts
+
+An Environment can reach more than one cloud account. Acme's `staging` has two clusters, `web` in AWS account
+`111122223333` and `data` in `444455556666`, and a step that reads app secrets needs the same access in both.
+Give the identity **targets**: each target is a named, full set of the plugin's settings, and the step names the
+one it gets. Turn on **Has targets** in the form, or send `targets` in place of `settings`:
+
+```sh
+curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "aws-app-secrets-read", "environment": "staging", "form": "certificate", "plugin": "aws",
+       "targets": {
+         "web":  {"region": "eu-west-1",
+                  "role_arn": "arn:aws:iam::111122223333:role/app-secrets-read",
+                  "profile_arn": "arn:aws:rolesanywhere:eu-west-1:111122223333:profile/<id>",
+                  "trust_anchor_arn": "arn:aws:rolesanywhere:eu-west-1:111122223333:trust-anchor/<id>"},
+         "data": {"region": "eu-west-1",
+                  "role_arn": "arn:aws:iam::444455556666:role/app-secrets-read",
+                  "profile_arn": "arn:aws:rolesanywhere:eu-west-1:444455556666:profile/<id>",
+                  "trust_anchor_arn": "arn:aws:rolesanywhere:eu-west-1:444455556666:trust-anchor/<id>"}}}'
+```
+
+A `token` identity's target is an audience: `"targets": {"web": {"audience": "…"}}`. An identity has at most 32
+targets, 16 KiB together, and a target's name follows the rule of an identity's name. No two targets of an identity have
+the same audience, or the same settings. The step names the target:
+
+```yaml
+environment: staging
+steps:
+  - id: sync
+    image: ghcr.io/acme/secret-sync@sha256:…
+    matrix:
+      dimensions:
+        cluster: [web, data]
+    identities:
+      - { name: aws-app-secrets-read, target: "${{ matrix.cluster }}" }
+    command: ["sync", "${{ matrix.cluster }}"]
+```
+
+`target` is fixed text or exactly one matrix value. It cannot read an input or another step's output, so the
+file at the Run's commit decides the account, and whoever starts a Run does not. A step gets one target of an
+identity. For both, use a matrix or two steps. For a step of an installed library, the Pipeline names the target where it
+invokes the library ([Libraries](/scarab-ci/usage/libraries/#a-target-for-a-librarys-cloud-identity)).
+
+There is no default target and no fallback:
+
+- Run creation refuses a Run whose step names no target of an identity that has them, a target the identity does
+  not have, or a target of an identity with none. The message lists the targets it has. A Run of a fork's code
+  is created, gets no identity, and is not told about targets.
+- When a target is removed while a Run is under way, a step that names it starts without the credential, and a
+  running step's credential is not renewed: the one it has works until it expires. The same happens to a step that names
+  no target when the identity gets its first ones, and to one that names a target when the identity loses them all.
+  The Run page says why.
+
+All targets share the identity's id, its scope and who may have it. So:
+
+- **Anyone who may use the identity may use every target it has now, and any you add later**, installed
+  libraries included. When two accounts need different approval, give them separate Environments or separate
+  identities. A Policy can also block one target
+  ([Rules over cloud identity targets](/scarab-ci/usage/policies/#rules-over-cloud-identity-targets)).
+- **A trust rule that pins only the id admits every target.** For a token, pin `scarab.target` too
+  ([Pin the target of a token](#pin-the-target-of-a-token)). A certificate has the target's name in UID. We have not tried a
+  rule on UID on AWS, so we show none. An identity with no targets has neither.
+- Adding, changing or removing a target takes the rights and the passkey that any change to the identity takes. The
+  org's security event log names the targets that changed.
+
+Before you give targets to an identity that Pipelines use already: each of those Pipelines is refused until it
+names a target, and its Runs under way lose the credential as above. To change targets, send all the identity keeps with `PUT …/cloud-identities/<id>`;
+`"targets": null` makes it an identity with none. A `PUT` that leaves the field out is refused while the identity has targets, so
+a script that does not know of them cannot remove them.
+
+**Upgrade every server to 0.33.0 first, then give an identity its first target.** An older server refuses a Pipeline that
+names a target. It does not refuse a step that names none: it takes the identity for one with empty settings, or with an
+audience that no cloud accepts.
+
 ## 4. Ask for it in a step
 
 ```yaml
@@ -215,6 +290,7 @@ emptied, and the Run page says why on the step. Its claims:
 | `scarab.environment` | the id of the Environment that admitted the step, or `none` |
 | `scarab.environment_name` | the Environment's name; left out in a Run with no Environment |
 | `scarab.run_id`, `scarab.attempt`, `scarab.step_id` | the Run, the Attempt and the step |
+| `scarab.target` | the name of the identity's [target](#one-identity-for-several-accounts); left out for an identity with none |
 
 The token is written only into the step container of a Kubernetes step Pod, and into the
 credential server's container when the Pod runs one (see
@@ -226,6 +302,10 @@ stores `***`. Five minutes after a token expires it is no longer redacted: it ca
 its claims are not secret. A token that a replacement has replaced stays redacted until then but
 no longer counts toward the 256 KiB of values a log is checked against (see
 [Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
+
+The Run page lists what each step was given, by name: secrets, cloud identities with their id and target, the
+forge token and the registry credential. The id is the certificate's CN or the token's `sub`, so you can find
+what a step did in the cloud's own log.
 
 ### The repository id
 
@@ -379,6 +459,18 @@ The condition is on the provider, and applies to every identity that uses it:
 Keep the condition unless every identity that uses the provider is at an Environment's scope. Without
 it, a branch push could get the role of an identity at Org or Project scope on the same provider.
 
+### Pin the target of a token
+
+The binding above pins the identity's id, which all its [targets](#one-identity-for-several-accounts) share. On GCP the
+audience is the provider, so give each target a provider of its own, and name the target in that provider's condition:
+
+```sh
+--attribute-condition="assertion.scarab.environment == '<Environment id>' && assertion.scarab.target == 'data'"
+```
+
+The provider then refuses a token for `web`, also when somebody later gives `web` this provider's audience. Use such a provider
+only for identities with targets: the token of any other has no `scarab.target`. We have not tried this condition on GCP.
+
 ### One role for many repositories
 
 A certificate also names the repository: L is the Project's name, and ST the forge's id of the
@@ -480,6 +572,9 @@ GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. The
    file. The SDK reads the file at each exchange, so it picks up the replaced token. The step in
    step 4 signs `gcloud` in with it (`gcloud auth login --cred-file`); a Google client library
    reads it from `GOOGLE_APPLICATION_CREDENTIALS`.
+
+For an identity with [targets](#one-identity-for-several-accounts), do steps 1 and 2 for each target, with a provider whose
+condition names it ([Pin the target of a token](#pin-the-target-of-a-token)).
 
 The access token GCP issues for an exchange lives about an hour. Scarab cannot revoke a token or a
 credential once issued: how long a leaked one works is set by the cloud.
@@ -796,8 +891,9 @@ For each step and each refresh:
 2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
    with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
    `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
-   CSR's: CN is the identity id, OU the Environment id or `none`, O the org, L the Project's name
-   and ST the forge's id of the repository. L is left out when the name is longer than 128
+   CSR's: CN is the identity id, OU the Environment id or `none`, O the org, L the Project's name,
+   ST the forge's id of the repository and UID the name of the identity's target, left out for an
+   identity with none. The plugin gets that target's settings in step 1 and is not told its name. L is left out when the name is longer than 128
    characters or has a character other than ASCII letters, digits, `-`, `_` and `.`, and ST in
    the cases a token has no [`scarab.repository_id`](#the-repository-id). A token signs once.
 3. The plugin sends its signed request to

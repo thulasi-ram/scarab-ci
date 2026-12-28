@@ -49,6 +49,9 @@ use crate::api::runs::gate_lists::{
 use crate::api::runs::gates::{
     ApproveGateRequest, ExternalGateVerdict, GateApprovalDto, RejectGateRequest,
 };
+use crate::api::runs::read::credentials::{
+    GivenCloudIdentityDto, GivenForgeTokenDto, StepCredentialsDto,
+};
 use crate::api::runs::read::file_params::{RunFileParamDto, RunRefDto};
 use crate::api::runs::read::gate_view::{
     DelegationTrailDto, GateConditionDto, GateFailureOutcome, GateNoteDto, GateResolutionDto,
@@ -898,6 +901,9 @@ impl utoipa::Modify for StepUpResponses {
         libraries::YankImpactRunDto,
         run_origin::OriginLinkDto,
         run_origin::RunYankDto,
+        StepCredentialsDto,
+        GivenCloudIdentityDto,
+        GivenForgeTokenDto,
         withheld::WithheldDto,
         withheld::RunWithheldDto,
         withheld_config::PrivilegedPlacementDto,

@@ -6,26 +6,27 @@
 use crate::common::fresh_db;
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName, CloudRefusal,
-    StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
-    MAX_EXCHANGE_RESPONSE_STRINGS,
+    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
+    CloudIdentityTargetName, CloudRefusal, StepCredentialExchange, StepCredentialExchangeStore,
+    MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_db_postgres::PostgresDb;
 
 /// Exchange `token` of installation `pi-aws`, open from 1 000 to 61 000 ms.
 async fn start(db: &PostgresDb, token: &str) {
-    start_for(db, token, None).await
+    start_for(db, token, None, None).await
 }
 
 /// [`start`], for a Step of the repository with the forge's id
-/// `repository_id`.
-async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>) {
+/// `repository_id`, and the identity's target `target`.
+async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>, target: Option<&str>) {
     db.start_exchange(
         &StepCredentialExchange {
             token_sha256: token.to_string(),
             installation_id: "pi-aws".into(),
             identity_id: CloudIdentityId::from_random_bytes([7; 24]),
             identity_name: CloudIdentityName::parse("deploy").unwrap(),
+            target: target.map(|t| CloudIdentityTargetName::parse(t).unwrap()),
             step: CredentialStep {
                 org: "acme".into(),
                 project: "web".into(),
@@ -46,25 +47,30 @@ async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>) {
     .unwrap();
 }
 
-/// The replica that signs reads the repository id the launch wrote. Kills: an
-/// id lost on the way, or one made up for a repository that has none.
+/// The replica that signs reads the repository id and the target the launch
+/// wrote. Kills: one lost on the way, or one made up for a repository or an
+/// identity that has none.
 #[tokio::test]
-async fn an_exchange_keeps_the_repository_id_of_its_step() {
+async fn an_exchange_keeps_the_repository_id_and_the_target() {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
-    for (name, id) in [("with", Some(9_007_199_254_740_993)), ("without", None)] {
+    for (name, id, target) in [
+        ("with", Some(9_007_199_254_740_993), Some("data")),
+        ("without", None, None),
+    ] {
         let token = exchange_token_sha256(name);
-        start_for(&db, &token, id).await;
+        start_for(&db, &token, id, target).await;
         let open = db
             .open_exchange(&token, "pi-aws", 2_000)
             .await
             .unwrap()
             .expect("open");
         assert_eq!(open.step.repository_id, id, "{name}");
+        assert_eq!(open.target.as_ref().map(|t| t.as_str()), target, "{name}");
     }
     tdb.cleanup().await;
 }

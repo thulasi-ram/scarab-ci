@@ -127,6 +127,7 @@ fn token_spec(access: ForgeToken) -> StepSpec {
         org: None,
         project: None,
         identities: Vec::new(),
+        identity_targets: Default::default(),
         admitted_identities: Vec::new(),
         library: Default::default(),
         credential_server_token: None,

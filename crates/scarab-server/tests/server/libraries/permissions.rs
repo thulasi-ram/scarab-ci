@@ -26,6 +26,8 @@ use scarab_policy::library::{
     content_hash, LibraryIdentityChoice, LibraryStore, LibraryVersion, NewInstallation, Replaces,
     RepositoryRead, TrustGrant, TrustedSource,
 };
+use scarab_policy::policy::Policy;
+use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
 use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_secrets_postgres::PostgresSecrets;
@@ -37,11 +39,11 @@ use scarab_server::{
 };
 use scarab_testkit::{
     FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance,
-    InMemoryLibraries, InMemoryObjectStore,
+    InMemoryLibraries, InMemoryObjectStore, InMemoryPolicies,
 };
 
 use crate::secrets::exchange_stack::{
-    identity, installation, manifest, passthrough, settings, PLUGIN_ID,
+    identity, installation, manifest, passthrough, settings, token_identity, PLUGIN_ID,
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
@@ -135,6 +137,8 @@ struct World {
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
     governance: Arc<InMemoryEnvironmentGovernance>,
+    /// The Policies Run creation and the policy test read. None by default.
+    policies: Option<Arc<InMemoryPolicies>>,
     _tdb: crate::common::TestDb,
 }
 
@@ -227,6 +231,7 @@ impl World {
                 "prod",
                 Default::default(),
             )),
+            policies: None,
             _tdb: tdb,
         })
     }
@@ -301,14 +306,36 @@ impl World {
         let name = CloudIdentityName::parse("ecr-push").unwrap();
         let org = SecretScope::Org { org: "acme".into() };
         let found = self.pg.cloud_identity_at(&org, &name).await.unwrap();
-        let mut identity = found.expect("defined");
-        let was = identity.only_library.take();
+        let was = found.expect("defined");
+        let mut identity = was.clone();
         identity.only_library = to.map(|(source, repository_id)| LibraryLimit {
             source: source.into(),
             repository_id,
         });
-        let updated = self.pg.update_cloud_identity(&identity, was.as_ref()).await;
+        let updated = self.pg.update_cloud_identity(&identity, &was).await;
         assert!(updated.unwrap());
+    }
+
+    /// Give the org's token identity `name` the targets `targets`, each with
+    /// the audience `<target>.sts.example`.
+    async fn targets(&self, name: &str, targets: &[&str]) {
+        let name = CloudIdentityName::parse(name).unwrap();
+        let org = SecretScope::Org { org: "acme".into() };
+        let found = self.pg.cloud_identity_at(&org, &name).await.unwrap();
+        let was = found.expect("defined");
+        let targets: serde_json::Map<String, Value> = targets
+            .iter()
+            .map(|t| {
+                let audience = format!("{t}.sts.example");
+                (t.to_string(), json!({ "audience": audience }))
+            })
+            .collect();
+        let form = CloudIdentityForm::Token;
+        let now = CloudIdentity {
+            service: CloudIdentityService::with_targets(form, None, targets.into()).unwrap(),
+            ..was.clone()
+        };
+        assert!(self.pg.update_cloud_identity(&now, &was).await.unwrap());
     }
 
     fn forge(&self, yaml: &str) -> FakeForge {
@@ -340,6 +367,9 @@ impl World {
         ports.plugins = Some(self.pg.as_ref());
         ports.placement = Some(&placement);
         ports.secrets = Some(self.secrets.as_ref());
+        if let Some(policies) = &self.policies {
+            ports = ports.with_policies(policies.as_ref());
+        }
         trigger_runs_from_event(forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
             .unwrap()
@@ -369,7 +399,7 @@ impl World {
                 .with_cloud_identities(self.pg.clone())
                 .with_cloud_identity_signer(crate::common::cloud_identity::signer())
                 .with_plugins(self.pg.clone(), PluginPolicy::off())
-                .with_policies(Arc::new(scarab_testkit::InMemoryPolicies::new())),
+                .with_policies(self.policies.clone().unwrap_or_default()),
         )
     }
 
@@ -806,6 +836,190 @@ steps:
         for refusal in refusals {
             assert!(why.contains(refusal), "{case}: {why}");
             assert!(outcome.to_string().contains(refusal), "{case}: {tested}");
+        }
+    }
+}
+
+/// ADR 0105: the org chose an identity with targets for the entry, and the
+/// invoke Step names one of them. A target that is missing, or that the
+/// identity does not have, is a mistake in the Pipeline file, so it refuses
+/// the Run for an optional entry too, and says what to write.
+/// Kills: an optional entry with a wrong target that is only left out, so
+/// that a build goes green and pushes nothing.
+#[tokio::test]
+async fn a_wrong_target_refuses_the_run_for_an_optional_entry_too() {
+    let lists: [&[&str]; 2] = [&["registry"], &[]];
+    for required in lists {
+        let Some(w) = World::new(&push_only(required)).await else {
+            return;
+        };
+        w.targets("ecr-push", &["data", "web"]).await;
+        for (chosen, targets, says) in [
+            (
+                "ecr-push",
+                "",
+                &[
+                    "needs a target; it has `data`, `web`",
+                    "Write `targets: { registry: <target> }` on the invoke step",
+                ][..],
+            ),
+            (
+                "ecr-push",
+                ", targets: { registry: prod }",
+                &["has no target `prod`; it has `data`, `web`"][..],
+            ),
+            (
+                "other",
+                ", targets: { registry: data }",
+                &["has no targets", "Remove `registry` from `targets`"][..],
+            ),
+        ] {
+            let case = format!("required={required:?} chosen={chosen}{targets}");
+            w.choose(chosen).await;
+            let out = w.trigger(&pipeline("", targets), &push()).await;
+            assert!(out.runs.is_empty(), "{case}");
+            let why = &out.refused[0].reason;
+            assert!(why.contains("step `image/push`"), "{case}: {why}");
+            for part in says {
+                assert!(why.contains(part), "{case}: {why}");
+            }
+        }
+        w.choose("ecr-push").await;
+        let yaml = pipeline("", ", targets: { registry: data }");
+        let spec = w.spec(&w.run(&yaml, &push()).await, "image/push").await;
+        assert_eq!(spec.identities, ["ecr-push"], "{required:?}");
+        let target = spec.identity_targets.get("ecr-push");
+        assert_eq!(target.map(String::as_str), Some("data"), "{required:?}");
+    }
+}
+
+/// The org chose one identity for two entries of a Step, and the Pipeline
+/// names a target for each. A Step gets an identity once, so two different
+/// targets refuse the Run, naming both entries; one target for both does not.
+/// Kills: the first of the two targets given, silently, to a Step that uses
+/// the second account's name too.
+#[tokio::test]
+async fn one_identity_for_two_targets_in_a_step_gets_no_run() {
+    const CONTENT: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: cluster, reason: Reaches the cluster, optional: true }
+    - { name: charts, reason: Reads the charts, optional: true }
+steps:
+  - { id: deploy, image: helm:3, identities: [cluster, charts] }
+"#;
+    let Some(w) = World::new(CONTENT).await else {
+        return;
+    };
+    w.targets("ecr-push", &["data", "web"]).await;
+    w.choose_for("cluster", "ecr-push").await;
+    w.choose_for("charts", "ecr-push").await;
+    let yaml = |charts: &str| {
+        let targets = format!(", targets: {{ cluster: data, charts: {charts} }}");
+        pipeline("", &targets)
+    };
+    let out = w.trigger(&yaml("web"), &push()).await;
+    assert!(out.runs.is_empty());
+    let why = &out.refused[0].reason;
+    assert!(
+        why.contains(
+            "gets cloud identity `ecr-push` with target `data` for `cluster` and with target \
+             `web` for `charts`"
+        ),
+        "{why}"
+    );
+    let run = w.run(&yaml("data"), &push()).await;
+    let spec = w.spec(&run, "image/deploy").await;
+    assert_eq!(spec.identities, ["ecr-push"]);
+}
+
+/// The docs page with the rule over cloud identity targets.
+const POLICIES_PAGE: &str =
+    include_str!("../../../../../ui/scarab-docs-ui/src/content/docs/usage/policies.mdx");
+
+/// The rule of usage/policies.mdx, "Rules over cloud identity targets", word
+/// for word: it keeps every Project but `data-platform` out of one target,
+/// whether a Step of the Pipeline or of a library names it. The policy test
+/// answers the same.
+/// Kills: a documented rule that reads a field Run creation does not fill,
+/// and so refuses nobody, or everybody.
+#[tokio::test]
+async fn the_documented_rule_keeps_other_projects_out_of_a_target() {
+    let section = POLICIES_PAGE
+        .split_once("### Rules over cloud identity targets\n")
+        .expect("the section")
+        .1;
+    let (_, block) = section.split_once("```yaml\n").expect("the rule");
+    let (rules, _) = block.split_once("```").expect("a closed block");
+    let rules: Value = scarab_yaml::from_str(rules).unwrap();
+    let policies = Arc::new(InMemoryPolicies::new());
+    let body = json!({
+        "name": "data-account",
+        "checkpoint": "run.create",
+        "mode": "enforce",
+        "rules": rules
+    });
+    policies
+        .create(&NewPolicy {
+            id: "data-account".into(),
+            scope: PolicyScope::Org { org: "acme".into() },
+            body: Policy::from_json(body).expect("a valid Policy"),
+            source: None,
+            author: "admin".into(),
+            reason: "test".into(),
+            step_up_ref: None,
+            at: 1,
+        })
+        .await
+        .expect("saved");
+
+    let Some(mut w) = World::new(&push_only(&[])).await else {
+        return;
+    };
+    w.policies = Some(policies);
+    let name = "aws-app-secrets-read";
+    let org = SecretScope::Org { org: "acme".into() };
+    let secrets_read = CloudIdentity {
+        scope: org,
+        ..token_identity(9, name)
+    };
+    assert!(w.pg.insert_cloud_identity(&secrets_read).await.unwrap());
+    w.targets(name, &["data", "web"]).await;
+    w.choose(name).await;
+    let step = |target: &str| {
+        format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - {{ id: read, image: busybox, identities: [{{ \
+             name: {name}, target: {target} }}] }}\n"
+        )
+    };
+    let library = |target: &str| pipeline("", &format!(", targets: {{ registry: {target} }}"));
+    for (project, yaml, allowed) in [
+        ("web", step("data"), false),
+        ("web", library("data"), false),
+        ("web", step("web"), true),
+        ("web", library("web"), true),
+        ("data-platform", step("data"), true),
+        ("data-platform", library("data"), true),
+    ] {
+        let mut event = push();
+        if let Event::Push { repo, .. } = &mut event {
+            repo.name = project.into();
+        }
+        let out = w.trigger(&yaml, &event).await;
+        assert_eq!(out.runs.len(), usize::from(allowed), "{project}: {yaml}");
+        if !allowed {
+            let messages = out.refused[0].messages.join("\n");
+            assert!(
+                messages.contains("Only data-platform may use the data account."),
+                "{project}: {messages}"
+            );
+        }
+        if project == "web" {
+            let tested = w.policy_test(&yaml).await;
+            let kind = if allowed { "allow" } else { "deny" };
+            assert_eq!(tested["decision"]["outcome"]["kind"], kind, "{tested}");
         }
     }
 }

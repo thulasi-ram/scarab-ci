@@ -538,6 +538,7 @@ impl StepCredentialExchanger {
             installation_id: installation.id.clone(),
             identity_id: identity.id.clone(),
             identity_name: identity.name.clone(),
+            target: identity.service.target().cloned(),
             step: step.clone(),
             settings: settings.clone(),
             certificate_der: None,

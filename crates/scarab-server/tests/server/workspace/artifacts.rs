@@ -740,6 +740,7 @@ async fn published_artifacts_are_durably_indexed_in_postgres() {
         org: None,
         project: None,
         identities: Vec::new(),
+        identity_targets: Default::default(),
         admitted_identities: Vec::new(),
         library: Default::default(),
         credential_server_token: None,
