@@ -213,6 +213,46 @@ pub async fn sweep_oauth_authorization_codes(
         .map_err(|e| e.to_string())
 }
 
+/// The sign-in log, and how long a record in it is kept.
+pub struct SignInRetention {
+    pub log: Arc<dyn scarab_identity::SignInLog>,
+    pub ttl_ms: i64,
+}
+
+/// How many of the oldest sign-in records one statement of
+/// [`sweep_sign_ins`] reads.
+const SIGN_IN_BATCH: u32 = 1000;
+
+/// Delete the records of sign-ins older than `ttl_ms`
+/// (`SCARAB_RETENTION_SIGN_IN_DAYS`), in batches until a batch is not all
+/// old. Returns how many.
+pub async fn sweep_sign_ins(
+    db: &dyn LeaseStore,
+    log: &dyn scarab_identity::SignInLog,
+    clock: &Arc<dyn Clock>,
+    owner: &str,
+    ttl_ms: i64,
+) -> Result<u64, String> {
+    let mut deleted = 0;
+    loop {
+        let lease = db
+            .lease(RETENTION_LEASE, owner, RETENTION_LEASE_TTL_MS)
+            .await
+            .map_err(|e| e.to_string())?;
+        if lease.owner != owner {
+            return Ok(deleted);
+        }
+        let n = log
+            .delete_sign_ins_before(clock.now().await.0 - ttl_ms, SIGN_IN_BATCH)
+            .await
+            .map_err(|e| e.to_string())?;
+        deleted += n;
+        if n < u64::from(SIGN_IN_BATCH) {
+            return Ok(deleted);
+        }
+    }
+}
+
 /// How long a `pc-*` connection credential must stay unreferenced before
 /// [`sweep_orphaned_connection_secrets`] deletes it: far longer than a bind
 /// takes between writing the secret and writing the binding that names it.
@@ -1155,6 +1195,7 @@ pub struct Sweeper {
     pub oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
     /// The registered GitHub Apps, whose secrets are kept.
     pub github_apps: Arc<dyn scarab_forge::GithubAppStore>,
+    pub sign_ins: SignInRetention,
 }
 
 impl Sweeper {
@@ -1177,6 +1218,7 @@ impl Sweeper {
             step_pods,
             oauth,
             github_apps,
+            sign_ins,
         } = self;
         tokio::spawn(async move {
             let mut orphans = OrphanedConnectionSecrets::default();
@@ -1237,6 +1279,19 @@ impl Sweeper {
                             tracing::warn!(error = %e, "OAuth authorization code prune failed")
                         }
                     }
+                }
+                match sweep_sign_ins(
+                    db.as_ref(),
+                    sign_ins.log.as_ref(),
+                    &clock,
+                    &owner,
+                    sign_ins.ttl_ms,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(rows = n, "retention: pruned sign-in records"),
+                    Err(e) => tracing::warn!(error = %e, "sign-in record prune failed"),
                 }
                 match sweep_plugin_broker_journal(db.as_ref(), plugins.as_ref(), &clock, &owner)
                     .await

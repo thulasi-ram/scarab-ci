@@ -110,6 +110,10 @@ pub async fn spawn_retention(
             .is_some()
             .then(|| pg.clone() as Arc<dyn scarab_identity::OAuthStore>),
         github_apps: pg.clone(),
+        sign_ins: crate::retention::SignInRetention {
+            log: pg.clone(),
+            ttl_ms: i64::from(config.retention_sign_in_days) * 24 * 60 * 60 * 1000,
+        },
     }
     .spawn(Duration::from_secs(300));
     if step_pod_sweep_on {
@@ -253,6 +257,7 @@ pub async fn wire_login(
     }
     state = state
         .with_auth(default, pg.clone())
+        .with_sign_ins(pg.clone())
         // Admin-typed subjects must name a Principal (ADR-0069 §3).
         .with_identities(pg.clone());
     let owner_entries: Vec<String> = config
@@ -510,16 +515,17 @@ pub async fn serve_broker(
     }))
 }
 
-/// The API token call-count flusher (git-bug a4cb94f), when API tokens are
-/// wired: the sender that stops it, and its task.
-pub fn spawn_token_uses_flusher(
+/// The flusher of what this process counts in memory, the API token calls
+/// (git-bug a4cb94f) and the refused sign-ins, when login is wired: the sender
+/// that stops it, and its task.
+pub fn spawn_counts_flusher(
     state: &AppState,
 ) -> (
     tokio::sync::oneshot::Sender<()>,
     Option<tokio::task::JoinHandle<()>>,
 ) {
-    let (token_uses_stop, mut token_uses_stopped) = tokio::sync::oneshot::channel::<()>();
-    let token_uses_flusher = state.api_tokens.is_some().then(|| {
+    let (counts_stop, mut counts_stopped) = tokio::sync::oneshot::channel::<()>();
+    let counts_flusher = state.api_tokens.is_some().then(|| {
         let st = state.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -530,15 +536,18 @@ pub fn spawn_token_uses_flusher(
                 tokio::select! {
                     _ = tick.tick() => {}
                     _ = &mut signal, if !signalled => signalled = true,
-                    _ = &mut token_uses_stopped => break,
+                    _ = &mut counts_stopped => break,
                 }
                 // Each flush runs to the end: the stop is only seen between
                 // flushes.
                 crate::flush_api_token_uses(&st).await;
+                // Only the hours that are over, also after the signal: to close
+                // an hour early opens a new one, with ten more rows.
+                crate::flush_sign_ins(&st, false).await;
             }
         })
     });
-    (token_uses_stop, token_uses_flusher)
+    (counts_stop, counts_flusher)
 }
 
 /// Resolves on SIGTERM (k8s rollout), ctrl-c (dev), or the converged

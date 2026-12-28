@@ -149,6 +149,11 @@ data:
          dropping it for the default. */}}
   SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS: {{ .Values.retention.webhookDeliveryDays | quote }}
   {{- end }}
+  {{- if not (kindIs "invalid" .Values.retention.signInDays) }}
+  {{- /* How long sign-in records are kept. 0 renders too, for the server's
+         start check to refuse. */}}
+  SCARAB_RETENTION_SIGN_IN_DAYS: {{ .Values.retention.signInDays | quote }}
+  {{- end }}
   {{- with include "scarab.depotExpiry" . }}
   {{- /* git-bug d34026b: whether stored outputs past their retention are
          deleted, only counted, or left. */}}

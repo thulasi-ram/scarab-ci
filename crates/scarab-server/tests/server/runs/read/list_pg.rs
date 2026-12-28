@@ -615,7 +615,7 @@ async fn session_of(
         created_at: 10_000,
         login_kind: scarab_identity::LoginKind::Browser,
     };
-    sessions.put(&s).await.unwrap();
+    sessions.put(&s, None).await.unwrap();
     s.id
 }
 

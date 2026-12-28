@@ -74,6 +74,7 @@
 //! | `SCARAB_RETENTION_PACK_DAYS` | env | terminal runs' Depot pack TTL in days (git-bug 6499fb1, ADR-0065/0067); default = the workspace TTL, and must be ≥ it (packs back Workspace Snapshots) |
 //! | `SCARAB_DEPOT_EXPIRY` | env | what happens to Depot packs past their retention: `on` deletes those no record needs, `report` deletes nothing and logs once an hour what could go, `off` does neither (git-bug d34026b); the default is `DepotExpiry`'s, and another word refuses boot |
 //! | `SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS` | env | how long a webhook delivery and the outcomes it recorded are kept, in days (ADR-0083 §8); default 30, at least 7 (GitHub redelivers up to 3 days back, and a redelivery of a pruned delivery creates its Runs again) |
+//! | `SCARAB_RETENTION_SIGN_IN_DAYS` | env | how long a record of a sign-in, a sign-out or a refused sign-in is kept, in days; default 400, at least 1 |
 //! | `SCARAB_RETENTION_STEP_POD_MINUTES` | env | how long after a Run finishes its step Pods, and a shared service's Service and NetworkPolicy, stay in the step namespace, in minutes (git-bug 986542a); default 60. The k8s executor only; a Pod whose Run this database does not know is never deleted |
 //! | `SCARAB_RETENTION_CONFIG_FILE` | env | path to the operator retention config (ADR-0065 s2): the named RetentionProfile registry, TTL-only (YAML/JSON, gitops-managed); a bad path/parse/validation is a boot failure |
 //! | `SCARAB_OAUTH_OWNERS` | env | comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC, ADR-0049 C2); everyone else logs in as `Viewer`. An entry matches a **Principal id** (`alice` from the legacy provider, `github:alice` from a named one) **or** `<provider>:<email>` when THAT provider asserts `email_verified`. A bare email is accepted only with a single provider (ADR-0069) — unverified/absent verification never grants `Owner` |
@@ -233,6 +234,10 @@ pub const DEFAULT_WEBHOOK_DELIVERY_RETENTION_DAYS: u32 = 30;
 
 pub const MIN_WEBHOOK_DELIVERY_RETENTION_DAYS: u32 = 7;
 
+/// The default of `SCARAB_RETENTION_SIGN_IN_DAYS`: a year, and the time an
+/// audit of that year takes to start.
+pub const DEFAULT_SIGN_IN_RETENTION_DAYS: u32 = 400;
+
 /// A validated boot configuration: if a `Config` exists, the process may
 /// legitimately start. Construction is the startup gate (ADR-0048).
 #[derive(Debug, Clone)]
@@ -389,6 +394,9 @@ pub struct Config {
     /// days (ADR-0083 §8; default 30, at least
     /// [`MIN_WEBHOOK_DELIVERY_RETENTION_DAYS`]).
     pub retention_webhook_delivery_days: u32,
+    /// How long a sign-in record is kept, in days (default
+    /// [`DEFAULT_SIGN_IN_RETENTION_DAYS`], at least 1).
+    pub retention_sign_in_days: u32,
     /// Path to the operator **retention config** file (ADR-0065 s2): the named
     /// RetentionProfile registry (TTL-only), YAML/JSON, gitops-managed — the
     /// `placement_config_file` shape exactly. `None` = no profiles; every run
@@ -1050,6 +1058,16 @@ impl Config {
                     .filter(|d| *d >= MIN_WEBHOOK_DELIVERY_RETENTION_DAYS)
                     .ok_or(ConfigError::InvalidWebhookDeliveryRetention)?,
                 None => DEFAULT_WEBHOOK_DELIVERY_RETENTION_DAYS,
+            },
+            retention_sign_in_days: match env("SCARAB_RETENTION_SIGN_IN_DAYS")
+                .filter(|v| !v.is_empty())
+            {
+                Some(v) => v
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|d| *d >= 1)
+                    .ok_or(ConfigError::InvalidSignInRetention)?,
+                None => DEFAULT_SIGN_IN_RETENTION_DAYS,
             },
             retention_config_file: env("SCARAB_RETENTION_CONFIG_FILE").filter(|v| !v.is_empty()),
             cas_concurrency,

@@ -8,6 +8,7 @@ mod org_members;
 mod org_visitors;
 mod rbac;
 mod redteam_open_bugs;
+mod sign_ins;
 mod step_up;
 mod token_operations;
 mod typed_subjects;

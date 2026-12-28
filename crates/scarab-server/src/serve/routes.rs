@@ -395,6 +395,11 @@ fn route_list(routes: Routes) -> Routes {
             revoke_own_api_token,
         )
         .get(
+            "/v1/sign-ins",
+            &ops::SECURITY_READ,
+            crate::api::auth::sign_ins::sign_ins,
+        )
+        .get(
             "/v1/security/events",
             &ops::SECURITY_READ,
             crate::api::step_up::events::security_events,

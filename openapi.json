@@ -14781,6 +14781,85 @@
         ]
       }
     },
+    "/v1/sign-ins": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Sign-ins and sign-outs across the install",
+        "operationId": "sign_ins",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "description": "only this person's, by handle or id; accounts linked into theirs count",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`signed_in`, `signed_out` or `refused`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "only rows with seq below this (paging)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size (default 50, max 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "an unknown kind or parameter"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not a global administrator, or an API token"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/step-up/requests/{id}": {
       "get": {
         "tags": [
@@ -26015,6 +26094,99 @@
           }
         },
         "additionalProperties": false
+      },
+      "SignInDto": {
+        "type": "object",
+        "description": "One row of the log.",
+        "required": [
+          "seq",
+          "at",
+          "kind",
+          "count"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms. Of the last one, in a row that counts several."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many sign-ins the row stands for: more than 1 when refusals were\ncounted together."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`signed_in`, `signed_out` or `refused`."
+          },
+          "login_kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`browser`, or `api` (`POST /v1/auth/login`)."
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonDto",
+                "description": "Absent when refused: nobody is known then."
+              }
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The login provider's id. Absent on a sign-out: its sign-in has it,\nunder the same `session_hash`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused: `provider_denied`, `no_login_started`,\n`state_mismatch`, `link_only_provider`, `code_refused` or\n`provider_failed`."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pass the last one as `before` for the next page."
+          },
+          "session_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the session id, as in the security event log."
+          }
+        }
+      },
+      "SignInsResponse": {
+        "type": "object",
+        "description": "A page of the log, newest first.",
+        "required": [
+          "sign_ins"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `before` for the next page; absent on the last."
+          },
+          "sign_ins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInDto"
+            }
+          }
+        }
       },
       "SilenceCellRequest": {
         "type": "object",

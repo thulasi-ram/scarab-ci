@@ -434,19 +434,22 @@ async fn the_order_of_the_refusals() {
     // The same Run behind a login: nobody, then someone with no role.
     let sessions = Arc::new(InMemorySessions::new());
     sessions
-        .put(&Session {
-            id: "sess-rita".into(),
-            principal: Principal {
-                subject: "rita".into(),
-                handle: String::new(),
-                display_name: None,
-                roles: vec![],
+        .put(
+            &Session {
+                id: "sess-rita".into(),
+                principal: Principal {
+                    subject: "rita".into(),
+                    handle: String::new(),
+                    display_name: None,
+                    roles: vec![],
+                },
+                expires_at: 1_000_000,
+                csrf_hash: scarab_identity::csrf_hash("csrf-rita"),
+                created_at: 0,
+                login_kind: LoginKind::Api,
             },
-            expires_at: 1_000_000,
-            csrf_hash: scarab_identity::csrf_hash("csrf-rita"),
-            created_at: 0,
-            login_kind: LoginKind::Api,
-        })
+            None,
+        )
         .await
         .unwrap();
     let app = router(

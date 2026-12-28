@@ -193,6 +193,12 @@ pub enum ConfigError {
     InvalidWebhookDeliveryRetention,
 
     #[error(
+        "SCARAB_RETENTION_SIGN_IN_DAYS is set but invalid — want an integer number of days, \
+         at least 1 (how long the records of sign-ins are kept, default 400)."
+    )]
+    InvalidSignInRetention,
+
+    #[error(
         "SCARAB_RETENTION_STEP_POD_MINUTES is set but invalid — want a positive integer \
          number of minutes (how long a finished Run's step Pods stay, default 60)."
     )]

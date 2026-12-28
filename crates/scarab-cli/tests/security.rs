@@ -152,7 +152,7 @@ impl Server {
             created_at: T0,
             login_kind,
         };
-        self.sessions.put(&s).await.unwrap();
+        self.sessions.put(&s, None).await.unwrap();
         Sess { id: s.id, csrf }
     }
 

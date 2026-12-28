@@ -1372,6 +1372,10 @@ retention:
   # server refuses to start under 7: GitHub redelivers up to 3 days back, and
   # a redelivery of a pruned delivery creates its Runs again.
   webhookDeliveryDays: 30
+  # How long the record of a sign-in, a sign-out or a refused sign-in is kept,
+  # in days (SCARAB_RETENTION_SIGN_IN_DAYS). The server refuses to start
+  # under 1.
+  signInDays: 400
   # What happens to stored step outputs in the Data Depot once their Run is
   # past its retention (SCARAB_DEPOT_EXPIRY): `on` deletes those that no newer
   # record needs, `report` deletes nothing and logs once an hour how many could

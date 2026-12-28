@@ -177,6 +177,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.starts_with("/v1/me/")
         || path.starts_with("/v1/step-up/")
         || path.starts_with("/v1/security/")
+        || path == "/v1/sign-ins"
         || path.contains("/security/")
         || path.contains("/passkeys/")
         || path.contains("bindings")
@@ -686,6 +687,7 @@ impl utoipa::Modify for StepUpResponses {
         api::step_up::requests::confirm_request,
         api::step_up::events::my_security_events,
         api::step_up::events::security_events,
+        api::auth::sign_ins::sign_ins,
         api::step_up::events::org_security_events,
         api::step_up::events::org_security_summary,
         api::step_up::admin::reset_member_passkeys
@@ -1010,6 +1012,8 @@ impl utoipa::Modify for StepUpResponses {
         api::step_up::requests::StepUpRequestResultDto,
         api::step_up::events::SecurityEventDto,
         api::step_up::events::SecurityEventsResponse,
+        api::auth::sign_ins::SignInDto,
+        api::auth::sign_ins::SignInsResponse,
         api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto
     ))

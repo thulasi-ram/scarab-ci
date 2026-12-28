@@ -7,6 +7,7 @@ pub mod members;
 pub(crate) mod org_people;
 pub mod rbac;
 pub mod session;
+pub mod sign_ins;
 pub mod tokens;
 pub mod visitors;
 

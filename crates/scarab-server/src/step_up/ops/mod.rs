@@ -124,18 +124,23 @@ pub enum Recorded {
     ByHandler,
     /// The Run's log.
     InRunLog,
+    /// The sign-in log (`GET /v1/sign-ins`), by the store that starts or ends
+    /// the session.
+    InSignInLog,
     /// Nobody. The reason.
     No(&'static str),
 }
 
 impl Recorded {
-    /// A short code for tables and tests: `GUARD`, `TX`, `OWN`, `RUN`, `NO`.
+    /// A short code for tables and tests: `GUARD`, `TX`, `OWN`, `RUN`,
+    /// `SIGN`, `NO`.
     pub fn code(&self) -> &'static str {
         match self {
             Recorded::ByGuard => "GUARD",
             Recorded::InTransaction => "TX",
             Recorded::ByHandler => "OWN",
             Recorded::InRunLog => "RUN",
+            Recorded::InSignInLog => "SIGN",
             Recorded::No(_) => "NO",
         }
     }

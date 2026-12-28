@@ -37,7 +37,7 @@
 #      migration before the server listens is not killed by liveness.
 #   7. retention.webhookDeliveryDays reaches the ConfigMap, 30 by default,
 #      and 0 renders as "0" (not dropped for the default), so the server's
-#      start check refuses it.
+#      start check refuses it. The same for retention.signInDays, 400 by default.
 #      retention.depotExpiry reaches it as written, an unquoted on or off
 #      (a boolean in YAML 1.1) as that word, and an empty one renders nothing,
 #      so the server's default counts. Another word fails the render.
@@ -366,15 +366,19 @@ $probe"
 budget=$(yq '.periodSeconds * .failureThreshold' <<<"$probe")
 [ "$budget" -ge 1800 ] || fail "the server's startupProbe allows ${budget}s, want at least 1800s"
 
-# 7. The webhook delivery retention: the default, and 0 kept as set.
-delivery_days() {
-  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS' \
-    <<<"$(helm template t "$chart" "$@")"
+# 7. The webhook delivery and sign-in retention: the default, and 0 kept as set.
+retention_days() { # <env> [helm args…]
+  key=$1 yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data[strenv(key)]' \
+    <<<"$(helm template t "$chart" "${@:2}")"
 }
-got=$(delivery_days)
-[ "$got" = "30" ] || fail "SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS is '$got' by default, want 30"
-got=$(delivery_days --set retention.webhookDeliveryDays=0)
-[ "$got" = "0" ] || fail "retention.webhookDeliveryDays=0 renders '$got', want 0 (the server refuses it)"
+for row in 'SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS webhookDeliveryDays 30' \
+  'SCARAB_RETENTION_SIGN_IN_DAYS signInDays 400'; do
+  read -r env value default <<<"$row"
+  got=$(retention_days "$env")
+  [ "$got" = "$default" ] || fail "$env is '$got' by default, want $default"
+  got=$(retention_days "$env" --set "retention.$value=0")
+  [ "$got" = "0" ] || fail "retention.$value=0 renders '$got', want 0 (the server refuses it)"
+done
 depot_expiry() { # <the YAML value of retention.depotExpiry>
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY' \
     <<<"$(printf 'retention: {depotExpiry: %s}\n' "$1" | helm template t "$chart" -f -)"

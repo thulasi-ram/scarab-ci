@@ -53,6 +53,9 @@ pub use oauth::{
     OAUTH_ACCESS_TOKEN_LIFETIME_MS, OAUTH_AUTHORIZATION_CODE_LIFETIME_MS,
     OAUTH_GRANT_IDLE_LIFETIME_MS, OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
+/// The log of sign-ins and sign-outs.
+mod sign_in;
+pub use sign_in::{SignInFilter, SignInKind, SignInLog, SignInRecord, SignInRefusal};
 mod step_up;
 pub use step_up::{
     security_event_kind, ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind,
@@ -526,7 +529,11 @@ impl SessionBinding {
 /// one it was asked for (git-bug 51d6bcb).
 #[async_trait]
 pub trait SessionStore: Send + Sync {
-    async fn put(&self, session: &Session) -> Result<(), IdentityError>;
+    /// Store a session and write the sign-in to the [`SignInLog`], through
+    /// `provider` (the configured login provider's id; `None` without one). A
+    /// row that cannot be written is logged by the server and keeps nobody
+    /// out: the session is stored without it.
+    async fn put(&self, session: &Session, provider: Option<&str>) -> Result<(), IdentityError>;
     async fn get(&self, id: &str) -> Result<Option<Session>, IdentityError>;
     /// Who is signed in with the session whose id hashes to `id_hash`
     /// ([`session_id_hash`]), and until when: what a record that holds only
@@ -536,8 +543,11 @@ pub trait SessionStore: Send + Sync {
         &self,
         id_hash: &str,
     ) -> Result<Option<SessionBinding>, IdentityError>;
-    /// Revoke a session (logout). Deleting an unknown id is a no-op.
-    async fn delete(&self, id: &str) -> Result<(), IdentityError>;
+    /// Revoke a session (logout at `now_ms`), and write the sign-out to the
+    /// [`SignInLog`]. A row that cannot be written is logged by the server,
+    /// and the session ends without it. Deleting an unknown id is a no-op and
+    /// leaves no row, nor does a session that had already expired.
+    async fn delete(&self, id: &str, now_ms: i64) -> Result<(), IdentityError>;
 }
 
 // ---------------------------------------------------------------------------

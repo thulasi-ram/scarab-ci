@@ -3905,6 +3905,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sign-ins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sign-ins and sign-outs across the install */
+        get: operations["sign_ins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/step-up/requests/{id}": {
         parameters: {
             query?: never;
@@ -10030,6 +10047,52 @@ export interface components {
              *     have yet.
              */
             version: number;
+        };
+        /** @description One row of the log. */
+        SignInDto: {
+            /**
+             * Format: int64
+             * @description Unix ms. Of the last one, in a row that counts several.
+             */
+            at: number;
+            /**
+             * Format: int32
+             * @description How many sign-ins the row stands for: more than 1 when refusals were
+             *     counted together.
+             */
+            count: number;
+            /** @description `signed_in`, `signed_out` or `refused`. */
+            kind: string;
+            /** @description `browser`, or `api` (`POST /v1/auth/login`). */
+            login_kind?: string | null;
+            person?: null | components["schemas"]["PersonDto"];
+            /**
+             * @description The login provider's id. Absent on a sign-out: its sign-in has it,
+             *     under the same `session_hash`.
+             */
+            provider?: string | null;
+            /**
+             * @description Why it was refused: `provider_denied`, `no_login_started`,
+             *     `state_mismatch`, `link_only_provider`, `code_refused` or
+             *     `provider_failed`.
+             */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description Pass the last one as `before` for the next page.
+             */
+            seq: number;
+            /** @description SHA-256 of the session id, as in the security event log. */
+            session_hash?: string | null;
+        };
+        /** @description A page of the log, newest first. */
+        SignInsResponse: {
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next page; absent on the last.
+             */
+            next_before?: number | null;
+            sign_ins: components["schemas"]["SignInDto"][];
         };
         /**
          * @description `PUT …/secrets/matrix/silenced` body — and, as a query, the `DELETE`
@@ -22082,6 +22145,55 @@ export interface operations {
                 content?: never;
             };
             /** @description not a global administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sign_ins: {
+        parameters: {
+            query?: {
+                /** @description only this person's, by handle or id; accounts linked into theirs count */
+                person?: string;
+                /** @description `signed_in`, `signed_out` or `refused` */
+                kind?: string;
+                /** @description only rows with seq below this (paging) */
+                before?: number;
+                /** @description page size (default 50, max 200) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInsResponse"];
+                };
+            };
+            /** @description an unknown kind or parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a global administrator, or an API token */
             403: {
                 headers: {
                     [name: string]: unknown;
