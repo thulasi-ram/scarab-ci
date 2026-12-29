@@ -58,6 +58,10 @@ mod delivery;
 /// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
 /// overlays and grants, and the one-snapshot read admission makes.
 mod environment_governance;
+/// The logs read by `seq`: `OrgSecurityEventLog` (ADR-0073 §7) with the append
+/// every store makes in the transaction of what it changes, and up to which
+/// row a log can be read without missing one that commits later.
+pub mod event_log;
 /// The forge registry's stores: connections, GitHub Apps, Diagnoses.
 mod forge;
 /// The `scarab_identity` ports: sessions, role bindings, Principals, API
@@ -76,11 +80,10 @@ mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
-/// `OrgSecurityEventLog` (ADR-0073 §7), and the append every store makes in
-/// the transaction of what it changes.
-mod security_events;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::outbox_sql;
+// The stores append through this name.
+use event_log::security_events;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`

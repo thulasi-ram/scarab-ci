@@ -1,0 +1,259 @@
+---
+title: Sending events
+description: Scarab posts what happens in it, such as an approval, a finished Run or a revoked token, to one address of yours, signed. For a SIEM, a log store or a small service of your own.
+---
+
+import Doodle from '../../../components/Doodle.astro';
+
+<Doodle icon="shield-check" size={200} rotate={-8} opacity={0.18} top="7rem" right="-2rem" />
+
+Scarab can post what happens in it to one HTTP address: who approved a deploy, which Runs finished, which token was
+revoked, who signed in. The operator of the server sets the address. It is off by default, and nobody else can turn it
+on or change where events go.
+
+Each event is a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md)
+JSON document, signed as [Standard Webhooks](https://www.standardwebhooks.com/) describes, so many tools can read and
+check one already. Splunk and Slack take formats of their own and need a small service in between.
+
+```json
+{
+  "specversion": "1.0",
+  "id": "97ae0743-run-481223-1798535643120",
+  "source": "https://ci.acme.example",
+  "type": "scarab.gate.approved",
+  "subject": "acme/web/runs/8d1f6c1e-52b7-4c56-9a0e-3f3d1f0a7c11",
+  "time": "2026-12-29T09:14:03.120Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "org": "acme",
+    "project": "web",
+    "run": "8d1f6c1e-52b7-4c56-9a0e-3f3d1f0a7c11",
+    "run_number": 1841,
+    "step": "release-prod",
+    "person": { "id": "p_4be0c2", "handle": "github:alice" },
+    "token": null
+  }
+}
+```
+
+## Set it up
+
+1. Make a signing key, and give it to whoever runs the receiver:
+
+   ```sh
+   echo "whsec_$(openssl rand -base64 32)"
+   ```
+
+2. Set the address and the key in the chart's values, then upgrade:
+
+   ```yaml
+   events:
+     webhook:
+       url: https://hooks.acme.example/scarab
+   secrets:
+     eventsWebhookSecret: whsec_...
+   ```
+
+   With `secrets.existingSecret`, put the key in that Secret as `SCARAB_EVENTS_WEBHOOK_SECRET` instead. If the address
+   itself holds a token, put it there too, as `SCARAB_EVENTS_WEBHOOK_URL`, and leave `events.webhook.url` empty: the
+   chart stores that value in a ConfigMap.
+
+3. Wait for the check event. A few seconds after a server starts to send, the receiver gets one event of type
+   `scarab.relay.check` with an empty `data`. The server's log says what became of it:
+
+   ```text
+   the event webhook took the check event
+   ```
+
+   On a refusal the line has the status, and otherwise the reason there was no answer. Fix the address or the key;
+   events wait meanwhile. The check event comes again each time a server process starts to send, so you see it after
+   every upgrade and every change of the key.
+
+The address must be `https`. Plain `http` is taken for a Service in the cluster, by a name that ends in `.svc` or
+`.svc.cluster.local` (`http://events.tools.svc:8080/in`). Redirects are not followed. An `https` address is reached through the
+proxy in the server's `HTTPS_PROXY`, if it has one; an `http` address never through a proxy.
+
+By default Scarab sends what happens from then on. Set `events.webhook.startFrom: beginning` before the first start to
+get everything it still stores. With `now`, a change that is being written at the moment sending is first turned on can be left out.
+
+## Receive events
+
+Answer with a 2xx status within 15 seconds. Store the event first and work on it later, since the next one of the same
+log is sent after your answer.
+
+### Check the signature
+
+Each request has three headers: `webhook-id`, `webhook-timestamp` and `webhook-signature`. This Python function takes
+the key, the request's headers and its body as bytes, before any JSON parsing. It gives back the event's id, and
+raises an error for a request that Scarab did not send:
+
+```python
+import base64, hashlib, hmac, time
+
+def verify(secret, headers, body):
+    event_id, sent_at = headers["webhook-id"], headers["webhook-timestamp"]
+    if abs(time.time() - int(sent_at)) > 5 * 60:
+        raise ValueError("too old, or the clocks differ")
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    signed = f"{event_id}.{sent_at}.".encode() + body
+    expected = b"v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest())
+    signatures = headers["webhook-signature"].encode().split(b" ")
+    if not any(hmac.compare_digest(expected, given) for given in signatures):
+        raise ValueError("wrong signature")
+    return event_id
+```
+
+There are libraries for this in several languages; look for "Standard Webhooks".
+
+The signature says that Scarab sent the event, not that its text is harmless. `target`, `subject`, `step`, `git_ref`, `pipeline` and the names
+of secrets are text that people chose, and anyone who can open a pull request names a branch. Escape them
+where you show them, and do not refuse an event for what they hold.
+
+### Drop repeats
+
+An event can come more than once: when your answer was lost, after a server crash, or for a moment while two servers
+change over. A repeat has the same `webhook-id`, which is also the `id` in the body. Keep the ids you have handled, for example
+in a column with a unique index, and answer 200 to one you know. Also keep whether `data.content_refused` was set: when the whole event
+comes later, after [sending events again](#send-events-again), let it replace [the stand-in](#when-the-receiver-refuses-an-event).
+
+### Order
+
+Runs, the security event log and sign-ins are three logs, sent beside each other. Within one log the events come in the order
+of the log. Across logs, order by `time`.
+
+## What is sent
+
+| Type | When |
+|---|---|
+| `scarab.run.created`, `scarab.run.finished` | a Run starts to exist, or ends; `status` is `succeeded`, `failed`, `cancelled` or `dead_lettered` |
+| `scarab.run.cancel_requested`, `scarab.run.rerun_requested`, `scarab.step.retry_requested` | someone cancels, reruns or retries |
+| `scarab.gate.approved`, `scarab.gate.resolved` | someone approves a gate; a gate passes or fails (`passed`) |
+| `scarab.step.credentials_given` | a Step starts with credentials: the names of its secrets, its cloud identities, and the repository its forge token is for |
+| `scarab.security.<kind>` | an entry of an org's [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log), such as `scarab.security.op.completed` with `op: token.revoke` |
+| `scarab.sign_in.signed_in`, `.signed_out`, `.refused` | see [Sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
+| `scarab.relay.check` | a server starts to send, or the receiver did not take an event |
+
+- A person is an `id`, which never changes, and a `handle` such as `github:alice`. A handle that is an email address is
+  left out. In any other text, a part between two `/` that has something on both sides of an `@` becomes `<address>`. So
+  the branch `release@2` arrives as `refs/heads/<address>`; the commit and the Run are beside it.
+- No event holds a secret's value, a token, a log line, or the reason a person gave for a rejection. `token` is the id of the API
+  token a request came with.
+- The events are those of every org. One about a new forge connection has the forge's address in its `target`.
+- A text is cut at 256 characters and a list at 100 entries. `data` then has `"cut": true`.
+- New types and new fields can appear in any release. Ignore the ones you do not know.
+
+What a rollout Plugin does is not an event yet. The scheduler's own work, such as each Attempt of a Step, is not sent; read it from
+[the API](/scarab-ci/reference/api/).
+
+Two gaps to know of:
+
+- A change that asks for no passkey is written to the security event log right after it is made. If the server stops in between, there is no entry
+  and no event.
+- During an upgrade that brings a new type, a server of the old version may still be the one that sends. It leaves the
+  new type out for good and says so in its log. The type is sent from the end of the rollout.
+
+## When the receiver is down
+
+Events stay in Postgres, and Scarab keeps its place in each log there. It tries again after a second, then two, four and so
+on up to every 5 minutes, for as long as it takes. With a 429, 502, 503 or 504 it waits as many seconds as your `Retry-After` header says, up
+to an hour. Nothing is lost meanwhile. Of the three logs only [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) are deleted by age,
+after 400 days unless you set `retention.signInDays` lower.
+
+## When the receiver refuses an event
+
+A firewall or a strict parser in front of your receiver can refuse one event for a name in it, and people choose those names. So that
+nobody hides what they did behind a name, or stops the events after it, Scarab then sends a stand-in: the same `id`, `type` and `time`, with
+only the data that the server made.
+
+```json
+{
+  "org": "acme",
+  "op": "token.mint_own",
+  "status": 200,
+  "person": { "id": "p_4be0c2" },
+  "content_refused": true,
+  "refused_status": 403
+}
+```
+
+Scarab sends a check event after each failed try, and tells two cases apart by the answer:
+
+- The check is not taken either: the receiver is down or has the wrong key. All events wait, for as long as it takes.
+- The check is taken and the event is refused, with a 4xx other than 408 and 429, seven times: the stand-in goes out after
+  about a minute. For an hour after that, two refusals are enough. An event that fails in another way, such as with a 500, gets its
+  stand-in only after a day in which every check was taken. A restart of the server begins the count again.
+
+If the stand-in is refused too, that log waits until the receiver takes one of the two.
+
+To find what a stand-in is about, look up its `id`, `<install>-<log>-<number>-<time>`. The server's log has a line with the id and the status, and
+Postgres has a list:
+
+```sql
+SELECT log, seq, status, to_timestamp(at / 1000) FROM event_relay_refused ORDER BY at;
+SELECT * FROM org_security_events WHERE seq = 5120;   -- log "security"
+SELECT * FROM events WHERE seq = 481223;              -- log "run"
+SELECT * FROM sign_ins WHERE seq = 77;                -- log "sign_in"
+```
+
+In the web UI, a stand-in's `run` is the Run to open, and one with an `op` is in the org's security event log at its `time`.
+
+## Watch it
+
+The server's `/metrics` has these when an address is set:
+
+| Metric | Meaning |
+|---|---|
+| `scarab_event_relay_behind_seconds{log}` | seconds since everything in that log was sent. Near 0 when all is well. Only on the replica that sends |
+| `scarab_event_relay_leader` | 1 on the replica that sends, 0 on the others |
+| `scarab_event_relay_sent_total` | events the receiver took |
+| `scarab_event_relay_failures_total` | tries that got no 2xx answer |
+| `scarab_event_relay_stand_ins_total` | events your receiver refuses, for which it got a [stand-in](#when-the-receiver-refuses-an-event) |
+
+Three alerts cover it. The first says that events are late, the second that no server sends, and the third that your receiver refuses
+events for what they hold, by mistake or because someone chose a name for that:
+
+```text
+max(scarab_event_relay_behind_seconds) > 600
+sum(scarab_event_relay_leader) < 1                          # for 5 minutes
+sum(increase(scarab_event_relay_stand_ins_total[1h])) > 0
+```
+
+A log can also be behind because much happens in it: one person who signs in and out in a loop, or makes many tokens, puts events in the
+queue for everyone.
+
+The server's log says why. `did not take an event` is the receiver, with its status. `events are held back by a write` is Postgres:
+a transaction that began before the newest events is still open, and an event it wrote could be missed. The line names the Postgres session. See
+what it is with `SELECT * FROM pg_stat_activity WHERE pid = <session>`; a forgotten `psql` is one cause, and
+[a time limit](/scarab-ci/get-started/deploy-helm/#transactions-left-open) ends such a session by itself.
+
+## Change the key
+
+1. Set `secrets.eventsWebhookSecret` to `<new>,<old>` and upgrade. Each request now has two signatures, and the function above
+   takes either.
+2. Give the receiver the new key, and see it take an event.
+3. Set the value to `<new>` and upgrade.
+
+## Send events again
+
+Give the webhook a new name and let it start from the beginning:
+
+```yaml
+events:
+  webhook:
+    name: siem-2
+    startFrom: beginning
+```
+
+Everything still stored is sent again with the same ids, so a receiver that drops repeats keeps only what it missed. Events
+go one request at a time in each log, and new ones wait behind the old ones: with a million events and a receiver that answers in 50 ms,
+that is about 14 hours. When you go back to the old name, Scarab goes on from where that name was.
+
+To leave a backlog behind, for example when your receiver will never take the event a log waits at, use a new `name` with
+`startFrom: now`. That drops what is waiting in all three logs. Restoring only some of Scarab's tables from a backup also
+needs a new name.
+
+To change the address, change `url` and keep the name: Scarab goes on where it was. To turn sending off, empty `url`.
+When you set it again under the same name, you get what happened in between.
+
+After a Postgres failover that lost its last commits, an event that was sent can be about a change that no longer exists. What is
+written from then on is sent.

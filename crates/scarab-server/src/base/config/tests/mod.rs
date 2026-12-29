@@ -1,5 +1,6 @@
 mod client_address;
 mod connections;
+mod event_webhook;
 mod keys;
 mod login;
 mod plugins;

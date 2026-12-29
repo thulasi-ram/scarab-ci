@@ -75,6 +75,10 @@
 //! | `SCARAB_DEPOT_EXPIRY` | env | what happens to Depot packs past their retention: `on` deletes those no record needs, `report` deletes nothing and logs once an hour what could go, `off` does neither (git-bug d34026b); the default is `DepotExpiry`'s, and another word refuses boot |
 //! | `SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS` | env | how long a webhook delivery and the outcomes it recorded are kept, in days (ADR-0083 §8); default 30, at least 7 (GitHub redelivers up to 3 days back, and a redelivery of a pruned delivery creates its Runs again) |
 //! | `SCARAB_RETENTION_SIGN_IN_DAYS` | env | how long a record of a sign-in, a sign-out or a refused sign-in is kept, in days; default 400, at least 1 |
+//! | `SCARAB_EVENTS_WEBHOOK_URL` | env | the one address events are sent to; unset = nothing is sent. `https`, or `http` to a Kubernetes Service (`.svc`) or this machine |
+//! | `SCARAB_EVENTS_WEBHOOK_SECRET` | env | the key that signs them (`whsec_` and 24 to 64 bytes in base64), or `<new>,<old>` while it changes; required with the address |
+//! | `SCARAB_EVENTS_WEBHOOK_NAME` | env | what the receiver's place in the logs is kept under; default `webhook`. A new name starts again |
+//! | `SCARAB_EVENTS_WEBHOOK_START_FROM` | env | where a new name starts: `now` (default) or `beginning` |
 //! | `SCARAB_RETENTION_STEP_POD_MINUTES` | env | how long after a Run finishes its step Pods, and a shared service's Service and NetworkPolicy, stay in the step namespace, in minutes (git-bug 986542a); default 60. The k8s executor only; a Pod whose Run this database does not know is never deleted |
 //! | `SCARAB_RETENTION_CONFIG_FILE` | env | path to the operator retention config (ADR-0065 s2): the named RetentionProfile registry, TTL-only (YAML/JSON, gitops-managed); a bad path/parse/validation is a boot failure |
 //! | `SCARAB_OAUTH_OWNERS` | env | comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC, ADR-0049 C2); everyone else logs in as `Viewer`. An entry matches a **Principal id** (`alice` from the legacy provider, `github:alice` from a named one) **or** `<provider>:<email>` when THAT provider asserts `email_verified`. A bare email is accepted only with a single provider (ADR-0069) — unverified/absent verification never grants `Owner` |
@@ -114,6 +118,7 @@ mod cloud_identity;
 mod declared;
 mod depot_settings;
 mod error;
+mod event_webhook;
 mod node_metadata;
 mod oauth;
 mod plugins;
@@ -135,6 +140,7 @@ pub use declared::{
 };
 pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
+pub use event_webhook::{EventWebhook, SigningKey};
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
@@ -431,6 +437,8 @@ pub struct Config {
     /// `SCARAB_OAUTH_SERVER=on`. `None`: off, and every OAuth route answers
     /// 404.
     pub oauth_server: Option<OAuthServerConfig>,
+    /// Where events are sent, `SCARAB_EVENTS_WEBHOOK_URL`. `None`: nowhere.
+    pub event_webhook: Option<EventWebhook>,
 }
 
 /// Whether crown-jewel operations need a passkey StepUpConfirmation
@@ -1077,6 +1085,7 @@ impl Config {
             plugins,
             step_up,
             oauth_server: OAuthServerConfig::resolve(&env)?,
+            event_webhook: EventWebhook::from_env(&env)?,
         })
     }
 }

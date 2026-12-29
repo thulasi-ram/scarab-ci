@@ -35,6 +35,11 @@ release.yml uses that version's section as the GitHub Release text. See
   why it was refused. A global administrator reads them at `GET /v1/sign-ins`. They are deleted after 400 days
   (`retention.signInDays`), and hold no client address. A record that cannot be written stops nobody from signing in or out.
   See [Sign-in records](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#sign-in-records).
+- **Scarab can send what happens in it to an address of yours**, signed: Runs, approvals, which credentials a step was given,
+  the security event log and sign-ins. Set `events.webhook.url` and `secrets.eventsWebhookSecret`; it is off by default. Events wait in
+  Postgres while the receiver is down. One can come twice, with the same id. An event the receiver refuses for a name in it is replaced by
+  one without the names. No event holds a secret, a token or an email address.
+  See [Sending events](https://thulasi-ram.github.io/scarab-ci/usage/sending-events/).
 
 ### Enhancement
 

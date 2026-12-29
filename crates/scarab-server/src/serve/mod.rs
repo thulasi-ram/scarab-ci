@@ -1,5 +1,6 @@
 //! The top layer: what the process serves. The route list of the main API,
-//! the CredentialBroker listener, and the drivers a converged server runs.
+//! the CredentialBroker listener, the drivers a converged server runs, and
+//! the loop that sends events out.
 
 pub mod boot;
 /// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
@@ -12,6 +13,8 @@ pub mod converged;
 pub mod forgejo_hook_move;
 mod launch_tasks;
 pub mod openapi;
+/// The loop that sends what happened to the operator's webhook.
+pub mod relay;
 /// The hourly repository check: Diagnoses of repositories created again on
 /// the forge, and config-declared Forgejo accounts (git-bug 38f1443, b8000e9).
 pub mod repository_check;

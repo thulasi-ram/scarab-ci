@@ -198,6 +198,11 @@ pub enum ConfigError {
     )]
     InvalidSignInRetention,
 
+    /// Where events are sent, or the key that signs them, is wrong. The text
+    /// names the setting and never its value.
+    #[error("the event webhook cannot be used: {0}")]
+    InvalidEventWebhook(String),
+
     #[error(
         "SCARAB_RETENTION_STEP_POD_MINUTES is set but invalid — want a positive integer \
          number of minutes (how long a finished Run's step Pods stay, default 60)."

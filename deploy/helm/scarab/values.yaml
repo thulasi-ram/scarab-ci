@@ -841,6 +841,13 @@ secrets:
   # existingSecret is set (then that Secret must hold SCARAB_OAUTH_REFRESH_KEY,
   # or the server refuses to boot).
   oauthRefreshKey: ""
+  # The key events.webhook signs with (SCARAB_EVENTS_WEBHOOK_SECRET): `whsec_`
+  # and 24 to 64 random bytes in base64, as
+  # `echo "whsec_$(openssl rand -base64 32)"` prints. While you change it, both:
+  # "<new>,<old>". Required when events.webhook.url is set: the render fails
+  # without it, unless existingSecret is set (then that Secret must hold
+  # SCARAB_EVENTS_WEBHOOK_SECRET, or the server refuses to start).
+  eventsWebhookSecret: ""
   resultsTokenSecret: ""
   # HMAC secret for the workspace token (ADR-0061): the credential a step Pod
   # presents to the workspace service. Set this to enable the service — the
@@ -1389,6 +1396,26 @@ retention:
   # (SCARAB_DEPOT_EXPIRY_BATCH), and as many old packs without a record; there is
   # a pass every 5 minutes. Empty uses the server's default, 100.
   depotExpiryBatch: ""
+
+# Send what happens in Scarab to one address of yours, signed: Runs, approvals,
+# changes to an org's settings, sign-ins. See
+# https://thulasi-ram.github.io/scarab-ci/usage/sending-events/
+events:
+  webhook:
+    # Where events go (SCARAB_EVENTS_WEBHOOK_URL). Empty: none are sent. https,
+    # or http for a Service in the cluster (http://<service>.<namespace>.svc).
+    # It is stored in a ConfigMap; put an address that holds a token in
+    # secrets.existingSecret instead, as SCARAB_EVENTS_WEBHOOK_URL.
+    # Needs secrets.eventsWebhookSecret.
+    url: ""
+    # What Scarab keeps its place in the logs under
+    # (SCARAB_EVENTS_WEBHOOK_NAME): letters, digits, `-` and `_`. Empty uses the
+    # server's default, webhook. A new name starts again from startFrom.
+    name: ""
+    # Where a new name starts (SCARAB_EVENTS_WEBHOOK_START_FROM): `now` sends
+    # what happens from then on, `beginning` everything still stored. Empty uses
+    # the server's default, now.
+    startFrom: ""
 
 # Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus
 # Operator CRDs are installed.

@@ -602,6 +602,8 @@ passkey confirmation (`step_up.refused`).
 - A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) asks for none. There
   most records are written after the change, so one can be missing if the server stops in between.
 
+To send this log to a SIEM or a log store as it is written, see [Sending events](/scarab-ci/usage/sending-events/).
+
 ### Transactions left open
 
 A server that is stopped or cut off in the middle of a write leaves a transaction open in Postgres, and its locks with it.
@@ -649,6 +651,7 @@ with `limit`; pass `next_before` as `before` for the next page.
   error.
 
 Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
+[Sending events](/scarab-ci/usage/sending-events/) can pass them on before that.
 
 ### Appearance
 

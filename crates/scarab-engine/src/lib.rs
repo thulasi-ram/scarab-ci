@@ -57,9 +57,9 @@ pub use event::{
     gate_rejection, guarded_off_steps, open_infra_condition, skip_when_reach, skipped_by_condition,
     skipped_by_condition_cascade, DelegationTrail, EventKind, EventPayload, GateAskedAgain,
     GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped,
-    SkipWhenReach, StepCredentials, StepCredentialsLog, StepGuardedOff, StepSkippedByCondition,
-    WorkspaceCollision, GATE_ASKED_AGAIN, GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY,
-    SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
+    SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,
+    GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF,
+    STEP_SKIPPED_BY_CONDITION,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
@@ -112,8 +112,8 @@ pub use scheduler::{
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
-    LibraryIdentity, LibraryStep, SkippedResults, StepWithheld, Withheld, WithheldCause,
-    WithheldKind, WithheldLog,
+    LibraryIdentity, LibraryStep, SkippedResults, StepCredentials, StepCredentialsLog,
+    StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog, STEP_CREDENTIALS,
 };
 
 use serde::{Deserialize, Serialize};

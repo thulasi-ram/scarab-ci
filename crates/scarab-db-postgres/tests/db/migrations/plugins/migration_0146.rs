@@ -20,7 +20,8 @@ const REVERT: &str = include_str!("../../../../rollback/0146_revert.sql");
 const REVERT_JOURNAL_COLUMN: &str = include_str!("../../../../rollback/0147_revert.sql");
 const REVERT_JOURNAL_INDEX: &str = include_str!("../../../../rollback/0148_revert.sql");
 /// The migrations after 0146's own, newest first: their reverts run first.
-const REVERT_LATER: [&str; 29] = [
+const REVERT_LATER: [&str; 30] = [
+    include_str!("../../../../rollback/0179_revert.sql"),
     include_str!("../../../../rollback/0178_revert.sql"),
     include_str!("../../../../rollback/0177_revert.sql"),
     include_str!("../../../../rollback/0176_revert.sql"),

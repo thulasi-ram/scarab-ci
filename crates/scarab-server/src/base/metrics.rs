@@ -235,8 +235,91 @@ pub fn secrets_rows_under_nonactive_key() -> u64 {
     SECRETS_ROWS_UNDER_NONACTIVE_KEY.load(Ordering::Relaxed)
 }
 
+/// What the event relay shows on this replica.
+#[derive(Default)]
+struct EventRelay {
+    leader: bool,
+    /// For each log, by name: the unix ms up to which everything written to
+    /// it needs no more work. Empty while another replica sends.
+    done_until: std::collections::BTreeMap<&'static str, i64>,
+    sent: u64,
+    failures: u64,
+    stand_ins: u64,
+}
+
+/// `None` while no address is set, and then no series exists.
+static EVENT_RELAY: Mutex<Option<EventRelay>> = Mutex::new(None);
+
+fn with_event_relay<T>(f: impl FnOnce(&mut EventRelay) -> T) -> T {
+    let mut relay = EVENT_RELAY.lock().unwrap_or_else(PoisonError::into_inner);
+    f(relay.get_or_insert_with(EventRelay::default))
+}
+
+/// Whether this replica is the one that sends events.
+pub fn set_event_relay_leader(leader: bool) {
+    with_event_relay(|relay| {
+        relay.leader = leader;
+        relay.done_until.clear();
+    });
+}
+
+/// Everything written to `log` before `at_ms` was sent, whole or as a
+/// stand-in, or is of a kind that is not.
+pub fn set_event_relay_done_until(log: &'static str, at_ms: i64) {
+    with_event_relay(|relay| relay.done_until.insert(log, at_ms));
+}
+
+/// The receiver took an event.
+pub fn record_event_sent() {
+    with_event_relay(|relay| relay.sent += 1);
+}
+
+/// A try to send an event got no 2xx.
+pub fn record_event_failure() {
+    with_event_relay(|relay| relay.failures += 1);
+}
+
+/// The receiver refuses an event, and took a stand-in for it.
+pub fn record_event_stand_in() {
+    with_event_relay(|relay| relay.stand_ins += 1);
+}
+
+/// The event relay's series, as they are at `now_ms`. How far it is behind
+/// grows between two reads whatever the reason, a loop that hangs among them.
+fn render_event_relay(out: &mut String, now_ms: i64) {
+    let relay = EVENT_RELAY.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(relay) = relay.as_ref() else { return };
+    out.push_str(&format!(
+        "# HELP scarab_event_relay_leader Whether this replica sends events to the webhook (1) or another one does (0).
+# TYPE scarab_event_relay_leader gauge
+scarab_event_relay_leader {}
+# HELP scarab_event_relay_sent_total Events the webhook took.
+# TYPE scarab_event_relay_sent_total counter
+scarab_event_relay_sent_total {}
+# HELP scarab_event_relay_failures_total Tries to send an event that got no 2xx answer.
+# TYPE scarab_event_relay_failures_total counter
+scarab_event_relay_failures_total {}
+# HELP scarab_event_relay_stand_ins_total Events the webhook refuses, for which it took a stand-in without their names.
+# TYPE scarab_event_relay_stand_ins_total counter
+scarab_event_relay_stand_ins_total {}
+# HELP scarab_event_relay_behind_seconds Seconds since everything in the log was sent. Only on the replica that sends.
+# TYPE scarab_event_relay_behind_seconds gauge
+",
+        u8::from(relay.leader),
+        relay.sent,
+        relay.failures,
+        relay.stand_ins,
+    ));
+    for (log, until) in &relay.done_until {
+        let behind = (now_ms - until).max(0) / 1000;
+        out.push_str(&format!(
+            "scarab_event_relay_behind_seconds{{log=\"{log}\"}} {behind}\n"
+        ));
+    }
+}
+
 /// Append the counters to a Prometheus text exposition body.
-pub(crate) fn render(out: &mut String) {
+pub fn render(out: &mut String) {
     out.push_str(&format!(
         "# HELP scarab_forge_status_failures_total Commit-status posts rejected by the forge.
 # TYPE scarab_forge_status_failures_total counter
@@ -342,5 +425,39 @@ scarab_workspace_warm_read_failed_total {}
             tier.cold_fallback,
             tier.warm_read_failed,
         ));
+    }
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    render_event_relay(
+        out,
+        since_epoch.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kills: an alert that fires on an install without a webhook, or on a
+    /// replica that no longer sends; a gauge that stands still with the relay.
+    /// The relay's numbers are one per process, as each test is under nextest.
+    #[test]
+    fn the_relay_shows_how_far_behind_it_is_only_while_it_sends() {
+        let shown = |now_ms| {
+            let mut out = String::new();
+            render_event_relay(&mut out, now_ms);
+            out
+        };
+        assert_eq!(shown(61_000), "");
+        set_event_relay_leader(true);
+        set_event_relay_done_until("run", 1_000);
+        let behind = "scarab_event_relay_behind_seconds{log=\"run\"}";
+        for (now_ms, seconds) in [(61_000, 60), (121_000, 120)] {
+            let shown = shown(now_ms);
+            assert!(shown.contains(&format!("{behind} {seconds}\n")), "{shown}");
+        }
+        set_event_relay_leader(false);
+        let shown = shown(121_000);
+        assert!(shown.contains("scarab_event_relay_leader 0\n"), "{shown}");
+        assert!(!shown.contains(behind), "{shown}");
     }
 }

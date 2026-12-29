@@ -267,6 +267,20 @@ data:
   {{- end }}
   SCARAB_OAUTH_SERVER: "on"
   {{- end }}
+  {{- /* `--reuse-values` from a chart without events leaves it nil. */}}
+  {{- $webhook := (.Values.events | default dict).webhook | default dict }}
+  {{- if $webhook.url }}
+  {{- if not (or .Values.secrets.existingSecret .Values.secrets.eventsWebhookSecret) }}
+  {{- fail "events.webhook.url needs secrets.eventsWebhookSecret, the key that signs the events, or SCARAB_EVENTS_WEBHOOK_SECRET in secrets.existingSecret" }}
+  {{- end }}
+  SCARAB_EVENTS_WEBHOOK_URL: {{ $webhook.url | quote }}
+  {{- end }}
+  {{- with $webhook.name }}
+  SCARAB_EVENTS_WEBHOOK_NAME: {{ . | quote }}
+  {{- end }}
+  {{- with $webhook.startFrom }}
+  SCARAB_EVENTS_WEBHOOK_START_FROM: {{ . | quote }}
+  {{- end }}
   {{- range $k, $v := .Values.scarab.extraEnv }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}

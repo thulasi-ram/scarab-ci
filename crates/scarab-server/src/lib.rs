@@ -30,7 +30,7 @@
 //!    (`GovernState`, `StepUpState`, `PluginState`, [`LaunchPorts`](launch::ports::LaunchPorts)).
 //! 10. [`api`]: the handlers of the public API and the middleware on it.
 //! 11. [`serve`]: the route list, the router, the OpenAPI document, the
-//!     broker listener and the converged drivers.
+//!     broker listener, the converged drivers and the event relay.
 //!
 //! [`depot`] is the Data Depot role; it uses `base` only.
 //!

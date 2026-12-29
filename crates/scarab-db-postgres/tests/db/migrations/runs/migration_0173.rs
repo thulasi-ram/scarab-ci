@@ -8,7 +8,8 @@ use scarab_engine::stores::RunCreationStore;
 use scarab_engine::{KeyedRunWrite, RunId, RunStartKey, Timestamp};
 
 /// In the order a rollback runs them.
-const REVERTS: [&str; 6] = [
+const REVERTS: [&str; 7] = [
+    include_str!("../../../../rollback/0179_revert.sql"),
     include_str!("../../../../rollback/0178_revert.sql"),
     include_str!("../../../../rollback/0177_revert.sql"),
     include_str!("../../../../rollback/0176_revert.sql"),
