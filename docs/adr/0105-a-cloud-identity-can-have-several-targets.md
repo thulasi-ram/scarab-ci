@@ -1,6 +1,6 @@
 # 0105. A cloud identity can have several targets, and the Pipeline picks one
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0090](0090-cloud-identities.md) (cloud identities),

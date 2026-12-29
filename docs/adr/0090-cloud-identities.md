@@ -9,6 +9,10 @@
 - **Replaces:** the per-step OIDC token (`SCARAB_OIDC_TOKEN_FILE`) and its public issuer
 - **Tickets:** see the cloud identity tickets in git-bug
 
+> **Note (2026-12-29):** [0105](0105-a-cloud-identity-can-have-several-targets.md) changes two things here. An identity can
+> have several named targets, each with its own settings or audience, in place of one set. A
+> certificate can then carry the target's name in UID, and a token in the claim `scarab.target`.
+
 ## Context
 
 Today every Step that passes the launch checks gets an OIDC token at `SCARAB_OIDC_TOKEN_FILE`,
