@@ -130,6 +130,32 @@ pub(crate) async fn own_code_run(
     else {
         return Ok(Err(NotOwnCode::NoTenant));
     };
+    Ok(own_code(db, trigger).await?.map(|git_ref| OwnCodeRun {
+        org,
+        project,
+        git_ref,
+    }))
+}
+
+/// Whether a Run that `trigger` started may have a cloud identity usable
+/// before approval (ADR 0107) with nobody having approved it: the rules a Run
+/// with no Environment has ([`own_code_run`]), on a named ref, so not one
+/// dispatched at a bare commit. Run creation, each launch and each refresh ask
+/// here.
+pub(crate) async fn may_skip_approval(
+    db: &dyn Db,
+    trigger: Option<&serde_json::Value>,
+) -> Result<bool, String> {
+    let own_code = own_code(db, trigger).await?;
+    Ok(own_code.is_ok_and(|git_ref| git_ref.starts_with("refs/")))
+}
+
+/// The ref a Run runs on when its recorded `trigger` builds the repository's
+/// own code ([`own_code_run`]), or why it does not.
+async fn own_code(
+    db: &dyn Db,
+    trigger: Option<&serde_json::Value>,
+) -> Result<Result<String, NotOwnCode>, String> {
     let Some(trigger) = trigger else {
         return Ok(Err(NotOwnCode::NoTrigger));
     };
@@ -145,11 +171,7 @@ pub(crate) async fn own_code_run(
     {
         return Ok(Err(NotOwnCode::ForkCode));
     }
-    Ok(Ok(OwnCodeRun {
-        org,
-        project,
-        git_ref,
-    }))
+    Ok(Ok(git_ref))
 }
 
 /// The symbolic ref a recorded trigger runs on, as `Event::protection_ref`

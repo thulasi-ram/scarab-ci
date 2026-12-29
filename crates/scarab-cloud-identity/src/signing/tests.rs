@@ -34,6 +34,7 @@ fn identity(form: CloudIdentityForm) -> CloudIdentity {
     .unwrap();
     CloudIdentity {
         only_library: None,
+        usable_before_approval: false,
         id: CloudIdentityId::from_random_bytes([7; 24]),
         scope: SecretScope::Org { org: "acme".into() },
         name: CloudIdentityName::parse("deploy").unwrap(),
@@ -66,7 +67,7 @@ fn identity_for_data(form: CloudIdentityForm) -> CloudIdentity {
     }
 }
 
-fn step(environment: Option<CredentialEnvironment>) -> CredentialStep {
+fn step(environment: CredentialEnvironment) -> CredentialStep {
     CredentialStep {
         org: "acme".into(),
         project: "web".into(),
@@ -79,10 +80,14 @@ fn step(environment: Option<CredentialEnvironment>) -> CredentialStep {
 }
 
 fn prod() -> CredentialEnvironment {
-    CredentialEnvironment {
-        id: EnvironmentId::from_random_bytes([3; 24]),
+    CredentialEnvironment::Admitted {
+        id: prod_id(),
         name: "prod".into(),
     }
+}
+
+fn prod_id() -> EnvironmentId {
+    EnvironmentId::from_random_bytes([3; 24])
 }
 
 /// A CA key and its certificate, from the helper `keygen` uses.
@@ -138,9 +143,7 @@ fn verified_claims(token: &str, jwks: &serde_json::Value) -> serde_json::Value {
 fn a_token_names_the_identity_and_the_environment_id() {
     let signer = signer(&rsa_pem(2048));
     let id = identity(CloudIdentityForm::Token);
-    let token = signer
-        .sign_token(&id, &step(Some(prod())), NOW, [1; 16])
-        .unwrap();
+    let token = signer.sign_token(&id, &step(prod()), NOW, [1; 16]).unwrap();
     assert_eq!(token.expires_at, NOW + 600);
     let claims = verified_claims(&token.jwt, &signer.trust().jwks);
     assert_eq!(claims["iss"], ISSUER);
@@ -156,7 +159,7 @@ fn a_token_names_the_identity_and_the_environment_id() {
             "org": "acme",
             "project": "web",
             "repository_id": "9007199254740993",
-            "environment": prod().id.as_str(),
+            "environment": prod_id().as_str(),
             "environment_name": "prod",
             "run_id": "r1",
             "attempt": "a1",
@@ -164,9 +167,7 @@ fn a_token_names_the_identity_and_the_environment_id() {
         })
     );
 
-    let other = signer
-        .sign_token(&id, &step(Some(prod())), NOW, [2; 16])
-        .unwrap();
+    let other = signer.sign_token(&id, &step(prod()), NOW, [2; 16]).unwrap();
     assert_ne!(
         verified_claims(&other.jwt, &signer.trust().jwks)["jti"],
         claims["jti"],
@@ -176,7 +177,7 @@ fn a_token_names_the_identity_and_the_environment_id() {
     let for_data = signer
         .sign_token(
             &identity_for_data(CloudIdentityForm::Token),
-            &step(Some(prod())),
+            &step(prod()),
             NOW,
             [3; 16],
         )
@@ -202,7 +203,7 @@ fn a_token_with_no_environment_says_none() {
             &identity(CloudIdentityForm::Token),
             &CredentialStep {
                 repository_id: None,
-                ..step(None)
+                ..step(CredentialEnvironment::None)
             },
             NOW,
             [1; 16],
@@ -212,6 +213,51 @@ fn a_token_with_no_environment_says_none() {
     assert_eq!(scarab["environment"], NO_ENVIRONMENT);
     assert!(scarab.get("environment_name").is_none(), "{scarab}");
     assert!(scarab.get("repository_id").is_none(), "{scarab}");
+}
+
+/// ADR 0107: an identity usable before approval says so in its token and its
+/// certificate, and names the Environment in no other field, so that a trust
+/// rule for approved Steps, which may pin the Environment's id or its name
+/// alone, never matches. The words are spelled out here: a trust rule in a
+/// cloud pins them.
+/// Kills: the plain id in either form, the name left in the token, and a
+/// change of the words, which would lock every such Step out.
+#[test]
+fn an_identity_usable_before_approval_never_looks_approved() {
+    let signer = signer(&rsa_pem(2048));
+    let marked = |form| CloudIdentity {
+        usable_before_approval: true,
+        ..identity(form)
+    };
+    let (id, name) = (prod_id(), "prod-eu");
+    let governed = Some((&id, name));
+    let says = format!("before-approval-{}", id.as_str());
+
+    let token = marked(CloudIdentityForm::Token);
+    let of = step(token.credential_environment(governed));
+    let signed = signer.sign_token(&token, &of, NOW, [1; 16]).unwrap();
+    let claims = verified_claims(&signed.jwt, &signer.trust().jwks);
+    assert_eq!(claims["scarab"]["environment"], says);
+    let text = claims.to_string();
+    assert!(!text.contains(&format!("\"{}\"", id.as_str())), "{text}");
+    assert!(!text.contains(name), "{text}");
+
+    let certificate = marked(CloudIdentityForm::Certificate);
+    let of = step(certificate.credential_environment(governed));
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&key)
+        .unwrap();
+    let signed = signer
+        .sign_certificate(&certificate, &of, csr.der(), NOW, [1; 16])
+        .unwrap();
+    let (_, leaf) = parse_x509_certificate(&signed.der).unwrap();
+    let units: Vec<&str> = leaf
+        .subject()
+        .iter_organizational_unit()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(units, [says.as_str()]);
 }
 
 /// Two keys: the first signs, both are published, the signing key first.
@@ -238,7 +284,7 @@ fn the_first_token_key_signs_and_every_key_is_published() {
     let token = signer
         .sign_token(
             &identity(CloudIdentityForm::Token),
-            &step(None),
+            &step(CredentialEnvironment::None),
             NOW,
             [1; 16],
         )
@@ -302,7 +348,7 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     let csr = asked.serialize_request(&leaf_key).unwrap();
 
     let signed = signer
-        .sign_certificate(&id, &step(Some(prod())), csr.der(), NOW, [0xab; 16])
+        .sign_certificate(&id, &step(prod()), csr.der(), NOW, [0xab; 16])
         .unwrap();
     assert_eq!(signed.expires_at, NOW + 300);
     let leaf_der = ::pem::parse(&signed.pem).unwrap().into_contents();
@@ -316,7 +362,7 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     assert_eq!(strings(&mut subject.iter_common_name()), [id.id.as_str()]);
     assert_eq!(
         strings(&mut subject.iter_organizational_unit()),
-        [prod().id.as_str()]
+        [prod_id().as_str()]
     );
     assert_eq!(strings(&mut subject.iter_organization()), ["acme"]);
     assert_eq!(strings(&mut subject.iter_locality()), ["web"]);
@@ -334,7 +380,7 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     let for_data = signer
         .sign_certificate(
             &identity_for_data(CloudIdentityForm::Certificate),
-            &step(Some(prod())),
+            &step(prod()),
             csr.der(),
             NOW,
             [0xac; 16],
@@ -398,7 +444,7 @@ fn a_leaf_with_no_environment_says_none() {
     let signed = signer
         .sign_certificate(
             &identity(CloudIdentityForm::Certificate),
-            &step(None),
+            &step(CredentialEnvironment::None),
             csr.der(),
             NOW,
             [1; 16],
@@ -441,7 +487,7 @@ fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
         let of = CredentialStep {
             project: project.clone(),
             repository_id: id,
-            ..step(None)
+            ..step(CredentialEnvironment::None)
         };
         let signed = signer
             .sign_certificate(
@@ -475,7 +521,9 @@ fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
 fn only_a_csr_that_proves_its_p256_or_rsa_key_is_signed() {
     let signer = signer(&rsa_pem(2048));
     let id = identity(CloudIdentityForm::Certificate);
-    let sign = |der: &[u8]| signer.sign_certificate(&id, &step(None), der, NOW, [1; 16]);
+    let sign = |der: &[u8]| {
+        signer.sign_certificate(&id, &step(CredentialEnvironment::None), der, NOW, [1; 16])
+    };
 
     let rsa_key = KeyPair::from_pem(&rsa_pem(2048)).unwrap();
     let rsa_csr = CertificateParams::default()
@@ -520,7 +568,7 @@ fn a_token_identity_gets_no_certificate_and_a_certificate_identity_no_token() {
     assert!(matches!(
         signer.sign_token(
             &identity(CloudIdentityForm::Certificate),
-            &step(None),
+            &step(CredentialEnvironment::None),
             NOW,
             [1; 16]
         ),
@@ -533,7 +581,7 @@ fn a_token_identity_gets_no_certificate_and_a_certificate_identity_no_token() {
     assert!(matches!(
         signer.sign_certificate(
             &identity(CloudIdentityForm::Token),
-            &step(None),
+            &step(CredentialEnvironment::None),
             csr.der(),
             NOW,
             [1; 16]

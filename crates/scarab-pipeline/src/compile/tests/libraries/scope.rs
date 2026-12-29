@@ -701,6 +701,8 @@ fn scope_and_guards_are_written_only_by_the_compiler() {
         // approval gate into a plain gate, released with no approver.
         "environment_approval_gate: false",
         "environment_approval_gate: true",
+        // One who wrote this would skip the approval of any identity.
+        "identities_before_approval: [aws-deploy]",
     ] {
         let errs = errors(&format!("steps: [{{ id: a, image: busybox, {field} }}]"));
         let name = field.split(':').next().unwrap();

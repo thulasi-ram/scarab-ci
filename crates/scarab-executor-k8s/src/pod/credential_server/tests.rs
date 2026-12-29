@@ -11,6 +11,7 @@ use scarab_engine::{AdmittedCloudIdentity, AdmittedCredential, StepSpec};
 
 fn certificate(name: &str, served: bool) -> AdmittedCloudIdentity {
     AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: name.into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,

@@ -2407,7 +2407,7 @@
           "Cloud Identities"
         ],
         "summary": "Define a cloud identity",
-        "description": "Its scope, name and form are fixed once it exists. To move an identity\nto another scope, create a new one there (it gets a new id) and delete\nthe old one: the cloud's trust rule pins the id, so it has to be\nchanged on purpose to trust the new identity.\n\nA `project` that is no Project of the org, or an `environment` that does\nnot exist, is refused (409), as is a name the scope already holds.",
+        "description": "Its scope, name, form and whether it is usable before approval are fixed\nonce it exists. To move an identity\nto another scope, create a new one there (it gets a new id) and delete\nthe old one: the cloud's trust rule pins the id, so it has to be\nchanged on purpose to trust the new identity.\n\nA `project` that is no Project of the org, or an `environment` that does\nnot exist, is refused (409), as is a name the scope already holds.",
         "operationId": "create_cloud_identity",
         "parameters": [
           {
@@ -2442,7 +2442,7 @@
             }
           },
           "400": {
-            "description": "a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept"
+            "description": "a name, form, audience, plugin, settings or targets that break their rules, `usable_before_approval` with no `environment`, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2597,7 +2597,7 @@
           "Cloud Identities"
         ],
         "summary": "Change a cloud identity",
-        "description": "Only these five change. Its scope, name and form are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
+        "description": "Only these five change. Its scope, name, form and whether it is usable\nbefore approval are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
         "operationId": "update_cloud_identity",
         "parameters": [
           {
@@ -16243,6 +16243,7 @@
           "name",
           "form",
           "settings",
+          "usable_before_approval",
           "created_at",
           "updated_at",
           "created_by",
@@ -16333,6 +16334,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix ms."
+          },
+          "usable_before_approval": {
+            "type": "boolean",
+            "description": "A Step may have it before anyone approves the Run."
           }
         }
       },
@@ -16965,6 +16970,10 @@
               "null"
             ],
             "description": "The identity's targets, 1 to 32: an object of a target's name (the rule\nof `name`) to what it has, a `certificate` identity's plugin settings\n(each checked as `settings` is) or a `token` one's\n`{\"audience\": \"...\"}`. A Step then names the target it gets\ncredentials for. `audience` and `settings` are left out: each target\nhas its own. `null` or left out: an identity with no targets."
+          },
+          "usable_before_approval": {
+            "type": "boolean",
+            "description": "Let a Step have the identity, for any of its targets, before anyone\napproves the Run. Only for an identity with an `environment`: the Run's\nref must still be one the Environment allows. Its credentials then name\nthe Environment as `before-approval-<id>`. Never changes. Left out:\n`false`."
           }
         },
         "additionalProperties": false
@@ -19231,6 +19240,10 @@
               "null"
             ],
             "description": "The identity's target the credential is for. Absent for an identity\nwith no targets."
+          },
+          "usable_before_approval": {
+            "type": "boolean",
+            "description": "The identity is usable before approval, and its credential says so\nwhether or not an approval admitted the Step. Absent when `false`."
           }
         }
       },
@@ -27218,7 +27231,7 @@
       },
       "UpdateCloudIdentityRequest": {
         "type": "object",
-        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin, settings, targets and library limit, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
+        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin, settings, targets and library limit, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`, `usable_before_approval`, all\nfixed) is 400, naming it.",
         "properties": {
           "audience": {
             "type": [

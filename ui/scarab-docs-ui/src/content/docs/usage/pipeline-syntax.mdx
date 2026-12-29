@@ -2045,6 +2045,10 @@ steps:
     deploy: true
 ```
 
+In an environment with approvers a marked step waits for approval. Mark the whole pipeline and every step waits, a `plan` step
+included, also when its cloud identity is
+[usable before approval](/scarab-ci/usage/cloud-identities/#plan-before-approval-apply-after-it).
+
 The mark is separate from `environment:`. A deploy needs no environment, and a run in an
 environment need not deploy. A gate cannot be marked.
 
@@ -2101,7 +2105,8 @@ steps:
   - { id: apply, image: tofu, command: [tofu, apply], needs: [plan], deploy: true }
 ```
 
-A run reaches its commit point when a step that uses the environment's authority starts (in a
+A run reaches its commit point when a step that uses the environment's authority starts (one with only cloud
+identities [usable before approval](/scarab-ci/usage/cloud-identities/#plan-before-approval-apply-after-it) does not count; in a
 run with no environment: a `deploy: true` step, or any step when the whole pipeline is marked),
 or when a manual gate in front of such a step is released, or when that gate's approvals are in
 and only the environment's wait timer holds it. Before that it can be replaced, whether it is
@@ -2121,6 +2126,8 @@ sees the result.
   front of) the repository's own runs.
 - **A run you rerun is yours.** A rerun of a replaced run is not replaced again. If it never
   started, it queues for the group again.
+- **A replaced `plan` is stopped like any step.** A tool that was holding a lock, such as one on its
+  state, can leave it behind.
 - **The group is the scope.** Runs from tags, manual dispatches and other branches in the same
   group replace each other too. "Newer" means arrived later (a webhook run arrives when its
   delivery does), so a manual rollback dispatched after a waiting deploy replaces it.

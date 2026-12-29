@@ -29,12 +29,13 @@ release.yml uses that version's section as the GitHub Release text. See
   while 0.32 still runs, and the upgrade finds them:
   `CREATE INDEX CONCURRENTLY runs_active_idx ON runs (created_at) WHERE status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered');`
   `CREATE INDEX CONCURRENTLY runs_finished_idx ON runs (updated_at) INCLUDE (status) WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered');`
-- **To roll back to 0.32**, scale the servers to zero, back up the database and run `rollback/0181_revert.sql`,
-  `rollback/0180_revert.sql`, `rollback/0179_revert.sql`, `rollback/0178_revert.sql` and `rollback/0177_revert.sql`, in
-  that order. 0179 deletes how far your receiver has been sent the events, and the list of events it refused. 0178 deletes
+- **To roll back to 0.32**, scale the servers to zero, back up the database and run `rollback/0182_revert.sql`,
+  `rollback/0181_revert.sql`, `rollback/0180_revert.sql`, `rollback/0179_revert.sql`, `rollback/0178_revert.sql` and `rollback/0177_revert.sql`, in
+  that order. 0182 stops with an error while a cloud identity is usable before approval: before you scale down, delete each one, as
+  the mark cannot be taken off. 0179 deletes how far your receiver has been sent the events, and the list of events it refused. 0178 deletes
   every sign-in record. 0177 stops with an error while a cloud identity has targets: before you scale down, take the targets
-  off each one or delete it. A 0.32 server refuses the steps of a Run whose Pipeline names a target: let those Runs end,
-  or cancel them, before you scale down. A Rerun of one is refused too.
+  off each one or delete it. A 0.32 server refuses the steps of a Run whose Pipeline names a target, or that was created with an identity usable
+  before approval: let those Runs end, or cancel them, before you scale down. A Rerun of one is refused too.
 
 ### Security
 
@@ -52,6 +53,14 @@ release.yml uses that version's section as the GitHub Release text. See
   Upgrade every server first, then give an identity its first target. When an identity in use gets its first targets, a
   Pipeline that names none is refused, and its steps under way lose the credential.
   See [One identity for several accounts](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts).
+- **A `plan` step can have a cloud identity before anyone approves the Run.** An org admin marks an identity **Usable before approval**
+  when creating it, for an Environment or for one repository in it. A step that uses nothing else of the Environment's authority then
+  runs without the approval gate, on a ref the Environment allows, while `apply` still waits. A repository's own identity wins over the
+  Environment's of the same name, marked or not. The credential says `before-approval-<Environment id>`, so a cloud rule that pins the
+  Environment's id refuses it. Runs of fork code, Runs a comment started and dispatches at a bare commit wait as before. The mark cannot
+  be changed later. As with targets, upgrade every server first, then create the first one. A Policy that denies on
+  `uses_environment_authority` still matches such a step, and rules can read the new `identities_before_approval`.
+  See [Plan before approval, apply after it](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#plan-before-approval-apply-after-it).
 - **The Run page shows which credentials each step was given**, by name: secrets, cloud identities with their id and target, the forge
   token and the registry credential. The Run's event log keeps the record for each attempt.
   See [What a step was given](https://thulasi-ram.github.io/scarab-ci/usage/runs/#what-a-step-was-given).

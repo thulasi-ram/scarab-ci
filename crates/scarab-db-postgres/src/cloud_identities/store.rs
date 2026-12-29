@@ -1,4 +1,5 @@
-//! [`CloudIdentityStore`] on Postgres (migrations 0136, 0159, 0177): `scope` is the
+//! [`CloudIdentityStore`] on Postgres (migrations 0136, 0159, 0177,
+//! 0182): `scope` is the
 //! scope's key as the identity was made, `scope_match` the key of its
 //! [`SecretScope::project_folded`] form, which every lookup and the unique
 //! name per scope use.
@@ -15,7 +16,7 @@ use crate::PostgresDb;
 
 const COLUMNS: &str =
     "id, org, scope, name, form, audience, plugin, settings, created_by, created_at, updated_at, \
-     library_source, library_repository_id, targets";
+     library_source, library_repository_id, targets, usable_before_approval";
 
 /// The audience stored for a `token` identity with targets, whose audiences
 /// are in `targets`. A server from before targets takes a token row without
@@ -105,6 +106,7 @@ fn identity_from_row(row: sqlx::postgres::PgRow) -> Result<CloudIdentity, CloudI
         name: CloudIdentityName::parse(&name).map_err(unreadable)?,
         service,
         only_library,
+        usable_before_approval: row.try_get("usable_before_approval").map_err(store_err)?,
         created_by: row.try_get("created_by").map_err(store_err)?,
         created_at: row.try_get("created_at").map_err(store_err)?,
         updated_at: row.try_get("updated_at").map_err(store_err)?,
@@ -123,8 +125,9 @@ impl CloudIdentityStore for PostgresDb {
         let inserted = sqlx::query(
             "INSERT INTO cloud_identities
                  (id, org, scope, scope_match, name, form, audience, plugin, settings,
-                  created_by, created_at, updated_at, library_source, library_repository_id, targets)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                  created_by, created_at, updated_at, library_source, library_repository_id, targets,
+                  usable_before_approval)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
              ON CONFLICT (org, scope_match, name) DO NOTHING",
         )
         .bind(identity.id.as_str())
@@ -142,6 +145,7 @@ impl CloudIdentityStore for PostgresDb {
         .bind(library_source)
         .bind(library_repository_id)
         .bind(service.targets())
+        .bind(identity.usable_before_approval)
         .execute(self.pool())
         .await
         .map_err(store_err)?

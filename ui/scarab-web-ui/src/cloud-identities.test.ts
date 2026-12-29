@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CloudIdentity, CloudIdentityPlugin } from "./api/client";
 import {
+  beforeApprovalMark,
+  beforeApprovalRuns,
   chosenEnvironment,
+  everyBranchWarning,
   identityEnvironment,
   limitChoices,
   limitKey,
@@ -221,6 +224,42 @@ describe("names and scopes", () => {
     expect(chosenEnvironment({ state: "ready", names: [] }, "")).toBe("");
     expect(chosenEnvironment({ state: "fixed", name: "staging" }, "")).toBe("staging");
     expect(chosenEnvironment({ state: "org-admin" }, "")).toBe("");
+  });
+
+  // The dialog shows this and sends its `checked`; the suite renders no
+  // component. Kills: the checkbox offered where the API refuses the mark, or
+  // changeable in an edit; a mark sent after the Environment was taken back.
+  it("offers the mark in an Environment only, and never to change", () => {
+    const at = (environment: string | null) => beforeApprovalMark(undefined, environment, true);
+    expect(at("production")).toEqual({ environment: "production", fixed: false, checked: true });
+    expect(at("")).toBeNull();
+    expect(at(null)).toBeNull();
+    const held = (usable_before_approval: boolean) =>
+      beforeApprovalMark({ environment: "production", usable_before_approval }, "", !usable_before_approval);
+    expect(held(true)).toEqual({ environment: "production", fixed: true, checked: true });
+    expect(held(false)).toEqual({ environment: "production", fixed: true, checked: false });
+    expect(beforeApprovalMark({ environment: null, usable_before_approval: false }, "", true)).toBeNull();
+  });
+
+  // Kills: a form that marks an identity in an Environment open to every
+  // branch and says nothing, or that takes one layer with no refs for all of
+  // them; one that is silent when the refs cannot be read, or tells who edits
+  // to do something first; one that does not say whose Runs get it.
+  it("says which Runs an identity usable before approval is for, and warns about every branch", () => {
+    expect(beforeApprovalRuns("acme", "infra", "production")).toBe("Runs of acme/infra in production");
+    expect(beforeApprovalRuns("acme", undefined, "production")).toBe("Runs of every repository in production");
+    const warned = (...layers: string[][]) => everyBranchWarning("production", layers, false) !== null;
+    expect(everyBranchWarning("production", [[]], false)).toMatch(/^production allows every branch.* first\.$/);
+    expect(everyBranchWarning("production", [[]], true)).not.toMatch(/first/);
+    expect(everyBranchWarning("production", null, true)).toMatch(/^Could not read the allowed refs/);
+    expect(warned([], [])).toBe(true);
+    for (const every of ["refs/heads/*", "refs/heads/**", "refs/*", "**"]) {
+      expect(warned(["refs/heads/main", every]), every).toBe(true);
+      expect(warned([every], ["refs/heads/main"]), every).toBe(false);
+    }
+    for (const some of ["refs/heads/main", "refs/heads/release/*", "refs/tags/*"]) {
+      expect(warned([], [some]), some).toBe(false);
+    }
   });
 
   it("sorts by Environment, name and Project", () => {

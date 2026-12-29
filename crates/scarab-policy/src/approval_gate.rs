@@ -3,14 +3,16 @@
 //! Environment's authority have no `manual` gate upstream, and the one gate
 //! the Environment adds in front of them.
 //!
-//! One definition of "uses the Environment's authority" holds for all of
-//! it: [`uses_environment_authority`].
+//! One definition of which Steps count holds for all of it:
+//! [`needs_environment_approval`]. A Step that uses only cloud identities
+//! usable before approval (ADR 0107) is not one of them: "uses the
+//! Environment's authority" below leaves it out.
 
 use std::collections::{BTreeSet, HashMap};
 
 use scarab_pipeline::{Gate, GuardedOff, OriginEntry, OriginKind, PipelineIr, StepSpec};
 
-use crate::run_create::uses_environment_authority;
+use crate::run_create::needs_environment_approval;
 
 /// The id the Environment's added gate takes, or, when a Step of the Run
 /// already has it, this id with `-2`, `-3`, ... appended.
@@ -100,7 +102,7 @@ pub fn environment_approval_gates(ir: &PipelineIr) -> Vec<String> {
             downstream(ir, &g.id).into_iter().any(|d| {
                 by_id
                     .get(d)
-                    .is_some_and(|s| uses_environment_authority(ir, s))
+                    .is_some_and(|s| needs_environment_approval(ir, s))
             })
         })
         .map(|g| g.id.clone())
@@ -114,7 +116,7 @@ pub fn authority_steps_after<'a>(ir: &'a PipelineIr, gate: &str) -> Vec<&'a str>
     let after = downstream(ir, gate);
     ir.steps
         .iter()
-        .filter(|s| after.contains(s.id.as_str()) && uses_environment_authority(ir, s))
+        .filter(|s| after.contains(s.id.as_str()) && needs_environment_approval(ir, s))
         .map(|s| s.id.as_str())
         .collect()
 }
@@ -157,7 +159,7 @@ pub fn steps_missing_approval_gate(ir: &PipelineIr, guarded_off: &GuardedOff) ->
     let dead = dead_steps(ir, guarded_off);
     ir.steps
         .iter()
-        .filter(|s| uses_environment_authority(ir, s))
+        .filter(|s| needs_environment_approval(ir, s))
         .filter(|s| !dead.contains(s.id.as_str()))
         .filter(|s| !manual_gate_upstream(ir, &s.id))
         .map(|s| s.id.clone())
@@ -342,6 +344,60 @@ steps:
         let at = |id: &str| ir.steps.iter().position(|s| s.id == id).unwrap();
         assert!(at(ADDED_GATE_ID) < at("eu"));
         assert!(scarab_pipeline::validate(&ir).is_ok(), "a valid DAG");
+    }
+
+    /// ADR 0107: a Step waits for an approval unless all it uses of the
+    /// Environment is a cloud identity Run creation listed as usable before
+    /// approval. A gate in front of such a Step alone is a plain gate, and the
+    /// Environment adds its own in front of the next Step only.
+    /// Kills: a listed identity that carries an unlisted one, a secret, a
+    /// deploy, a write token, a grant or an overlay past the approval.
+    #[test]
+    fn only_a_step_with_nothing_but_listed_identities_waits_for_no_approval() {
+        let run = |deploy: bool, plan: &str| {
+            let mut ir = ir(&format!(
+                "environment: prod\ndeploy: {deploy}\nsteps:\n  \
+                 - {{ id: look, gate: manual }}\n  \
+                 - {{ id: plan, image: a, needs: [look], {plan} }}\n  \
+                 - {{ id: apply, image: a, secrets: [TOKEN] }}\n"
+            ));
+            for s in &mut ir.steps {
+                s.identities_before_approval = s
+                    .identity_names()
+                    .into_iter()
+                    .filter(|name| name == "aws-plan")
+                    .collect();
+            }
+            ir
+        };
+        let plan_waits = |deploy, plan: &str| {
+            let ir = run(deploy, plan);
+            assert!(
+                crate::run_create::uses_environment_authority(&ir, step(&ir, "plan")),
+                "a Policy reads it as authority: {plan}"
+            );
+            environment_approval_gates(&ir) == ["look"]
+        };
+        assert!(!plan_waits(false, "identities: [aws-plan]"));
+        for plan in [
+            "identities: [aws-plan, aws-deploy]",
+            "identities: [aws-plan], secrets: [TOKEN]",
+            "identities: [aws-plan], deploy: true",
+            "identities: [aws-plan], forge_token: write",
+            "identities: [aws-plan], security: { privileged: true }",
+            "identities: [aws-plan], k8s_overlay: { spec: { hostNetwork: true } }",
+        ] {
+            assert!(plan_waits(false, plan), "{plan}");
+        }
+        assert!(
+            plan_waits(true, "identities: [aws-plan]"),
+            "a deploy Pipeline"
+        );
+
+        let mut ir = run(false, "identities: [aws-plan]");
+        let added =
+            add_environment_approval_gate(&mut ir, "prod", None, &GuardedOff::none()).unwrap();
+        assert_eq!(added.fronts, ["apply"]);
     }
 
     /// With `deploy: true` on the Pipeline every Step uses the authority, so

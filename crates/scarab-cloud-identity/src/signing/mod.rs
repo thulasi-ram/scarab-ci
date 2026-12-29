@@ -18,6 +18,8 @@ mod token;
 pub use certificate::{ca_certificate, CertificateAuthority, SignedCertificate};
 pub use token::{SignedToken, TokenIssuer, TokenKeys, TOKEN_LIFETIME_SECS};
 
+use std::borrow::Cow;
+
 use scarab_project::EnvironmentId;
 use token::TokenDestination;
 
@@ -30,6 +32,13 @@ use crate::{
 /// [`EnvironmentId`] is `none`, so a trust rule that pins an Environment id
 /// never matches it.
 pub const NO_ENVIRONMENT: &str = "none";
+
+/// What precedes the Environment's id in the credential of an identity usable
+/// before approval ([`CredentialEnvironment::BeforeApproval`]): a trust rule
+/// that pins the id alone, as one for approved Steps does, never matches it.
+/// AWS accepts each of its characters in a session tag's value, and joins two
+/// values of one field with none of them.
+pub const BEFORE_APPROVAL_PREFIX: &str = "before-approval-";
 
 /// The longest credential subject (a token's `sub`, a certificate's CN):
 /// 61 characters of `[a-z0-9]`. An identity id is 26.
@@ -55,12 +64,41 @@ pub enum SigningError {
     Sign(String),
 }
 
-/// The Environment a credential names: its id, which a trust rule pins, and
-/// its name, for people reading the claims.
+/// What a credential says of the Environment that governs its Step's Run.
+/// [`CloudIdentity::credential_environment`] picks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialEnvironment {
-    pub id: EnvironmentId,
-    pub name: String,
+pub enum CredentialEnvironment {
+    /// The Run has none: [`NO_ENVIRONMENT`].
+    None,
+    /// The Environment admitted the Step: its id, which a trust rule pins,
+    /// and its name, for people reading the claims.
+    Admitted { id: EnvironmentId, name: String },
+    /// The identity is usable before approval (ADR 0107), so the credential
+    /// does not say that the Environment admitted the Step, whether or not an
+    /// approval did: [`BEFORE_APPROVAL_PREFIX`] and the Environment's id, and
+    /// no name, which a trust rule could pin.
+    BeforeApproval { id: EnvironmentId },
+}
+
+impl CredentialEnvironment {
+    /// What the `scarab.environment` claim and the certificate's OU say.
+    pub fn as_named(&self) -> Cow<'_, str> {
+        match self {
+            CredentialEnvironment::None => NO_ENVIRONMENT.into(),
+            CredentialEnvironment::Admitted { id, .. } => id.as_str().into(),
+            CredentialEnvironment::BeforeApproval { id } => {
+                format!("{BEFORE_APPROVAL_PREFIX}{id}").into()
+            }
+        }
+    }
+
+    /// The Environment's name, for the claim that shows it.
+    fn name(&self) -> Option<&str> {
+        match self {
+            CredentialEnvironment::Admitted { name, .. } => Some(name),
+            CredentialEnvironment::None | CredentialEnvironment::BeforeApproval { .. } => None,
+        }
+    }
 }
 
 /// The Step a credential is signed for.
@@ -74,21 +112,10 @@ pub struct CredentialStep {
     /// created again under the name has another id, which the Project's name
     /// does not show.
     pub repository_id: Option<u64>,
-    /// The Environment that governs the Run; `None` signs
-    /// [`NO_ENVIRONMENT`].
-    pub environment: Option<CredentialEnvironment>,
+    pub environment: CredentialEnvironment,
     pub run_id: String,
     pub attempt: String,
     pub step_id: String,
-}
-
-impl CredentialStep {
-    /// The Environment's id, or [`NO_ENVIRONMENT`].
-    fn environment_id(&self) -> &str {
-        self.environment
-            .as_ref()
-            .map_or(NO_ENVIRONMENT, |e| e.id.as_str())
-    }
 }
 
 /// The public material a cloud is configured with once, so it trusts what

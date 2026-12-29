@@ -4,22 +4,29 @@
 //! unset.
 
 use crate::common::fresh_db;
-use scarab_cloud_identity::signing::CredentialStep;
+use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
     CloudIdentityTargetName, CloudRefusal, StepCredentialExchange, StepCredentialExchangeStore,
     MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_db_postgres::PostgresDb;
+use scarab_project::EnvironmentId;
 
 /// Exchange `token` of installation `pi-aws`, open from 1 000 to 61 000 ms.
 async fn start(db: &PostgresDb, token: &str) {
-    start_for(db, token, None, None).await
+    start_for(db, token, None, None, CredentialEnvironment::None).await
 }
 
 /// [`start`], for a Step of the repository with the forge's id
-/// `repository_id`, and the identity's target `target`.
-async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>, target: Option<&str>) {
+/// `repository_id`, the identity's target `target`, and `environment`.
+async fn start_for(
+    db: &PostgresDb,
+    token: &str,
+    repository_id: Option<u64>,
+    target: Option<&str>,
+    environment: CredentialEnvironment,
+) {
     db.start_exchange(
         &StepCredentialExchange {
             token_sha256: token.to_string(),
@@ -31,7 +38,7 @@ async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>, tar
                 org: "acme".into(),
                 project: "web".into(),
                 repository_id,
-                environment: None,
+                environment,
                 run_id: "r1".into(),
                 attempt: "a1".into(),
                 step_id: "s1".into(),
@@ -63,7 +70,7 @@ async fn an_exchange_keeps_the_repository_id_and_the_target() {
         ("without", None, None),
     ] {
         let token = exchange_token_sha256(name);
-        start_for(&db, &token, id, target).await;
+        start_for(&db, &token, id, target, CredentialEnvironment::None).await;
         let open = db
             .open_exchange(&token, "pi-aws", 2_000)
             .await
@@ -72,6 +79,62 @@ async fn an_exchange_keeps_the_repository_id_and_the_target() {
         assert_eq!(open.step.repository_id, id, "{name}");
         assert_eq!(open.target.as_ref().map(|t| t.as_str()), target, "{name}");
     }
+    tdb.cleanup().await;
+}
+
+/// ADR 0107: the replica that signs reads what the launch decided the
+/// certificate says of the Environment. For an identity usable before approval
+/// a server from before migration 0182, which reads `environment_id` and
+/// `environment_name`, finds none there and signs `none`.
+/// Kills: the plain id where such a server reads it, which would sign that the
+/// Environment admitted a Step nobody approved; and a row that says both.
+#[tokio::test]
+async fn an_exchange_before_approval_keeps_its_environment_from_an_older_server() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let id = EnvironmentId::from_random_bytes([3; 24]);
+    let admitted = CredentialEnvironment::Admitted {
+        id: id.clone(),
+        name: "prod".into(),
+    };
+    let before = CredentialEnvironment::BeforeApproval { id: id.clone() };
+    for (name, environment, older_reads) in [
+        ("admitted", admitted, Some(id.to_string())),
+        ("before", before, None),
+        ("none", CredentialEnvironment::None, None),
+    ] {
+        let token = exchange_token_sha256(name);
+        start_for(&db, &token, None, None, environment.clone()).await;
+        let open = db.open_exchange(&token, "pi-aws", 2_000).await.unwrap();
+        assert_eq!(open.expect("open").step.environment, environment);
+        let older: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT environment_id, environment_name FROM step_credential_exchanges
+             WHERE token_sha256 = $1",
+        )
+        .bind(&token)
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+        let older_name = older_reads.as_ref().map(|_| "prod".to_string());
+        assert_eq!(older, (older_reads, older_name), "{name}");
+    }
+    let both = sqlx::query(
+        "UPDATE step_credential_exchanges
+         SET environment_id = before_approval_environment_id, environment_name = 'prod'
+         WHERE before_approval_environment_id IS NOT NULL",
+    )
+    .execute(&tdb.pool)
+    .await
+    .expect_err("refused");
+    assert!(
+        both.to_string()
+            .contains("step_credential_exchanges_one_environment"),
+        "{both}"
+    );
     tdb.cleanup().await;
 }
 

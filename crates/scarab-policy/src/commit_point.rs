@@ -8,14 +8,16 @@ use std::collections::BTreeSet;
 use scarab_pipeline::PipelineIr;
 
 use crate::approval_gate::{downstream, is_manual_gate};
-use crate::run_create::uses_environment_authority;
+use crate::run_create::needs_environment_approval;
 
 /// The ids, in Pipeline order, of the gates and Steps of `ir` that are its
 /// commit point: a gate counts once released, a Step once it has an Attempt.
 ///
 /// The commit-point Steps: in a Run an Environment governs (`governed`),
-/// every Step that uses the Environment's authority, which includes every
-/// Deploy Step and, when the Pipeline is marked `deploy: true`, every
+/// every Step whose use of the Environment's authority needs an approval
+/// ([`needs_environment_approval`]; a Step with only cloud identities usable
+/// before approval changes nothing yet), which includes every Deploy Step and,
+/// when the Pipeline is marked `deploy: true`, every
 /// non-gate Step; in any other Run, its Deploy Steps, or every non-gate Step
 /// when the Pipeline is marked. With them, every `manual` gate with one of
 /// them after it, through `needs`: a person's release of it is the decision
@@ -28,7 +30,7 @@ pub fn commit_points(ir: &PipelineIr, governed: bool) -> Vec<String> {
         .iter()
         .filter(|s| {
             if governed {
-                uses_environment_authority(ir, s)
+                needs_environment_approval(ir, s)
             } else {
                 !s.is_gate() && (s.deploy || ir.deploy)
             }
@@ -57,6 +59,17 @@ mod tests {
     fn a_governed_run_counts_its_approval_gate_and_authority_steps() {
         let mut ir = ir("environment: prod\nsteps:\n  - { id: plan, image: a }\n  - { id: approve, gate: manual, needs: [plan] }\n  - { id: apply, image: a, needs: [approve], deploy: true }\n");
         crate::approval_gate::mark_environment_approval_gates(&mut ir);
+        assert_eq!(commit_points(&ir, true), ["approve", "apply"]);
+    }
+
+    /// Kills: a plan that started with its own cloud identity ends the time in
+    /// which a newer Run may replace this one, so `replace-waiting` never
+    /// replaces a Run that waits at `approve`.
+    #[test]
+    fn a_step_usable_before_approval_is_no_commit_point() {
+        let mut ir = ir("environment: prod\nsteps:\n  - { id: plan, image: a, identities: [aws-plan] }\n  - { id: approve, gate: manual, needs: [plan] }\n  - { id: apply, image: a, needs: [approve], deploy: true }\n");
+        assert_eq!(commit_points(&ir, true), ["plan", "approve", "apply"]);
+        ir.steps[0].identities_before_approval = vec!["aws-plan".into()];
         assert_eq!(commit_points(&ir, true), ["approve", "apply"]);
     }
 

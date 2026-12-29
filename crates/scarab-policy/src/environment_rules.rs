@@ -24,7 +24,9 @@
 //!   meet the rules.
 //!   Any Step, authority or not, that no such gate admits gets no
 //!   credentials for its cloud identities: they are themselves authority
-//!   over the Environment's cloud roles.
+//!   over the Environment's cloud roles. A cloud identity an org admin marked
+//!   usable before approval (ADR 0107) is the exception: a Step that uses
+//!   nothing else needs the allowed ref only.
 //!
 //! A built-in rule's result names it by a `builtin:` id, as the plugin
 //! default's does ([`PLUGINS_DEFAULT_ID`](crate::evaluate::PLUGINS_DEFAULT_ID)).
@@ -39,6 +41,7 @@ use crate::approval_gate as ag;
 use crate::decision::{PolicyOutcome, PolicyResult};
 use crate::ir::Level;
 use crate::policy::Mode;
+use crate::run_create::EnvironmentUse;
 
 /// The `policy_id` of the `run.create` rule: the gate requirement.
 pub const GATE_REQUIREMENT_ID: &str = "builtin:environment_approval_gate";
@@ -151,7 +154,10 @@ pub fn gate_requirement(
         ));
     }
     ag::mark_environment_approval_gates(&mut ir);
-    let conditioned = conditioned_approval_gates(&ir, environment);
+    let conditioned: Vec<String> = conditioned_approval_gates(&ir, environment)
+        .into_iter()
+        .map(|(_, why)| why)
+        .collect();
     if !conditioned.is_empty() {
         return GateRequirement {
             refusal: Some(conditioned.join("; ")),
@@ -173,21 +179,25 @@ pub fn gate_requirement(
 }
 
 /// Why every Run of `ir` in `environment` is refused for a `gate.approve_when`
-/// on an Environment approval gate, one message per gate; empty when none.
+/// on an Environment approval gate: each such gate's id and the message; empty
+/// when none.
 /// It does not depend on the Environment's rules, so `scarab validate` reports
 /// it without asking the server.
-pub fn conditioned_approval_gate_refusals(ir: &PipelineIr, environment: &str) -> Vec<String> {
+pub fn conditioned_approval_gate_refusals(
+    ir: &PipelineIr,
+    environment: &str,
+) -> Vec<(String, String)> {
     let mut ir = ir.clone();
     ag::mark_environment_approval_gates(&mut ir);
     conditioned_approval_gates(&ir, environment)
 }
 
-/// Why `ir`, its gates marked, is refused: one message for each Environment
+/// Why `ir`, its gates marked, is refused: the id and a message for each Environment
 /// approval gate with a `gate.approve_when`, naming the Step after it that
 /// uses the Environment's authority. A gate an installed library or a
 /// library file brings cannot be edited in the Pipeline, so its message says
 /// to put a gate of the Pipeline's own before that Step instead.
-fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Vec<String> {
+fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Vec<(String, String)> {
     ir.steps
         .iter()
         .filter(|s| {
@@ -213,13 +223,14 @@ fn conditioned_approval_gates(ir: &PipelineIr, environment: &str) -> Vec<String>
                 ),
                 None => (String::new(), "remove `approve_when` from it".to_string()),
             };
-            format!(
+            let why = format!(
                 "gate `{}`{from} has `gate.approve_when`, but Step `{step}` after it uses \
                  environment `{environment}`'s authority (a Step counts even when its `when:` \
                  leaves it out of the Run), so it is the Environment's approval gate and only \
                  its approvers decide it; {fix}",
                 gate.id
-            )
+            );
+            (gate.id.clone(), why)
         })
         .collect()
 }
@@ -332,10 +343,11 @@ pub struct LaunchFacts<'a> {
     /// The Environment's effective rules for the Run's Project, now.
     pub protection: &'a ApproverRules,
     pub step: &'a str,
-    /// Whether the Step uses the Environment's authority; `None` when the
-    /// Run has no stored pipeline or the Step is not in it, which is
-    /// refused as a Step that uses it.
-    pub uses_authority: Option<bool>,
+    /// What the Step uses of the Environment
+    /// ([`environment_use`](crate::run_create::environment_use)); `None` when
+    /// the Run has no stored pipeline or the Step is not in it, which is
+    /// refused as a Step whose use needs an approval.
+    pub uses: Option<EnvironmentUse>,
     /// The Environment approval gates upstream of the Step, in Pipeline
     /// order.
     pub approval_gates: &'a [UpstreamGateFacts],
@@ -355,8 +367,10 @@ pub struct LaunchCheck {
     /// passes the checks an authority Step's launch makes (the ref, the
     /// approver set, the maximum approval age). In an Environment with no
     /// approvers, the Run's ref is no longer allowed. The Step gets no cloud
-    /// identity credentials (ADR-0075 §3, ADR-0090); the Step is refused
-    /// only when it uses the Environment's authority.
+    /// identity credentials (ADR-0075 §3, ADR-0090), but for an identity
+    /// usable before approval (ADR 0107). It is refused when its use of the
+    /// Environment's authority needs an approval, and when it uses the
+    /// authority at all on a ref no longer allowed.
     pub before_approval: bool,
 }
 
@@ -373,7 +387,10 @@ pub struct LaunchCheck {
 /// External, timer and plugin gates are never approval gates, so a Step
 /// behind only those is refused whatever released them.
 ///
-/// The same test decides whether every Step gets its cloud identities,
+/// A Step that uses only cloud identities usable before approval (ADR 0107)
+/// needs no gate, and is refused when the Run's ref is no longer allowed.
+///
+/// The same test decides whether every Step gets its other cloud identities,
 /// whether or not the Step uses the authority otherwise: a cloud role
 /// trusts the Environment's id, so a Step that no qualifying gate admits
 /// gets no credential naming it ([`LaunchCheck::before_approval`]).
@@ -388,11 +405,21 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
             before_approval: false,
         };
     };
+    let ref_allowed = match needs {
+        DeployNeeds::Approval { ref_allowed, .. } => ref_allowed,
+        DeployNeeds::AllowedRef => false,
+    };
     let unqualified = refusal(f, needs);
     let before_approval = unqualified.is_some();
     // A Step the stored pipeline does not describe is refused, as the
     // approve route refuses (flow audit 0.14.0 L18).
-    let refusal = unqualified.filter(|_| f.uses_authority != Some(false));
+    let refusal = match f.uses {
+        Some(EnvironmentUse::Nothing) => None,
+        // `unqualified` may name the missing gate, which this Step does not
+        // need: the ref is asked about by itself.
+        Some(EnvironmentUse::BeforeApproval) => (!ref_allowed).then(|| ref_no_longer_allowed(f)),
+        Some(EnvironmentUse::NeedsApproval) | None => unqualified,
+    };
     let outcome = match &refusal {
         None => PolicyOutcome::Passed,
         Some(r) => PolicyOutcome::Denied {
@@ -465,7 +492,7 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
         git_ref: f.git_ref,
         protection: f.protection,
         step: f.gate,
-        uses_authority: Some(true),
+        uses: Some(EnvironmentUse::NeedsApproval),
         approval_gates: &gates,
         now_ms: f.now_ms,
     };
@@ -830,7 +857,7 @@ steps:
                 git_ref: "refs/heads/main",
                 protection: &p,
                 step: "deploy",
-                uses_authority: Some(true),
+                uses: Some(EnvironmentUse::NeedsApproval),
                 approval_gates: gates,
                 now_ms,
             })
@@ -856,7 +883,7 @@ steps:
         );
     }
 
-    /// A Step the stored pipeline does not describe (`uses_authority:
+    /// A Step the stored pipeline does not describe (`uses:
     /// None`) is refused before approval, as the approve route refuses on
     /// the same condition (flow audit 0.14.0 L18). A Step known not to use
     /// the authority still launches, with `env=none`.
@@ -864,13 +891,13 @@ steps:
     #[test]
     fn a_step_the_pipeline_does_not_describe_is_refused_before_approval() {
         let p = people(&protection(&["amy"], false));
-        let check = |uses_authority| {
+        let check = |uses| {
             launch_recheck(LaunchFacts {
                 environment: "prod",
                 git_ref: "refs/heads/main",
                 protection: &p,
                 step: "deploy",
-                uses_authority,
+                uses,
                 approval_gates: &[],
                 now_ms: 0,
             })
@@ -878,7 +905,7 @@ steps:
         let unknown = check(None);
         assert!(unknown.before_approval);
         assert!(unknown.refusal.is_some(), "{unknown:?}");
-        let plain = check(Some(false));
+        let plain = check(Some(EnvironmentUse::Nothing));
         assert_eq!((plain.refusal, plain.before_approval), (None, true));
     }
 
@@ -908,7 +935,7 @@ steps:
                 git_ref,
                 protection: &people(p),
                 step: "cloud",
-                uses_authority: Some(false),
+                uses: Some(EnvironmentUse::Nothing),
                 approval_gates: gates,
                 now_ms,
             })
@@ -963,33 +990,78 @@ steps:
             None,
         );
         let main_only = people(&main_only);
-        let check = |git_ref, uses_authority| {
+        use EnvironmentUse::{BeforeApproval, NeedsApproval, Nothing};
+        let check = |git_ref, uses| {
             launch_recheck(LaunchFacts {
                 environment: "staging",
                 git_ref,
                 protection: &main_only,
                 step: "ship",
-                uses_authority: Some(uses_authority),
+                uses: Some(uses),
                 approval_gates: &[],
                 now_ms: 0,
             })
         };
         assert_eq!(
-            check("refs/heads/main", true),
+            check("refs/heads/main", NeedsApproval),
             LaunchCheck {
                 result: None,
                 refusal: None,
                 before_approval: false,
             }
         );
-        let refused = check("refs/heads/feature/x", true);
+        let refused = check("refs/heads/feature/x", NeedsApproval);
         assert_eq!(
             refused.refusal.as_deref(),
             Some("ref `refs/heads/feature/x` is no longer allowed to deploy to environment `staging`")
         );
         assert!(refused.result.is_some(), "the decision names the rule");
-        let other = check("refs/heads/feature/x", false);
+        let other = check("refs/heads/feature/x", Nothing);
         assert_eq!((other.refusal, other.before_approval), (None, true));
+        let plan = check("refs/heads/feature/x", BeforeApproval);
+        assert_eq!(
+            plan.refusal, refused.refusal,
+            "the ref still has to be allowed"
+        );
+    }
+
+    /// ADR 0107: with approvers and no gate upstream, a Step that uses only
+    /// cloud identities usable before approval launches, still counted as
+    /// before approval (its cache scope and registry credential follow that),
+    /// while one that needs an approval is refused. On a ref no longer allowed
+    /// it is refused too, and for the ref, not for a gate it does not need.
+    /// Kills: skipping the ref with the approval, so that taking a ref off the
+    /// Environment leaves it the role.
+    #[test]
+    fn a_step_usable_before_approval_still_needs_an_allowed_ref() {
+        use EnvironmentUse::{BeforeApproval, NeedsApproval};
+        let p = people(&scarab_project::effective_protection(
+            &EnvironmentProtectionRules {
+                approvers: vec!["amy".into()],
+                allowed_refs: vec!["refs/heads/main".into()],
+                ..Default::default()
+            },
+            None,
+        ));
+        let check = |git_ref, uses| {
+            launch_recheck(LaunchFacts {
+                environment: "prod",
+                git_ref,
+                protection: &p,
+                step: "plan",
+                uses: Some(uses),
+                approval_gates: &[],
+                now_ms: 0,
+            })
+        };
+        let plan = check("refs/heads/main", BeforeApproval);
+        assert_eq!((plan.refusal, plan.before_approval), (None, true));
+        assert!(check("refs/heads/main", NeedsApproval).refusal.is_some());
+        let moved = check("refs/heads/feature/x", BeforeApproval);
+        assert_eq!(
+            moved.refusal.as_deref(),
+            Some("ref `refs/heads/feature/x` is no longer allowed to deploy to environment `prod`")
+        );
     }
 
     /// ADR-0098 §5: at a launch and at the wait timer's release, people who
@@ -1031,7 +1103,7 @@ steps:
                 git_ref: "refs/heads/main",
                 protection: p,
                 step: "deploy",
-                uses_authority: Some(true),
+                uses: Some(EnvironmentUse::NeedsApproval),
                 approval_gates: gates,
                 now_ms: 2_000,
             })

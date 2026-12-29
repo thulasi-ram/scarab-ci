@@ -235,6 +235,11 @@ policy_struct! {
         /// recorded before it existed, so a rule reads it as
         /// `has(step.identity_targets) && 'NAME/TARGET' in step.identity_targets`.
         pub identity_targets: Option<Capped<String, MAX_IDENTITIES>>,
+        /// Which of `identities` the Step may have before anyone approves the
+        /// Run, as an org admin marked them. Absent from inputs recorded
+        /// before it existed, so a rule reads it as
+        /// `has(step.identities_before_approval) && 'NAME' in step.identities_before_approval`.
+        pub identities_before_approval: Option<Capped<String, MAX_IDENTITIES>>,
         pub placement_profiles: Capped<String, MAX_PLACEMENT_PROFILES>,
         pub deploy: bool,
         pub forge_token: Option<ForgeToken>,
@@ -456,6 +461,15 @@ pub fn identity_targets(
     capped(targets, owner, "cloud identity targets")
 }
 
+/// `identities_before_approval` of `step`, whose words are `owner`.
+pub fn identities_before_approval(
+    step: &scarab_pipeline::StepSpec,
+    owner: &dyn Fn() -> String,
+) -> Result<Capped<String, MAX_IDENTITIES>, CapExceeded> {
+    let names = step.identities_before_approval.clone();
+    capped(names, owner, "cloud identities usable before approval")
+}
+
 fn cap_message(owner: &dyn Fn() -> String, len: usize, noun: &str, cap: usize) -> CapExceeded {
     CapExceeded(format!(
         "{} has {len} {noun}, more than the {cap} a run.create Policy can check, so the Run \
@@ -499,29 +513,69 @@ pub fn gate_kind(step: &scarab_pipeline::StepSpec) -> Result<GateKind, CapExceed
     }
 }
 
-/// Whether `step` uses the Environment's authority (ADR-0075 §5): it
-/// declares secrets, asks for a cloud identity (ADR-0090), requests a
-/// governed grant or a raw overlay, or is a deploy Step (itself, or every
-/// non-gate Step of a `deploy: true` Pipeline), or asks for
-/// `forge_token: write` (ADR-0076 §9).
-pub fn uses_environment_authority(
+/// What a Step uses of the Environment that governs its Run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentUse {
+    /// Nothing of its authority.
+    Nothing,
+    /// Its authority, but only cloud identities usable before approval (ADR
+    /// 0107): the Run's ref must be allowed, and nobody has to approve.
+    BeforeApproval,
+    /// Its authority, which an approval must admit where the Environment has
+    /// approvers.
+    NeedsApproval,
+}
+
+/// What `step` uses of the Environment. It uses the Environment's authority
+/// (ADR-0075 §5) when it declares secrets, asks for a cloud identity
+/// (ADR-0090), requests a governed grant or a raw overlay, is a deploy Step
+/// (itself, or every non-gate Step of a `deploy: true` Pipeline), or asks for
+/// `forge_token: write` (ADR-0076 §9). One such use needs an approval, but for
+/// a cloud identity Run creation listed in
+/// [`identities_before_approval`](scarab_pipeline::StepSpec::identities_before_approval).
+pub fn environment_use(
     ir: &scarab_pipeline::PipelineIr,
     step: &scarab_pipeline::StepSpec,
-) -> bool {
+) -> EnvironmentUse {
     if step.is_gate() {
-        return false;
+        return EnvironmentUse::Nothing;
     }
     let governed_grant = step
         .security
         .as_ref()
         .is_some_and(|s| s.privileged || !s.add_capabilities.is_empty());
-    !step.secrets.is_empty()
-        || !step.identities.is_empty()
+    let more_than_identities = !step.secrets.is_empty()
         || governed_grant
         || step.k8s_overlay.is_some()
         || step.deploy
         || ir.deploy
-        || step.forge_token == Some(scarab_pipeline::ForgeToken::Write)
+        || step.forge_token == Some(scarab_pipeline::ForgeToken::Write);
+    let before_approval = |name: &String| step.identities_before_approval.contains(name);
+    if more_than_identities || !step.identities.iter().all(|i| before_approval(&i.name)) {
+        EnvironmentUse::NeedsApproval
+    } else if step.identities.is_empty() {
+        EnvironmentUse::Nothing
+    } else {
+        EnvironmentUse::BeforeApproval
+    }
+}
+
+/// Whether `step` uses the Environment's authority at all, with an approval or
+/// before one ([`environment_use`]): what a Policy reads.
+pub fn uses_environment_authority(
+    ir: &scarab_pipeline::PipelineIr,
+    step: &scarab_pipeline::StepSpec,
+) -> bool {
+    environment_use(ir, step) != EnvironmentUse::Nothing
+}
+
+/// Whether `step` uses authority that an approval must admit where the
+/// Environment has approvers ([`environment_use`]).
+pub fn needs_environment_approval(
+    ir: &scarab_pipeline::PipelineIr,
+    step: &scarab_pipeline::StepSpec,
+) -> bool {
+    environment_use(ir, step) == EnvironmentUse::NeedsApproval
 }
 
 /// A gate of a Run whose origin includes a plugin link: what the closed
@@ -786,6 +840,7 @@ pub fn input_from_pipeline(
             )?),
             identities: Some(capped(s.identity_names(), &what, "cloud identities")?),
             identity_targets: Some(identity_targets(s, &what)?),
+            identities_before_approval: Some(identities_before_approval(s, &what)?),
             // A compiled Step holds a list; a map left by a Step that was not
             // inlined is refused, never read as no profile.
             placement_profiles: capped(

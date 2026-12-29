@@ -406,6 +406,15 @@ pub struct StepSpec {
     /// decision existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_approval_gate: Option<bool>,
+    /// Of the cloud identities this Step asks for, the ones an org admin
+    /// marked usable before approval (ADR 0107), by name: a Step that uses
+    /// nothing else of the Environment's authority waits for no approval.
+    /// Decided when the Run is created and stored with it; each launch and each
+    /// refresh checks the identity itself again. Written only by Run creation,
+    /// like [`environment_approval_gate`](Self::environment_approval_gate): an
+    /// authored one is a compile error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities_before_approval: Vec<String>,
     /// The entries of its library's `permissions:` this Step uses and Run
     /// creation decides on (ADR 0099 §5, §6). Written only by the compiler
     /// and Run creation: an authored one is a compile error. Empty on a Step

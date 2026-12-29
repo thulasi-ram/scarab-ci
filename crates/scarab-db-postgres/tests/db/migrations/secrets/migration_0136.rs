@@ -70,6 +70,7 @@ async fn the_0136_revert_refuses_identities_runs_twice_and_0136_runs_again() {
     let inserted = db
         .insert_cloud_identity(&CloudIdentity {
             only_library: None,
+            usable_before_approval: false,
             id: id.clone(),
             scope: SecretScope::Org { org: "acme".into() },
             name: CloudIdentityName::parse("deploy").unwrap(),

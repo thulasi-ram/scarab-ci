@@ -74,6 +74,8 @@ curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
 
 - `name` is what a step asks for: 1 to 63 characters of `a-z`, `0-9` and `-`.
 - `project` and `environment` set the scope; leave both out for the org.
+- `usable_before_approval` lets a step have it before anyone approves the Run
+  ([Plan before approval, apply after it](#plan-before-approval-apply-after-it)). Default `false`, and fixed like the scope.
 - `form` is `token`, and `audience` is the token's `aud`, which the cloud checks.
 
 Who may create, change or delete an identity depends on its scope:
@@ -209,6 +211,7 @@ All targets share the identity's id, its scope and who may have it. So:
 - **A trust rule that pins only the id admits every target.** For a token, pin `scarab.target` too
   ([Pin the target of a token](#pin-the-target-of-a-token)). A certificate has the target's name in UID. We have not tried a
   rule on UID on AWS, so we show none. An identity with no targets has neither.
+- When the identity is [usable before approval](#plan-before-approval-apply-after-it), so is every target.
 - Adding, changing or removing a target takes the rights and the passkey that any change to the identity takes. The
   org's security event log names the targets that changed.
 
@@ -288,8 +291,8 @@ emptied, and the Run page says why on the step. Its claims:
 | `jti` | a random id |
 | `scarab.org`, `scarab.project` | the Run's org and Project |
 | `scarab.repository_id` | the forge's id of the repository the Run was created from, as a string; left out in the cases [below](#the-repository-id) |
-| `scarab.environment` | the id of the Environment that admitted the step, or `none` |
-| `scarab.environment_name` | the Environment's name; left out in a Run with no Environment |
+| `scarab.environment` | the id of the Environment that admitted the step, or `none`. For an identity [usable before approval](#plan-before-approval-apply-after-it), `before-approval-` and that id |
+| `scarab.environment_name` | the Environment's name; left out in a Run with no Environment and for an identity usable before approval |
 | `scarab.run_id`, `scarab.attempt`, `scarab.step_id` | the Run, the Attempt and the step |
 | `scarab.target` | the name of the identity's [target](#one-identity-for-several-accounts); left out for an identity with none |
 
@@ -362,6 +365,9 @@ refs, its approval gate and its fork rules apply to it, and every launch is admi
 [Environments](/scarab-ci/usage/environments/)). A step gets its identities only when the
 Environment admits it at that launch.
 
+An identity an org admin marked as usable before approval needs the allowed ref and no approval
+([Plan before approval, apply after it](#plan-before-approval-apply-after-it)). The rest of this section is about every other one.
+
 A step that asks for an identity uses the Environment's authority, so Scarab refuses its launch
 when no Environment approval gate upstream admits it now: none has released, the approval is older
 than the maximum approval age, the approvers changed, or the Run's ref is no longer allowed. The
@@ -380,6 +386,160 @@ The token's `scarab.environment` is the Environment's id. The id is fixed when t
 created and never reused, so an Environment deleted and created again under the same name does not
 inherit cloud trust, and neither does a Duplicate. Read it from the `id` field of
 `GET /v1/orgs/<org>/environments/<name>`.
+
+## Plan before approval, apply after it
+
+Acme's repository `infra` runs OpenTofu against production. A person approves each change, and wants to read the plan first.
+But a step with a cloud identity waits for the approval, so `plan` would wait too. An org admin can mark an identity
+**Usable before approval**: a step whose only use of the Environment's authority is such identities runs with nobody asked.
+
+### 1. Two identities, one of them marked
+
+`aws-plan` is for a role that only reads, and `aws-apply` for the one that changes things:
+
+```sh
+curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "aws-plan", "environment": "production", "project": "infra",
+       "usable_before_approval": true,
+       "form": "certificate", "plugin": "aws",
+       "settings": {"region": "eu-west-1",
+                    "role_arn": "arn:aws:iam::111122223333:role/tofu-plan",
+                    "profile_arn": "arn:aws:rolesanywhere:eu-west-1:111122223333:profile/<id>",
+                    "trust_anchor_arn": "arn:aws:rolesanywhere:eu-west-1:111122223333:trust-anchor/<id>"}}'
+```
+
+`aws-apply` is the same call with its own role and without `usable_before_approval`. In the web UI the mark is a
+checkbox that appears when you choose an Environment.
+
+**Mark it for one repository**, as here: `environment` and `project` together. An identity at that scope wins over the
+Environment's own of the same name, for that repository only, whether or not either one is marked:
+
+| `aws-plan` of `production` | `aws-plan` of `production` and `infra` | `infra` | `web` |
+|---|---|---|---|
+| not marked | marked | gets it before approval | waits for approval |
+| marked | not marked | waits for approval | gets it before approval |
+| marked | none | gets it before approval | gets it before approval |
+
+Any scope that names an Environment needs Administer on the org, so a repository's own admin cannot mark one. At org or Project
+scope alone the mark is refused, because nobody approves a Run with no Environment.
+
+The mark is set when you create the identity and never changes. Otherwise one checkbox could give a role that a
+cloud trusts already to code nobody approved. To add or drop the mark, create another identity: it has its own id,
+which no cloud trusts until you write a rule for it.
+
+### 2. The Pipeline
+
+```yaml
+environment: production
+steps:
+  - id: checkout
+    invoke: lib:scarab-ci::source::clone
+
+  - id: plan
+    needs: [checkout]
+    image: ghcr.io/acme/tofu-aws@sha256:…
+    identities: [aws-plan]
+    env:
+      - [AWS_REGION, eu-west-1]
+    command: [sh, -c, "tofu init -input=false && tofu plan -input=false -out=change.tfplan"]
+
+  - id: approve
+    needs: [plan]
+    gate: { kind: manual, expires_after: 86400 }
+
+  - id: apply
+    needs: [plan, approve]
+    image: ghcr.io/acme/tofu-aws@sha256:…
+    deploy: true
+    identities: [aws-apply]
+    env:
+      - [AWS_REGION, eu-west-1]
+    command: [sh, -c, "tofu init -input=false && tofu apply -input=false change.tfplan"]
+```
+
+`approve` is the Environment approval gate, because `apply` comes after it. Without it the Environment adds one in front of
+`apply`. `apply` uses the saved plan, so it does what the approver read.
+
+**Put `deploy: true` on `apply`, not on the Pipeline.** On the Pipeline it marks every step as a deploy, and `plan` waits for
+approval again. So does a `plan` step that also declares a secret, asks for an identity that is not marked, sets
+`forge_token: write`, or requests a governed grant or a `k8s_overlay`.
+
+### 3. A trust rule for each role
+
+A marked identity's credential never says that the Environment admitted the step. In place of the Environment's id it has
+`before-approval-<Environment id>`, in the certificate's OU or the token's `scarab.environment`, and a token has no
+`scarab.environment_name`. That holds also for a step behind a released gate. So a rule that pins the Environment's id refuses it.
+
+The role for `plan` trusts:
+
+```json
+"StringEquals": {
+  "aws:PrincipalTag/x509Subject/CN": "<id of aws-plan>",
+  "aws:PrincipalTag/x509Subject/OU": "before-approval-<Environment id>"
+}
+```
+
+And the role for `apply`:
+
+```json
+"StringEquals": {
+  "aws:PrincipalTag/x509Subject/CN": "<id of aws-apply>",
+  "aws:PrincipalTag/x509Subject/OU": "<Environment id>"
+}
+```
+
+Keep the `aws:SourceArn` condition beside both. Compare with "equals": the pattern `*<Environment id>` matches both forms, and so
+does a rule that only asks for something other than `none`. We have not tried the `before-approval-` form on AWS or GCP.
+
+On GCP, give the marked identity a provider of its own, because the condition of the usual one refuses its token:
+
+```sh
+--attribute-condition="assertion.scarab.environment == 'before-approval-<Environment id>'"
+```
+
+### Which Runs get it before approval
+
+A Run of the repository's own code, on a ref the Environment allows: a push, a tag, a release, a schedule, a pull request from
+the same repository, a dispatch at a branch or tag, or a follow-up of one of these Runs. To plan on pull requests, the allowed
+refs need `refs/pull/*/head`; anyone who can push a branch can then open one.
+
+In these Runs the step waits for approval as if the identity were not marked:
+
+- a Run a comment started, because Scarab does not check who wrote the comment;
+- a Run of fork code. Its steps get no identity after approval either;
+- a dispatch at a bare commit, with no branch or tag;
+- a follow-up of one of the Runs above;
+- a Run created before the marked identity existed.
+
+Scarab decides it when it creates the Run and checks again when the step starts and at each renewal. If the name has come to mean an
+identity that is not marked, the step's launch is refused, and a new Run waits for approval. If the ref is no longer allowed, the launch
+is refused too. A running step then keeps the credential it has until that expires. A step of an installed
+library whose entry the org gave a marked identity works the same way, and so do the limit to one library and targets.
+
+### What the mark gives up
+
+- **Anyone who can push to a ref the Environment allows can use the role, with nobody looking.** In an Environment with no
+  allowed refs, or with `refs/heads/*`, that is anyone who can push a branch: the form warns and does not refuse. Set the allowed refs first. An
+  [Environment maintainer](/scarab-ci/usage/environments/#maintainers) cannot mark an identity, but can allow more refs.
+- **Scarab cannot tell what a role may do.** That `aws-plan` only reads is up to its permission policy.
+- **A role for `plan` reads the state, and the state holds secrets.** It usually may also write the state lock. The step can print
+  what it reads, and everyone who may view the Run sees its log. The saved plan can hold secrets too. Give the role the state of this repository and no other.
+- **The plan is written by code nobody approved yet.** A commit can change what `plan` prints or saves. The approver should
+  read the commit, and not only the plan.
+- **The mark covers every target**, and the Pipeline picks one. A target you add later gives another
+  account to Runs nobody approved. The passkey prompt says so, and the org's security event log records the mark with each change.
+- **It reaches Pipelines that name the identity already.** When you create a marked identity for a repository under a name that
+  the Environment or the org has, new Runs of that repository no longer wait at that step, with no change to a Pipeline.
+
+A Policy can forbid the mark or narrow it to some names and Projects
+([Rules over identities usable before approval](/scarab-ci/usage/policies/#rules-over-identities-usable-before-approval)). `scarab validate` without a server
+does not know which identities are marked, so it prints the gates for both cases, and fails on an `approve_when` that is right only
+with a marked one.
+
+**Upgrade every server to 0.33.0 first, then create the first marked identity.** An older server does not know the mark. In a Run it
+creates, the step waits for approval and then gets a credential with the Environment's own id. In a Run that a new server created with a
+marked identity, it refuses the steps.
 
 ## Runs with no Environment
 
@@ -411,7 +571,8 @@ Which ids the rule needs depends on the identity's scope:
 | Org or Project | The identity id **and** the Environment id. Both are required |
 
 The identity id is the certificate's CN, or the token's `sub`. The Environment id is the
-certificate's OU, or the token's `scarab.environment` claim.
+certificate's OU, or the token's `scarab.environment` claim. An identity usable before approval has
+`before-approval-<Environment id>` there ([A trust rule for each role](#3-a-trust-rule-for-each-role)).
 
 An identity whose scope names an Environment is given only in Runs that Environment admits, so
 the identity id is enough. Pinning the Environment id too still refuses the credential after a
@@ -612,7 +773,8 @@ To use one:
    required one, and a value that does not match the plugin's pattern for it.
 4. Upload the CA bundle from `scarab identity export --ca` to the cloud, and write the cloud's
    trust rule: the identity id (the certificate's CN), and for an identity at Org or Project scope
-   the Environment id too (its OU, `none` in a Run with no Environment). See [What the trust rule
+   the Environment id too (its OU, `none` in a Run with no Environment, `before-approval-<id>` for an
+   identity usable before approval). See [What the trust rule
    pins](#what-the-trust-rule-pins). The plugin's docs give the exact rule.
 
 The step container has the credential document at `/scarab/identity/<name>/credentials.json`,

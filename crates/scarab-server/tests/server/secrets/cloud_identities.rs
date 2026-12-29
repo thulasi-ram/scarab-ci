@@ -298,6 +298,116 @@ async fn targets_are_changed_only_on_purpose_and_recorded_by_name() {
     tdb.cleanup().await;
 }
 
+/// ADR 0107: the mark is set when an identity is defined for an Environment,
+/// shown, and kept by a change, which may not name it. Each operation on a
+/// marked identity says so in its audit record.
+/// Kills: a mark on an identity of a Run with no Environment, where nobody
+/// ever approves; a change that takes the mark, or drops it; a target added to
+/// a marked identity with nothing in the log that says who can reach it.
+#[tokio::test]
+async fn a_mark_needs_an_environment_and_stays_and_is_recorded() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let log = std::sync::Arc::new(InMemorySecurityEvents::new());
+    let app = open_app(pg, log.clone());
+    let prod = "/v1/orgs/acme/environments/prod";
+    let (st, b) = call(&app, "PUT", prod, Some(json!({})), None).await;
+    assert!(st.is_success(), "{b}");
+
+    let targets = json!({"data": {"audience": "d"}});
+    let mut plan = json!({"name": "aws-plan", "form": "token", "targets": targets,
+                          "usable_before_approval": true});
+    let (st, b) = call(&app, "POST", BASE, Some(plan.clone()), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("only an identity with an"), "{b}");
+
+    plan["environment"] = json!("prod");
+    let (st, made) = call(&app, "POST", BASE, Some(plan), None).await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    assert_eq!(made["usable_before_approval"], true);
+    let one = format!("{BASE}/{}", made["id"].as_str().unwrap());
+
+    let more = json!({"targets": {"data": {"audience": "d"}, "web": {"audience": "w"}}});
+    let mut unmark = more.clone();
+    unmark["usable_before_approval"] = json!(false);
+    let (st, b) = call(&app, "PUT", &one, Some(unmark), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("usable_before_approval"), "{b}");
+    let (st, b) = call(&app, "PUT", &one, Some(more), None).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["usable_before_approval"], true);
+
+    let recorded: Vec<_> = log
+        .all()
+        .into_iter()
+        .filter(|e| e.kind == "op.completed")
+        .filter(|e| e.op.as_deref().unwrap_or("").starts_with("cloud_identity."))
+        .map(|e| {
+            let added = e.detail["targets_added"].clone();
+            (added, e.detail["usable_before_approval"].clone())
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (json!(["data"]), json!(true)),
+            (json!(["web"]), json!(true))
+        ]
+    );
+    tdb.cleanup().await;
+}
+
+/// ADR 0107: whoever confirms the change of a marked identity is told what the
+/// request does not say, that Runs nobody approved reach its targets.
+/// Kills: an account added to a marked identity with a passkey prompt that
+/// shows a list of targets and no more.
+#[tokio::test]
+async fn the_passkey_prompt_for_a_change_says_the_identity_needs_no_approval() {
+    use crate::step_up_harness::{assert_step_up, harness_on, owner, passkey, Backend};
+    use scarab_cloud_identity::{
+        CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
+        CloudIdentityStore,
+    };
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let wired = pg.clone();
+    let h = harness_on(Backend::Memory, move |st| st.with_cloud_identities(wired));
+    let acme = scarab_identity::Scope::Org("acme".into());
+    h.grant("amy", acme, scarab_identity::Role::Owner).await;
+    let amy = h.browser_session(owner("amy")).await;
+    h.enroll(&amy, &mut passkey(), "Laptop").await;
+    let form = CloudIdentityForm::Token;
+    let targets = json!({ "data": { "audience": "d" }, "web": { "audience": "w" } });
+    let line = "approval = NOT needed: every run of infra that Environment prod allows gets it, \
+                for any of its targets (data, web), before anyone approves";
+    for (seed, name, marked) in [(1, "aws-plan", true), (2, "aws-apply", false)] {
+        let identity = CloudIdentity {
+            usable_before_approval: marked,
+            only_library: None,
+            id: CloudIdentityId::from_random_bytes([seed; 24]),
+            scope: scarab_secrets::SecretScope::EnvironmentProject {
+                org: "acme".into(),
+                project: "infra".into(),
+                environment: "prod".into(),
+            },
+            name: CloudIdentityName::parse(name).unwrap(),
+            service: CloudIdentityService::new(form, Some("d".into()), None, None).unwrap(),
+            created_at: 1,
+            updated_at: 1,
+            created_by: "amy".into(),
+        };
+        assert!(pg.insert_cloud_identity(&identity).await.unwrap());
+        let one = format!("{BASE}/{}", identity.id);
+        let body = json!({ "targets": targets });
+        let (st, b) = h.cookie("PUT", &one, Some(body), &amy).await;
+        assert_step_up(st, &b, "window");
+        assert_eq!(b["summary"]["changes"][0] == line, marked, "{name}: {b}");
+    }
+    tdb.cleanup().await;
+}
+
 /// `pam` administers Project `acme/web`, `ada` the org `acme`. `acme/web`
 /// is enabled and `prod`'s own `deploy` identity exists; `acme/web` may not
 /// deploy into `prod`. Installation `cloud` provides step credentials.
@@ -333,6 +443,7 @@ async fn scoped_app() -> Option<(crate::common::TestDb, axum::Router, String)> {
     };
     db.bind_repo("gh", &web, "acme", "web").await.unwrap();
     let prod_deploy = CloudIdentity {
+        usable_before_approval: false,
         only_library: None,
         id: CloudIdentityId::from_random_bytes([7; 24]),
         scope: scarab_secrets::SecretScope::OrgEnvironment {

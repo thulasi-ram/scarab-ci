@@ -15,6 +15,7 @@ import {
   noIdentityNote,
   plainRows,
   identityUse,
+  usableBeforeApprovalIn,
 } from "../library-permissions";
 import type { FromRepository } from "../libraries";
 import { orgHref } from "../settings-nav";
@@ -288,6 +289,16 @@ export function IdentityPicker(props: {
       )}
     </Show>
   );
+  const BeforeApproval = () => (
+    <Show when={usableBeforeApprovalIn(props.value, props.identities ?? [])}>
+      {(where) => (
+        <p class="lib-ask">
+          <span class="mono">{props.value}</span> is usable before approval in {where()}: there, the library's steps
+          get it before anyone approves.
+        </p>
+      )}
+    </Show>
+  );
   const label = () => (
     <>
       Identity for <span class="mono">{props.entry.name}</span>
@@ -331,6 +342,7 @@ export function IdentityPicker(props: {
         </Select>
       </Field>
       <Targets />
+      <BeforeApproval />
     </Show>
   );
 }

@@ -40,6 +40,11 @@ policy_struct! {
         /// recorded before it existed, so a rule reads it as
         /// `has(step.identity_targets) && 'NAME/TARGET' in step.identity_targets`.
         pub identity_targets: Option<Capped<String, MAX_IDENTITIES>>,
+        /// Which of `identities` the Step may have before anyone approves the
+        /// Run, as an org admin marked them when the Run was created. Absent
+        /// from inputs recorded before it existed, so a rule reads it as
+        /// `has(step.identities_before_approval) && 'NAME' in step.identities_before_approval`.
+        pub identities_before_approval: Option<Capped<String, MAX_IDENTITIES>>,
         pub forge_token: Option<ForgeToken>,
         /// The sandbox the Step asks for (`security.sandbox`), e.g.
         /// `rootless-buildkit`. Absent when it asks for none, and from

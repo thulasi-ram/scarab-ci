@@ -317,7 +317,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
         return match compile(&sources) {
             Ok(ir) => {
                 println!("ok: {} step(s), ir v{}", ir.steps.len(), ir.ir_version);
-                let refused = print_approval_gates(&ir);
+                let refused = print_approval_gates(&ir, false);
                 print_skip_conditions(&ir);
                 print_gate_connections(&ir);
                 print_warnings(&ir);
@@ -414,7 +414,7 @@ pub async fn run(args: ValidateArgs) -> i32 {
     // The gates and warnings come from the local compile, so they print
     // before the request: an unreachable server or a refused token still
     // leaves the author with them.
-    let refused = print_approval_gates(&ir);
+    let refused = print_approval_gates(&ir, true);
     print_skip_conditions(&ir);
     print_warnings(&ir);
     let api = crate::security::Api::new(&server, &args.token);
@@ -439,72 +439,142 @@ pub async fn run(args: ValidateArgs) -> i32 {
 /// is server state this check does not read. An Environment approval gate
 /// with a `gate.approve_when` refuses every Run whatever the rules say
 /// (ADR-0091 §2): that prints as an error, and the result is `true`.
-fn print_approval_gates(ir: &scarab_pipeline::PipelineIr) -> bool {
-    use scarab_policy::approval_gate as ag;
+///
+/// Whether a cloud identity is usable before approval (ADR 0107) is server
+/// state too. Where it could change an answer, both are printed. A refusal
+/// that holds unless an identity is usable before approval is an error too,
+/// but not when the server is asked next (`asks_server`): it knows.
+fn print_approval_gates(ir: &scarab_pipeline::PipelineIr, asks_server: bool) -> bool {
+    const IF_USABLE: &str =
+        "if the cloud identities these steps ask for are usable before approval";
     let s = crate::security::sanitize;
     let Some(raw_env) = &ir.environment else {
         return false;
     };
     let env = s(raw_env);
-    let refusals =
-        scarab_policy::environment_rules::conditioned_approval_gate_refusals(ir, raw_env);
-    for r in &refusals {
-        println!("error: every Run is refused: {}", s(r));
+    let gated = ApprovalGates::of(ir, raw_env);
+    let mut listed = ir.clone();
+    for step in &mut listed.steps {
+        step.identities_before_approval = step.identity_names();
     }
-    let approval: Vec<String> = ag::environment_approval_gates(ir);
-    for gate in ir.steps.iter().filter(|g| g.gate_kind() == Some("manual")) {
-        let conditioned = gate.gate.as_ref().is_some_and(|g| g.approve_when.is_some());
-        if conditioned && approval.contains(&gate.id) {
-            continue; // printed above as a refusal
-        }
-        if approval.contains(&gate.id) {
+    let before_approval = ApprovalGates::of(&listed, raw_env);
+    let mut refused = false;
+    for (gate, why) in &gated.refusals {
+        let either_way = before_approval.refusals.iter().find(|(g, _)| g == gate);
+        if let Some((_, why)) = either_way {
+            println!("error: every Run is refused: {}", s(why));
+            refused = true;
+        } else if asks_server {
             println!(
-                "gate `{}`: an Environment approval gate (a Step after it uses `{env}`'s \
-                 authority); if `{env}` has approvers, they release it",
-                s(&gate.id)
+                "note: every Run is refused, unless the cloud identities behind this gate are \
+                 usable before approval, which the server decides: {}",
+                s(why)
             );
         } else {
             println!(
-                "gate `{}`: a plain gate (no Step after it uses `{env}`'s authority); anyone \
-                 with write releases it",
-                s(&gate.id)
+                "error: every Run is refused, unless the cloud identities behind this gate are \
+                 usable before approval (`--server` gives the exact answer): {}",
+                s(why)
             );
+            refused = true;
         }
     }
-    let mut with_gate = ir.clone();
-    if let Some(added) = ag::add_environment_approval_gate(
-        &mut with_gate,
-        &env,
-        None,
-        &scarab_pipeline::GuardedOff::none(),
-    ) {
-        let needs = with_gate
-            .steps
-            .iter()
-            .find(|g| g.id == added.id)
-            .map(|g| {
-                g.needs
-                    .0
-                    .iter()
-                    .map(|n| s(n))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        let fronts: Vec<String> = added.fronts.iter().map(|f| format!("`{}`", s(f))).collect();
-        println!(
-            "if `{env}` has approvers, it adds gate `{}` (needs: [{needs}]) in front of {}, \
-             which use its authority with no `gate: manual` upstream; in missing-gate mode \
-             `refuse` it refuses the Run instead",
-            s(&added.id),
-            fronts.join(", ")
-        );
+    gated.lines.iter().for_each(|line| println!("{line}"));
+    if before_approval.lines != gated.lines {
+        println!("{IF_USABLE}, instead:");
+        for line in &before_approval.lines {
+            if !gated.lines.contains(line) {
+                println!("  {line}");
+            }
+        }
+        if gated.adds_a_gate && !before_approval.adds_a_gate {
+            println!("  the Environment adds no gate");
+        }
     }
     println!(
         "note: whether `{env}` has approvers, and its missing-gate mode, are server settings \
          this check does not read"
     );
-    !refusals.is_empty()
+    refused
+}
+
+/// What offline validate says of a Pipeline's approval gates
+/// ([`print_approval_gates`]), whatever its Environment's rules.
+struct ApprovalGates {
+    /// Why every Run is refused, by the gate that does it.
+    refusals: Vec<(String, String)>,
+    /// A line for each `manual` gate not refused, and one for the gate the
+    /// Environment would add.
+    lines: Vec<String>,
+    /// One of `lines` is for a gate the Environment would add.
+    adds_a_gate: bool,
+}
+
+impl ApprovalGates {
+    fn of(ir: &scarab_pipeline::PipelineIr, raw_env: &str) -> Self {
+        use scarab_policy::approval_gate as ag;
+        let s = crate::security::sanitize;
+        let env = s(raw_env);
+        let approval: Vec<String> = ag::environment_approval_gates(ir);
+        let mut lines = Vec::new();
+        for gate in ir.steps.iter().filter(|g| g.gate_kind() == Some("manual")) {
+            let conditioned = gate.gate.as_ref().is_some_and(|g| g.approve_when.is_some());
+            if conditioned && approval.contains(&gate.id) {
+                continue; // one of the refusals
+            }
+            lines.push(if approval.contains(&gate.id) {
+                format!(
+                    "gate `{}`: an Environment approval gate (a Step after it uses `{env}`'s \
+                     authority); if `{env}` has approvers, they release it",
+                    s(&gate.id)
+                )
+            } else {
+                format!(
+                    "gate `{}`: a plain gate (no Step after it uses `{env}`'s authority); anyone \
+                     with write releases it",
+                    s(&gate.id)
+                )
+            });
+        }
+        let mut with_gate = ir.clone();
+        let added = ag::add_environment_approval_gate(
+            &mut with_gate,
+            &env,
+            None,
+            &scarab_pipeline::GuardedOff::none(),
+        );
+        let adds_a_gate = added.is_some();
+        if let Some(added) = added {
+            let needs = with_gate
+                .steps
+                .iter()
+                .find(|g| g.id == added.id)
+                .map(|g| {
+                    g.needs
+                        .0
+                        .iter()
+                        .map(|n| s(n))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let fronts: Vec<String> = added.fronts.iter().map(|f| format!("`{}`", s(f))).collect();
+            lines.push(format!(
+                "if `{env}` has approvers, it adds gate `{}` (needs: [{needs}]) in front of {}, \
+                 which use its authority with no `gate: manual` upstream; in missing-gate mode \
+                 `refuse` it refuses the Run instead",
+                s(&added.id),
+                fronts.join(", ")
+            ));
+        }
+        Self {
+            adds_a_gate,
+            refusals: scarab_policy::environment_rules::conditioned_approval_gate_refusals(
+                ir, raw_env,
+            ),
+            lines,
+        }
+    }
 }
 
 /// Say which Steps have a `skip_when` (ADR 0094) and its condition: each is

@@ -308,14 +308,17 @@ describe("Raw note", () => {
         step: "ship",
         attempt: "a1",
         secrets: ["DEPLOY_TOKEN", "NPM_TOKEN"],
-        cloud_identities: [{ name: "aws-app-secrets-read", id: "ci1", target: "data" }],
+        cloud_identities: [
+          { name: "aws-app-secrets-read", id: "ci1", target: "data" },
+          { name: "aws-plan", id: "ci2", usable_before_approval: true },
+        ],
         forge_token: { repository: "acme/web", access: "write", minted: true },
         registry_credential: { source: "secret" },
       },
     });
     expect(describeEvent(given)).toBe(
       "ship — given secrets DEPLOY_TOKEN, NPM_TOKEN; cloud identity aws-app-secrets-read, target data; " +
-        "forge token: write on acme/web; registry credential from the REGISTRY_AUTH secret",
+        "cloud identity aws-plan, usable before approval; forge token: write on acme/web; registry credential from the REGISTRY_AUTH secret",
     );
     expect(eventCategory(given)).toBe("info");
   });

@@ -150,6 +150,7 @@ impl World {
         let (tdb, pg) = crate::common::fresh_pg().await?;
         for (seed, name) in [(1, "ecr-push"), (2, "registry"), (3, "other")] {
             let identity = CloudIdentity {
+                usable_before_approval: false,
                 only_library: None,
                 id: CloudIdentityId::from_random_bytes([seed; 24]),
                 scope: SecretScope::Org { org: "acme".into() },
@@ -399,6 +400,7 @@ impl World {
                 .with_cloud_identities(self.pg.clone())
                 .with_cloud_identity_signer(crate::common::cloud_identity::signer())
                 .with_plugins(self.pg.clone(), PluginPolicy::off())
+                .with_environment_governance(self.governance.clone())
                 .with_policies(self.policies.clone().unwrap_or_default()),
         )
     }
@@ -1285,6 +1287,80 @@ async fn an_identity_limited_to_a_library_is_refused_to_every_other_step() {
     assert!(w.pg.insert_cloud_identity(&narrow).await.unwrap());
     let why = refused(w.trigger(&both, &push()).await);
     assert!(why.contains("`mine`") && why.contains(ONLY), "{why}");
+}
+
+/// The org chose, for a library's entry, an identity usable before approval
+/// (ADR 0107) that is limited to that library. The library's Step needs no
+/// approval, and the limit is what it was: the Pipeline's own Step is refused.
+/// The policy test has the gates Run creation has.
+/// Kills: the mark looked up by the library's name for the entry, which the
+/// org may not have; a marked identity that skips the limit; a policy test
+/// that puts a gate in front of the marked Step.
+#[tokio::test]
+async fn a_library_step_may_have_a_marked_identity_before_approval_and_no_other_step() {
+    const CONTENT: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: cluster, reason: Reads the cluster }
+steps:
+  - { id: plan, image: helm:3, identities: [cluster] }
+"#;
+    let Some(w) = World::new(CONTENT).await else {
+        return;
+    };
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
+    assert!(w.libs.adopt_repository("acme", FILE, &read).await.unwrap() > 0);
+    w.approvers_of_prod().await;
+    let marked = CloudIdentity {
+        usable_before_approval: true,
+        only_library: Some(LibraryLimit {
+            source: FILE.into(),
+            repository_id: 100,
+        }),
+        ..token_identity(9, "aws-plan")
+    };
+    assert!(w.pg.insert_cloud_identity(&marked).await.unwrap());
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(100),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "cluster".into(),
+            identity: "aws-plan".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 1,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+
+    let yaml = pipeline("environment: prod\n", "");
+    let run = w.run(&yaml, &push()).await;
+    let steps = w.db.steps_of_run(&run).await.unwrap();
+    let ids: Vec<&str> = steps.iter().map(|s| s.step.0.as_str()).collect();
+    assert_eq!(ids, ["image/plan"], "no gate is added");
+    let gates = |tested: &Value| tested["decision"]["input"]["gates"].clone();
+    assert_eq!(gates(&w.policy_test(&yaml).await), json!([]));
+    let ship = format!("{yaml}  - {{ id: ship, image: busybox, deploy: true }}\n");
+    let run_with_gate = w.run(&ship, &push()).await;
+    let steps = w.db.steps_of_run(&run_with_gate).await.unwrap();
+    assert!(steps.iter().any(|s| s.step.0 == "environment-approval"));
+    let tested = gates(&w.policy_test(&ship).await);
+    assert_eq!(tested[0]["id"], "environment-approval", "{tested}");
+    assert_eq!(tested[0]["dependents"], json!(["ship"]), "{tested}");
+    assert_eq!(tested.as_array().unwrap().len(), 1, "{tested}");
+    assert_eq!(w.spec(&run, "image/plan").await.identities, ["aws-plan"]);
+
+    let mine = "  - { id: mine, image: busybox, identities: [aws-plan] }\n";
+    let out = w.trigger(&format!("{yaml}{mine}"), &push()).await;
+    assert!(out.runs.is_empty());
+    let why = &out.refused[0].reason;
+    assert!(
+        why.contains("`mine`") && why.contains("is only for steps of the installed library"),
+        "{why}"
+    );
 }
 
 /// The limit is read again at each launch and each refresh, for a Run

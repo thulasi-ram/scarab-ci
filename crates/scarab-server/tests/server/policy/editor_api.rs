@@ -62,6 +62,7 @@ fn step_admit_input(image: &str) -> Value {
             env_secrets: None,
             identities: None,
             identity_targets: None,
+            identities_before_approval: None,
             forge_token: None,
             sandbox: None,
             registry_auth: None,

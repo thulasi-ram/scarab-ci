@@ -844,6 +844,7 @@ mod tests {
             ..Default::default()
         });
         spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+            usable_before_approval: false,
             name: "deploy-aws".into(),
             id: "ci0123456789abcdefghijklmnop".into(),
             environment: Some("env0123456789abcdefghijklmn".into()),

@@ -240,6 +240,67 @@ async fn an_exchange_is_for_the_target_the_step_names() {
     stack.cleanup().await;
 }
 
+/// One Step with two identities, the `certificate` one usable before approval
+/// (ADR 0107): its certificate says so, and the token of the other names the
+/// Environment that admitted the Step.
+/// Kills: an exchange row with the Environment of the Step, not of the
+/// identity, whose certificate for a plan role the apply role's rule trusts.
+#[tokio::test]
+async fn a_certificate_of_an_identity_usable_before_approval_says_so() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    stack.define(&token_identity(1, "deploy")).await;
+    let plan = CloudIdentity {
+        usable_before_approval: true,
+        ..identity(2, "plan", "cloud", settings())
+    };
+    stack.define(&plan).await;
+    let signed = Arc::new(Mutex::new(String::new()));
+    let record = signed.clone();
+    stack.plugin_does(move |core| {
+        let record = record.clone();
+        async move {
+            let (leaf, expires_at) = core.sign().await;
+            let session = core.send(&leaf, &core.declared_body(), &[]).await;
+            *record.lock().unwrap() = leaf;
+            gives(&session.text().await.unwrap(), expires_at)
+        }
+    });
+    let run = stack.push("deploy, plan").await;
+    stack.backend.script_outcome(ExecState::Succeeded);
+    stack.launch(&run).await;
+
+    let id = scarab_testkit::environment_id_for("acme", "prod").to_string();
+    let before_approval = format!("before-approval-{id}");
+    let (_, launched) = stack.launched(&run).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    let named: Vec<_> = admitted
+        .iter()
+        .map(|i| (i.name.as_str(), i.environment.as_deref()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("deploy", Some(id.as_str())),
+            ("plan", Some(before_approval.as_str()))
+        ]
+    );
+    let leaf = base64::engine::general_purpose::STANDARD
+        .decode(signed.lock().unwrap().as_str())
+        .unwrap();
+    let (_, leaf) = x509_parser::parse_x509_certificate(&leaf).unwrap();
+    let units: Vec<&str> = leaf
+        .subject()
+        .iter_organizational_unit()
+        .map(|unit| unit.as_str().unwrap())
+        .collect();
+    assert_eq!(units, [before_approval.as_str()]);
+    stack.cleanup().await;
+}
+
 /// The host is the one of the settings the exchange started with. During an
 /// exchange that started for the EU: the plugin asks for another `Host`; the
 /// identity moves to another region; the connection is bound to a template

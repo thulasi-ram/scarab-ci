@@ -318,32 +318,29 @@ async fn inline_secrets_are_refused_and_create_no_run() {
 
 /// ADR-0090: an inline run cannot show it builds the repository's own
 /// code, so a step that asks for a cloud identity is refused with a 400
-/// naming it, and no Run is created.
+/// naming it, and no Run is created. So is one that says which identities it
+/// may have before approval (ADR 0107): Run creation alone says that.
 #[tokio::test]
 async fn inline_identities_are_refused_and_create_no_run() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
     let app = app(db.clone(), clock.clone());
 
-    let resp = post_run(
-        &app,
-        json!({ "pipeline": { "ir_version": 1, "steps": [
-            { "id": "work", "image": "busybox", "command": ["true"], "identities": ["sccache"] }
-        ] } }),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body = String::from_utf8(
-        axum::body::to_bytes(resp.into_body(), usize::MAX)
+    for (key, says) in [
+        ("identities", "step `work`: asks for cloud identities"),
+        ("identities_before_approval", "identities_before_approval"),
+    ] {
+        let mut step = json!({ "id": "work", "image": "busybox", "command": ["true"] });
+        step[key] = json!(["sccache"]);
+        let body = json!({ "pipeline": { "ir_version": 12, "steps": [step] } });
+        let resp = post_run(&app, body).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{key}");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    assert!(
-        body.contains("step `work`") && body.contains("cloud identities"),
-        "{body}"
-    );
+            .unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains(says), "{key}: {body}");
+    }
     assert!(
         db.list_runs(100).await.unwrap().is_empty(),
         "no run is created"

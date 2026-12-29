@@ -145,21 +145,60 @@ pub fn describe_library_trust(op: &Op, input: &OpInput) -> OpSummary {
     }
 }
 
-/// `cloud_identity.create` and `.update`: first, in words, whether the
-/// request limits the identity to a library's Steps. A request without the
-/// field says nothing of it; the handler refuses one that would drop a limit.
+/// `cloud_identity.create` and `.update`: first, in words, that a request to
+/// make one usable before approval does so ([`before_approval_line`]), then
+/// whether the request limits the identity to a library's Steps. A request
+/// without that field says nothing of it; the handler refuses one that would
+/// drop a limit. An update does not say whether the identity is usable before
+/// approval, so the guard adds that line to one from the stored identity.
 pub fn describe_cloud_identity(op: &Op, input: &OpInput) -> OpSummary {
     let mut summary = describe_generic(op, input);
-    let line = match input.body.pointer("/only_library") {
-        None => return summary,
-        Some(Value::Null) => "given to = any step that asks for it".to_string(),
-        Some(limit) => format!(
+    let mut lines = Vec::new();
+    // Anything but `false`: the handler refuses what is no boolean.
+    let marked = input.body.pointer("/usable_before_approval");
+    if marked.is_some_and(|marked| *marked != Value::Bool(false)) {
+        let field = |pointer| input.body.pointer(pointer).and_then(Value::as_str);
+        lines.push(before_approval_line(
+            field("/project"),
+            field("/environment").unwrap_or("?"),
+            &input.body,
+        ));
+    }
+    match input.body.pointer("/only_library") {
+        None => {}
+        Some(Value::Null) => lines.push("given to = any step that asks for it".to_string()),
+        Some(limit) => lines.push(escape_invisible(&format!(
             "given to = only steps of the library {}",
             limit.get("source").and_then(Value::as_str).unwrap_or("?")
-        ),
-    };
-    summary.changes.insert(0, escape_invisible(&line));
+        ))),
+    }
+    summary.changes.splice(0..0, lines);
     summary
+}
+
+/// What it means that a cloud identity is usable before approval, for the
+/// person who confirms it: which Runs get it, of `project` or of any
+/// repository, and for which of the targets `body` names, since the Pipeline
+/// picks one.
+pub(crate) fn before_approval_line(
+    project: Option<&str>,
+    environment: &str,
+    body: &Value,
+) -> String {
+    let runs = project.map_or("any repository".to_string(), str::to_string);
+    let targets: Vec<&str> = body
+        .pointer("/targets")
+        .and_then(Value::as_object)
+        .map(|targets| targets.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let given = match targets.as_slice() {
+        [] => "it".to_string(),
+        targets => format!("it, for any of its targets ({}),", targets.join(", ")),
+    };
+    escape_invisible(&format!(
+        "approval = NOT needed: every run of {runs} that Environment {environment} allows gets \
+         {given} before anyone approves"
+    ))
 }
 
 /// `secret.match`: the org only. The pasted text is never part of a
@@ -379,8 +418,9 @@ pub fn redact(body: &Value, redact: &[&str]) -> Value {
 mod tests {
     use super::*;
     use crate::step_up::ops::catalog::{
-        BINDING_PUT, CONNECTION_DELETE, DIAGNOSIS_MOVES_REPAIR, LIBRARY_INSTALL, LIBRARY_TRUST,
-        LIBRARY_UNYANK, RUN_READ, SECRET_DELETE, SECRET_MATCH, SECRET_PUT,
+        BINDING_PUT, CLOUD_IDENTITY_CREATE, CONNECTION_DELETE, DIAGNOSIS_MOVES_REPAIR,
+        LIBRARY_INSTALL, LIBRARY_TRUST, LIBRARY_UNYANK, RUN_READ, SECRET_DELETE, SECRET_MATCH,
+        SECRET_PUT,
     };
     use crate::step_up::ops::tests::input;
     use crate::step_up::ops::OpInput;
@@ -426,6 +466,44 @@ mod tests {
             trust(json!({ "source": source, "grant": "registry_credential" })),
             "Trust a library source with the registry credential"
         );
+    }
+
+    /// ADR 0107. Kills: a passkey prompt that leaves out that nobody has to
+    /// approve, above all when the body has no `only_library`; or for which
+    /// repositories and targets that is.
+    #[test]
+    fn a_cloud_identity_usable_before_approval_says_so_first() {
+        let first = |body: Value| {
+            let summary = CLOUD_IDENTITY_CREATE.summary(&OpInput {
+                method: "POST".into(),
+                path: "/v1/orgs/acme/cloud-identities".into(),
+                params: vec![("org".into(), "acme".into())],
+                query: vec![],
+                body,
+            });
+            summary.changes[0].clone()
+        };
+        let plan = json!({
+            "name": "aws-plan", "form": "token", "environment": "production",
+            "usable_before_approval": true
+        });
+        assert_eq!(
+            first(plan.clone()),
+            "approval = NOT needed: every run of any repository that Environment production \
+             allows gets it before anyone approves"
+        );
+        let mut infra = plan.clone();
+        infra["project"] = json!("infra");
+        infra["targets"] = json!({ "data": { "audience": "d" }, "web": { "audience": "w" } });
+        infra["only_library"] = Value::Null;
+        assert_eq!(
+            first(infra),
+            "approval = NOT needed: every run of infra that Environment production allows gets \
+             it, for any of its targets (data, web), before anyone approves"
+        );
+        let mut unmarked = plan;
+        unmarked["usable_before_approval"] = json!(false);
+        assert!(!first(unmarked).starts_with("approval"));
     }
 
     #[test]

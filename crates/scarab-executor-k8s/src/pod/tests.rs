@@ -1027,6 +1027,7 @@ fn a_certificate_identity_is_a_credentials_file_and_its_bound_variables() {
     let step = step_with_attempt("run-1", "deploy", "a1");
     let mut spec = busybox();
     spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: "deploy-aws".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
@@ -1089,6 +1090,7 @@ fn cloud_identity_tokens_are_files_the_kubelet_can_replace() {
         ..Default::default()
     }];
     spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: "deploy-aws".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,
@@ -1413,6 +1415,7 @@ fn every_scarab_env_name_the_pod_sets_is_one_the_pipeline_check_knows() {
     spec.env.clear();
     spec.workspace_inputs = vec!["tree-a".into()];
     spec.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: "sccache".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,

@@ -7,6 +7,7 @@ use scarab_engine::{DbError, RunId};
 use std::sync::Arc;
 
 use crate::base::oauth;
+use crate::exec::cloud_identity::IdentityLookup;
 use crate::exec::forge_token;
 use crate::govern::policy_checkpoints;
 use crate::govern::refusal::Refusal;
@@ -156,7 +157,33 @@ impl ActorLinks<'_> {
     }
 }
 
+/// What the admission of one Run reads through: the stores, and what each
+/// cloud identity's name was found to mean for the Run. Its checks share one,
+/// so they agree on it.
+pub(crate) struct RunPorts<'a> {
+    pub(crate) ports: AdmissionPorts<'a>,
+    pub(crate) identities: IdentityLookup<'a>,
+}
+
 impl<'a> AdmissionPorts<'a> {
+    /// These ports for the checks of one Run, of `repo` under `gov`.
+    pub(crate) fn for_run(
+        self,
+        repo: &'a scarab_forge::RepoRef,
+        gov: &'a RunGovernance,
+    ) -> RunPorts<'a> {
+        RunPorts {
+            identities: IdentityLookup::new(
+                self.cloud_identities,
+                self.cloud_identity_signer,
+                self.plugins,
+                (&repo.owner, &repo.name),
+                gov.environment(),
+            ),
+            ports: self,
+        }
+    }
+
     /// Environment governance only; no Policies.
     pub fn governance(
         governance: Option<&'a dyn scarab_project::EnvironmentGovernanceStore>,

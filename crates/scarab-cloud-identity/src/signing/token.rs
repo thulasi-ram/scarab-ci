@@ -1,6 +1,8 @@
 //! RS256 tokens for `token` identities, and the JWKS a cloud is configured
 //! with to verify them.
 
+use std::borrow::Cow;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -183,8 +185,8 @@ impl TokenKeys {
                 org: &step.org,
                 project: &step.project,
                 repository_id: step.repository_id.map(|id| id.to_string()),
-                environment: step.environment_id(),
-                environment_name: step.environment.as_ref().map(|e| e.name.as_str()),
+                environment: step.environment.as_named(),
+                environment_name: step.environment.name(),
                 run_id: &step.run_id,
                 attempt: &step.attempt,
                 step_id: &step.step_id,
@@ -232,7 +234,7 @@ struct ScarabClaims<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     repository_id: Option<String>,
     /// The Environment's id, or `none`.
-    environment: &'a str,
+    environment: Cow<'a, str>,
     /// Left out when the Run has no Environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     environment_name: Option<&'a str>,

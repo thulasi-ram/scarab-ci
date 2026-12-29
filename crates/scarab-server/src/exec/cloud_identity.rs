@@ -33,7 +33,7 @@ use scarab_plugin::PluginInstallation;
 use scarab_policy::library::{LibraryStore, VersionHolds};
 use scarab_project::EnvironmentId;
 
-use crate::base::run_facts::{own_code_run, NotOwnCode};
+use crate::base::run_facts::{may_skip_approval, own_code_run, run_trigger, NotOwnCode};
 use crate::exec::step_credential::{
     serving, ExchangedCredential, NotServing, ServingPlugin, StepCredentialExchanger,
 };
@@ -79,9 +79,8 @@ fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
 /// a `when:` leaves out of this Run, ADR 0093) are not checked. A Step that asks for one
 /// on a server with no cloud identity
 /// signer or store, a name that resolves to nothing for the Run's org,
-/// Project and Environment (`tenant` and `environment`), and a `certificate`
-/// identity whose plugin does not serve it now ([`serving`]; `plugins`
-/// `None`: no plugin is installed). So is a target the identity does not
+/// Project and Environment (`lookup`'s), and a `certificate`
+/// identity whose plugin does not serve it now ([`serving`]). So is a target the identity does not
 /// have, one named for an identity with no targets, and none named for one
 /// with targets, unless the Run builds fork code (`fork`): it gets no
 /// identity, and the refusal would name the org's targets. An identity defined at an
@@ -93,19 +92,13 @@ fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
 /// would tell the fork's author what the org's identities are set up with.
 /// The identities a library's list gives a Step are not checked here:
 /// [`library_permissions::decide`](crate::launch::library_permissions::decide)
-/// did, with the same [`IdentityLookup`]. A store failure is an `Err`.
-#[allow(clippy::too_many_arguments)]
+/// did, with the same `lookup`. A store failure is an `Err`.
 pub(crate) async fn cloud_identity_refusals(
-    store: Option<&dyn CloudIdentityStore>,
-    signer: Option<&CloudIdentitySigner>,
-    plugins: Option<&dyn scarab_plugin::PluginStore>,
-    tenant: (&str, &str),
-    environment: Option<&str>,
+    lookup: &mut IdentityLookup<'_>,
     ir: &scarab_pipeline::PipelineIr,
     guarded_off: &scarab_pipeline::GuardedOff,
     fork: bool,
 ) -> Result<Vec<String>, String> {
-    let mut lookup = IdentityLookup::new(store, signer, plugins, tenant, environment);
     let mut refusals = Vec::new();
     for step in ir.steps.iter().filter(|s| {
         !s.identities.is_empty() && !s.asks_library_identity() && !guarded_off.contains(&s.id)
@@ -257,6 +250,21 @@ impl<'a> IdentityLookup<'a> {
         }
     }
 
+    async fn looked_up(&mut self, name: &str) -> Result<&LookedUp, String> {
+        if !self.seen.contains_key(name) {
+            let found = self.look_up(name).await?;
+            self.seen.insert(name.to_string(), found);
+        }
+        Ok(&self.seen[name])
+    }
+
+    /// Whether `name` means an identity an org admin marked usable before
+    /// approval (ADR 0107), for the Run's org, Project and Environment.
+    pub(crate) async fn usable_before_approval(&mut self, name: &str) -> Result<bool, String> {
+        let found = self.looked_up(name).await?;
+        Ok(matches!(found, LookedUp::Found { identity, .. } if identity.usable_before_approval))
+    }
+
     /// Why a Step of the Run cannot have the identity `name` with the target
     /// it names (`None`: it names none); `None` when it can. `written_by` is
     /// the installed library version that wrote the Step ([`within`]).
@@ -266,11 +274,7 @@ impl<'a> IdentityLookup<'a> {
         target: Option<&str>,
         written_by: Option<&VersionHolds>,
     ) -> Result<Option<IdentityMissing>, String> {
-        if !self.seen.contains_key(name) {
-            let found = self.look_up(name).await?;
-            self.seen.insert(name.to_string(), found);
-        }
-        let (identity, plugin) = match &self.seen[name] {
+        let (identity, plugin) = match self.looked_up(name).await? {
             LookedUp::Found { identity, plugin } => (identity, plugin),
             LookedUp::Missing(missing) => return Ok(Some(missing.clone())),
         };
@@ -505,14 +509,14 @@ impl CloudIdentityLaunch {
         &self,
         org: &str,
         project: &str,
-        environment: Option<&CredentialEnvironment>,
+        environment: Option<&str>,
         name: &str,
     ) -> Result<Option<CloudIdentity>, ExecError> {
         let Ok(name) = CloudIdentityName::parse(name) else {
             return Ok(None);
         };
         self.store
-            .resolve_cloud_identity(org, project, environment.map(|e| e.name.as_str()), &name)
+            .resolve_cloud_identity(org, project, environment, &name)
             .await
             .map_err(|e| ExecError::Other(e.to_string()))
     }
@@ -719,14 +723,21 @@ pub(crate) enum CloudIdentityDecision {
 ///
 /// - In an Environment-governed Run (deploy context `ctx`) an identity is the
 ///   Environment's authority. The launch passed the Environment's launch
-///   admission before this is asked (a Step that uses the authority and
-///   whose approval no longer holds was refused there), so each is admitted,
-///   naming `admitted_in`, the id of the Environment that admitted the Step,
-///   unless the Run is fork code (locked out) or `admitted_in` is not the
-///   Environment the Run was created under (`environment_replaced`:
-///   deleted and created again under the name since). A Step no approval
-///   admits now (`before_approval`) is withheld too, though that is not
-///   reached today: see the comment where it is checked.
+///   admission before this is asked (a Step that needs an approval and has
+///   none that holds was refused there, and so was one on a ref no longer
+///   allowed), so each is admitted, naming `admitted_in`, the id of the
+///   Environment that admitted the Step, unless the Run is fork code (locked
+///   out) or `admitted_in` is not the Environment the Run was created under
+///   (`environment_replaced`: deleted and created again under the name since).
+/// - When no approval admits the Step now (`before_approval`), it got here by
+///   the names Run creation listed as usable before approval (ADR 0107). What
+///   each name means now has to be marked too, and the Run has to be one that
+///   may skip approval ([`may_skip_approval`]): otherwise the launch is
+///   refused, as for any Step that needs an approval, and a refresh withholds
+///   the identity.
+/// - What the credential says of the Environment follows the identity
+///   ([`CloudIdentity::credential_environment`]), so two identities of one
+///   Step can differ.
 /// - In a Run with no Environment, each is admitted only when the Run builds
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
@@ -785,22 +796,6 @@ pub(crate) async fn decide_cloud_identities(
                     )
                 });
             }
-            // Not reached today: a Step that asks for an identity uses the
-            // Environment's authority (`uses_environment_authority`), so the
-            // launch-time re-check refuses its launch, and fails its
-            // refresh as `no_longer_admitted`, before this is asked. Kept
-            // so that a change there withholds the identities instead of
-            // signing for a Step the Environment does not admit.
-            if before_approval {
-                return withhold_all(Cause::BeforeApproval, &|n| {
-                    format!(
-                        "Environment `{}` does not admit this step now (no approval admits it, \
-                         or the Run's ref is no longer allowed), so it gets no credential for \
-                         cloud identity `{n}`",
-                        ctx.environment
-                    )
-                });
-            }
             let Some(id) = admitted_in.cloned() else {
                 return withhold_all(Cause::NotSetUp, &|n| {
                     format!(
@@ -829,17 +824,11 @@ pub(crate) async fn decide_cloud_identities(
             (
                 ctx.org.clone(),
                 ctx.project.clone(),
-                Some(CredentialEnvironment {
-                    id,
-                    name: ctx.environment.clone(),
-                }),
+                Some((id, ctx.environment.clone())),
             )
         }
         None => {
-            let trigger = crate::base::run_facts::run_trigger(db, &step.run)
-                .await
-                .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?
-                .map(|(event, _actor)| event);
+            let trigger = recorded_trigger(db, &step.run).await?;
             match own_code_run(db, &step.run, trigger.as_ref())
                 .await
                 .map_err(ExecError::Other)?
@@ -873,11 +862,13 @@ pub(crate) async fn decide_cloud_identities(
             }
         }
     };
-    let credential_step = CredentialStep {
+    let repository_id = launch.repository_id(db, &step.run, &org, &project).await?;
+    let governed_by = environment.as_ref().map(|(id, name)| (id, name.as_str()));
+    let credential_step = |identity: &CloudIdentity| CredentialStep {
         org: org.clone(),
         project: project.clone(),
-        repository_id: launch.repository_id(db, &step.run, &org, &project).await?,
-        environment: environment.clone(),
+        repository_id,
+        environment: identity.credential_environment(governed_by),
         run_id: step.run.0.clone(),
         attempt: step
             .current_attempt()
@@ -885,10 +876,12 @@ pub(crate) async fn decide_cloud_identities(
             .unwrap_or_default(),
         step_id: step.step.0.clone(),
     };
+    // Read for the first identity that needs it.
+    let mut skips_approval: Option<bool> = None;
     let mut decisions = Vec::with_capacity(names.len());
     for name in names {
         let found = launch
-            .resolve(&org, &project, environment.as_ref(), name)
+            .resolve(&org, &project, governed_by.map(|(_, name)| name), name)
             .await?;
         let changed = occasion
             .launched_id(name)
@@ -939,6 +932,39 @@ pub(crate) async fn decide_cloud_identities(
                 ),
             )),
             Some(identity) => {
+                if before_approval {
+                    let why = if !identity.usable_before_approval {
+                        Some("it is not usable before approval")
+                    } else {
+                        let skips = match skips_approval {
+                            Some(known) => known,
+                            None => {
+                                let trigger = recorded_trigger(db, &step.run).await?;
+                                may_skip_approval(db, trigger.as_ref())
+                                    .await
+                                    .map_err(ExecError::Other)?
+                            }
+                        };
+                        skips_approval = Some(skips);
+                        (!skips).then_some(
+                            "the run may not build a branch or tag of the repository's own code",
+                        )
+                    };
+                    if let Some(why) = why {
+                        let why = format!(
+                            "no approval admits this step, and cloud identity `{name}` cannot be \
+                             used without one: {why}"
+                        );
+                        if matches!(occasion, Occasion::Launch { .. }) {
+                            return Err(ExecError::Refused(format!("{why}; start a new Run")));
+                        }
+                        decisions.push(CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                            Cause::BeforeApproval,
+                            format!("{why}, so {}", occasion.without_it()),
+                        )));
+                        continue;
+                    }
+                }
                 let service = match identity.service.for_target(occasion.target(name)) {
                     Ok(service) => service,
                     Err(why) => {
@@ -959,8 +985,8 @@ pub(crate) async fn decide_cloud_identities(
                 let serving = launch.serving_plugin(&org, &identity).await?;
                 match serving {
                     Ok(plugin) => CloudIdentityDecision::Admitted(Box::new(CredentialToMake {
+                        step: credential_step(&identity),
                         identity,
-                        step: credential_step.clone(),
                         plugin,
                     })),
                     Err(NotServing::Unreadable(why)) => {
@@ -986,7 +1012,7 @@ pub(crate) async fn decide_cloud_identities(
             None => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::NotSet,
                 match &environment {
-                    Some(CredentialEnvironment { name: env, .. }) => format!(
+                    Some((_, env)) => format!(
                         "cloud identity `{name}` is not defined for Environment `{env}`, this \
                          repository or its org, so {}",
                         occasion.without_it()
@@ -1001,6 +1027,17 @@ pub(crate) async fn decide_cloud_identities(
         });
     }
     Ok(decisions)
+}
+
+/// The trigger `run` was created from, when it recorded one.
+async fn recorded_trigger(
+    db: &dyn Db,
+    run: &RunId,
+) -> Result<Option<serde_json::Value>, ExecError> {
+    let recorded = run_trigger(db, run)
+        .await
+        .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?;
+    Ok(recorded.map(|(event, _actor)| event))
 }
 
 /// An exchange with a plugin that gave no credential: what everyone who can
@@ -1158,7 +1195,11 @@ pub(crate) async fn admit_credentials(
         admitted.push(AdmittedCloudIdentity {
             name: identity.name.to_string(),
             id: identity.id.to_string(),
-            environment: step.environment.map(|e| e.id.to_string()),
+            environment: match &step.environment {
+                CredentialEnvironment::None => None,
+                named => Some(named.as_named().into_owned()),
+            },
+            usable_before_approval: identity.usable_before_approval,
             credential,
             issued_at: now,
             expires_at,

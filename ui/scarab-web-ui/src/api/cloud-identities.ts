@@ -91,17 +91,27 @@ export async function listCloudIdentityPlugins(
   return data;
 }
 
-/** Define an identity at `scope` (`POST …/cloud-identities`). */
+/** Define an identity at `scope` (`POST …/cloud-identities`).
+ *  `usableBeforeApproval` is only for a scope with an Environment, and cannot
+ *  be changed later. */
 export async function createCloudIdentity(
   org: string,
   scope: CloudIdentityScope,
   name: string,
   service: CloudIdentityService,
   onlyLibrary: LibraryLimit | null,
+  usableBeforeApproval: boolean,
 ): Promise<CloudIdentity> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/cloud-identities", {
     params: { path: { org } },
-    body: { ...scope, name, form: service.form, ...serviceBody(service), only_library: onlyLibrary },
+    body: {
+      ...scope,
+      name,
+      form: service.form,
+      ...serviceBody(service),
+      only_library: onlyLibrary,
+      usable_before_approval: usableBeforeApproval,
+    },
   });
   if (error !== undefined || !data) {
     throw new Error(errorText(error) || `could not create the cloud identity (${response.status})`);
@@ -110,8 +120,8 @@ export async function createCloudIdentity(
 }
 
 /** Replace an identity's audience, or its plugin and settings, its targets,
- *  and the library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name and
- *  form stay. The limit is always sent: the server refuses a change to a
+ *  and the library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name,
+ *  form and whether it is usable before approval stay. The limit is always sent: the server refuses a change to a
  *  limited identity that does not name it. `etag` is the identity's as the
  *  form read it: a Save after someone else's change is refused (412), and
  *  the server's text says to reload. */

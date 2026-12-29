@@ -5,7 +5,7 @@
 // Nothing is created until the Environments are read. An edit changes only
 // what the identity serves (the token's audience, or the plugin and its
 // settings, or those for each of its targets) and the library it is limited
-// to. Environment, name and form are
+// to. Environment, name, form and whether it is usable before approval are
 // fixed, because the cloud's trust rule pins the id.
 // A certificate identity's settings are sent only once the picked plugin's
 // settings have loaded, so an edit never replaces them with none.
@@ -14,7 +14,9 @@ import { A } from "@solidjs/router";
 import {
   createCloudIdentity,
   listCloudIdentityPlugins,
+  listEnvironments,
   listLibraries,
+  listOrgEnvironments,
   updateCloudIdentity,
   type CloudIdentity,
   type CloudIdentityForm,
@@ -22,9 +24,12 @@ import {
 } from "../api/client";
 import {
   ANY_ENVIRONMENT,
+  beforeApprovalMark,
+  beforeApprovalRuns,
   CLOUD_IDENTITIES_DOCS,
   chosenEnvironment,
   createScope,
+  everyBranchWarning,
   filledSettings,
   heldSettings,
   heldTargets,
@@ -129,6 +134,67 @@ function EnvironmentNote(props: { org: string; project?: string; choice: Environ
   );
 }
 
+/** The allowed refs of `environment`, one list for each layer: with a
+ *  repository, its own beside the Environment's. `null`: they could not be
+ *  read. */
+async function allowedRefLayers(org: string, project: string | undefined, environment: string): Promise<string[][] | null> {
+  try {
+    if (project !== undefined) {
+      const found = (await listEnvironments(org, project)).find((e) => e.name === environment);
+      return found ? found.effective.allowed_ref_layers : null;
+    }
+    const found = (await listOrgEnvironments(org))?.find((e) => e.name === environment);
+    return found ? [found.protection.allowed_refs] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether Steps get the identity before anyone approves. Offered wherever an
+ *  Environment is chosen, the Environment's own or a repository's in it. An
+ *  edit shows it and cannot change it. */
+function BeforeApprovalField(props: {
+  org: string;
+  project?: string;
+  environment: string;
+  fixed: boolean;
+  checked: boolean;
+  onChecked: (on: boolean) => void;
+}) {
+  const [layers] = createResource(
+    () => (props.checked ? { org: props.org, project: props.project, environment: props.environment } : false),
+    (k) => allowedRefLayers(k.org, k.project, k.environment),
+  );
+  const warning = () => {
+    const read = props.checked && !layers.loading ? layers() : undefined;
+    return read === undefined ? null : everyBranchWarning(props.environment, read, props.fixed);
+  };
+  return (
+    <>
+      <Checkbox
+        checked={props.checked}
+        onChecked={props.onChecked}
+        disabled={props.fixed}
+        label="Usable before approval"
+        help={
+          <>
+            {beforeApprovalRuns(props.org, props.project, props.environment)} get it before anyone approves, on
+            the refs the Environment allows. Meant for a plan: give its role read access only. It covers every
+            target, and the Pipeline picks one. Fixed once created.
+          </>
+        }
+      />
+      <Show when={warning()}>
+        {(why) => (
+          <p class="plg-warn" role="status">
+            <Icon icon="alert-triangle" size={12} /> {why()}
+          </p>
+        )}
+      </Show>
+    </>
+  );
+}
+
 export default function CloudIdentityDialog(props: {
   org: string;
   /** The repository's Project; none is the Org level. */
@@ -149,6 +215,8 @@ export default function CloudIdentityDialog(props: {
   const [environmentPick, setEnvironmentPick] = createSignal("");
   /** The Environment a new one is created in; null while it is not known. */
   const environment = () => chosenEnvironment(props.environment, environmentPick());
+  const [beforeApproval, setBeforeApproval] = createSignal(false);
+  const mark = () => beforeApprovalMark(props.identity, environment(), beforeApproval());
   const [form, setForm] = createSignal<CloudIdentityForm>(props.identity?.form ?? "token");
   const [audience, setAudience] = createSignal(props.identity?.audience ?? "");
   const [plugin, setPlugin] = createSignal(props.identity?.plugin ?? "");
@@ -247,7 +315,8 @@ export default function CloudIdentityDialog(props: {
     if (props.identity) {
       await updateCloudIdentity(props.org, props.identity, s, limit());
     } else {
-      await createCloudIdentity(props.org, createScope(props.project, e), name().trim(), s, limit());
+      const early = mark()?.checked ?? false;
+      await createCloudIdentity(props.org, createScope(props.project, e), name().trim(), s, limit(), early);
     }
     props.onSaved();
     props.onClose();
@@ -354,6 +423,18 @@ export default function CloudIdentityDialog(props: {
         </Show>
         <Show when={!editing()}>
           <EnvironmentNote org={props.org} project={props.project} choice={props.environment} />
+        </Show>
+        <Show when={mark()}>
+          {(shown) => (
+            <BeforeApprovalField
+              org={props.org}
+              project={props.identity ? (props.identity.project ?? undefined) : props.project}
+              environment={shown().environment}
+              fixed={shown().fixed}
+              checked={shown().checked}
+              onChecked={setBeforeApproval}
+            />
+          )}
         </Show>
       </ModalSection>
 

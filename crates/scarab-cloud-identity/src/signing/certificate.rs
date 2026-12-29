@@ -150,7 +150,10 @@ impl CertificateAuthority {
         params.distinguished_name = {
             let mut dn = DistinguishedName::new();
             dn.push(DnType::OrganizationName, step.org.as_str());
-            dn.push(DnType::OrganizationalUnitName, step.environment_id());
+            dn.push(
+                DnType::OrganizationalUnitName,
+                step.environment.as_named().into_owned(),
+            );
             dn.push(DnType::CommonName, identity.as_str());
             if names_a_repository(&step.project) {
                 dn.push(DnType::LocalityName, step.project.as_str());

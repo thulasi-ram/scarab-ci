@@ -181,6 +181,15 @@ export function identityTargets(name: string, identities: readonly CloudIdentity
   return scopes.length > 0 ? [...new Set(scopes)].sort().join("; ") : null;
 }
 
+/** Where the identity `name` is usable before approval: "Environment
+ *  production (Project infra)", or `null` when it is nowhere. */
+export function usableBeforeApprovalIn(name: string, identities: readonly CloudIdentity[]): string | null {
+  const scopes = identities
+    .filter((i) => i.name === name && i.usable_before_approval)
+    .map((i) => `Environment ${i.environment}${i.project ? ` (Project ${i.project})` : ""}`);
+  return scopes.length > 0 ? scopes.sort().join(", ") : null;
+}
+
 /** Whether a library `p`'s one invokes has a cloud identity. */
 export const innerHasIdentity = (p: LibraryPermissions | null | undefined): boolean =>
   !!p?.inner.some((l) => l.entries.some((e) => e.kind === "cloud_identity" && !!e.identity));

@@ -33,7 +33,9 @@ pub use service::{
 };
 
 use async_trait::async_trait;
+use scarab_project::EnvironmentId;
 use scarab_secrets::SecretScope;
+use signing::CredentialEnvironment;
 
 /// What an identity id starts with.
 pub const CLOUD_IDENTITY_ID_PREFIX: &str = "ci";
@@ -182,9 +184,9 @@ pub struct LibraryLimit {
     pub repository_id: u64,
 }
 
-/// A cloud identity (ADR-0090). Its scope, name and form never change once
-/// it is made: an identity elsewhere is a new identity with a new id, and
-/// the cloud's trust rule has to be changed to trust it.
+/// A cloud identity (ADR-0090). Its scope, name, form and whether it is
+/// usable before approval never change once it is made: an identity elsewhere
+/// is a new identity with a new id, and the cloud's trust rule has to be changed to trust it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CloudIdentity {
     pub id: CloudIdentityId,
@@ -193,6 +195,14 @@ pub struct CloudIdentity {
     pub scope: SecretScope,
     pub name: CloudIdentityName,
     pub service: CloudIdentityService,
+    /// A Step may have it before anyone approves the Run (ADR 0107), as an org
+    /// admin marked it when making it; the mark covers every target. Its
+    /// credentials always say so
+    /// ([`credential_environment`](Self::credential_environment)). Never
+    /// changes: a cloud may trust the id alone, and a mark set later would give
+    /// that role to Steps nobody approved. Only at a scope that names an
+    /// Environment.
+    pub usable_before_approval: bool,
     /// `Some`: only Steps written by this library may have it. A rule of the
     /// identity: resolution picks the identity first, and one whose limit
     /// refuses a Step gives way to no other of its name.
@@ -208,6 +218,26 @@ pub struct CloudIdentity {
 impl CloudIdentity {
     pub fn form(&self) -> CloudIdentityForm {
         self.service.form()
+    }
+
+    /// What this identity's credentials say of the Environment that governs
+    /// the Run, `governed_by` with its name, `None` for a Run with none. It
+    /// depends on nothing else, so one identity's credentials look the same
+    /// with an approval and without.
+    pub fn credential_environment(
+        &self,
+        governed_by: Option<(&EnvironmentId, &str)>,
+    ) -> CredentialEnvironment {
+        match governed_by {
+            None => CredentialEnvironment::None,
+            Some((id, _)) if self.usable_before_approval => {
+                CredentialEnvironment::BeforeApproval { id: id.clone() }
+            }
+            Some((id, name)) => CredentialEnvironment::Admitted {
+                id: id.clone(),
+                name: name.to_string(),
+            },
+        }
     }
 
     /// The Project whose Administer may change or delete this identity: its

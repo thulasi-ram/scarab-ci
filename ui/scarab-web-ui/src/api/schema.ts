@@ -963,7 +963,8 @@ export interface paths {
         put?: never;
         /**
          * Define a cloud identity
-         * @description Its scope, name and form are fixed once it exists. To move an identity
+         * @description Its scope, name, form and whether it is usable before approval are fixed
+         *     once it exists. To move an identity
          *     to another scope, create a new one there (it gets a new id) and delete
          *     the old one: the cloud's trust rule pins the id, so it has to be
          *     changed on purpose to trust the new identity.
@@ -1006,7 +1007,8 @@ export interface paths {
         get: operations["get_cloud_identity"];
         /**
          * Change a cloud identity
-         * @description Only these five change. Its scope, name and form are fixed: to move
+         * @description Only these five change. Its scope, name, form and whether it is usable
+         *     before approval are fixed: to move
          *     it to another scope, create a new identity there, which gets a new id,
          *     so the cloud's trust rule has to be changed on purpose to trust it.
          */
@@ -4723,6 +4725,8 @@ export interface components {
              * @description Unix ms.
              */
             updated_at: number;
+            /** @description A Step may have it before anyone approves the Run. */
+            usable_before_approval: boolean;
         };
         /**
          * @description How a Step receives an identity's credential.
@@ -5113,6 +5117,14 @@ export interface components {
              *     has its own. `null` or left out: an identity with no targets.
              */
             targets?: Record<string, never> | null;
+            /**
+             * @description Let a Step have the identity, for any of its targets, before anyone
+             *     approves the Run. Only for an identity with an `environment`: the Run's
+             *     ref must still be one the Environment allows. Its credentials then name
+             *     the Environment as `before-approval-<id>`. Never changes. Left out:
+             *     `false`.
+             */
+            usable_before_approval?: boolean;
         };
         /**
          * @description `POST /v1/connections` body (the manual path): the forge to
@@ -6337,6 +6349,11 @@ export interface components {
              *     with no targets.
              */
             target?: string | null;
+            /**
+             * @description The identity is usable before approval, and its credential says so
+             *     whether or not an approval admitted the Step. Absent when `false`.
+             */
+            usable_before_approval?: boolean;
         };
         /** @description The forge token a Step got. */
         GivenForgeTokenDto: {
@@ -10689,7 +10706,8 @@ export interface components {
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
          *     audience, plugin, settings, targets and library limit, under the rules of its form. Another key
-         *     (`name`, `form`, `project`, `environment`) is 400, naming it.
+         *     (`name`, `form`, `project`, `environment`, `usable_before_approval`, all
+         *     fixed) is 400, naming it.
          */
         UpdateCloudIdentityRequest: {
             audience?: string | null;
@@ -13040,7 +13058,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept */
+            /** @description a name, form, audience, plugin, settings or targets that break their rules, `usable_before_approval` with no `environment`, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;

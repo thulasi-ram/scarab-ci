@@ -365,6 +365,11 @@ function IdentityRow(props: {
             </span>
             <span>
               <span class="tok-name">{i().name}</span>{" "}
+              <Show when={i().usable_before_approval}>
+                <Pill tone="warn" title="Steps get it before anyone approves the Run.">
+                  before approval
+                </Pill>{" "}
+              </Show>
               <Show when={notUsedReason(i())}>
                 {(why) => (
                   <Pill tone="warn" look="dotted" title={why()}>
@@ -411,6 +416,14 @@ function IdentityRow(props: {
                 <span class="mono">{i().id}</span>{" "}
                 <CopyButton text={i().id} aria-label={`Copy the id of ${i().name}`} />
               </dd>
+              <Show when={i().environment}>
+                <dt>Approval</dt>
+                <dd>
+                  {i().usable_before_approval
+                    ? "Not needed: steps get it before anyone approves. Its credentials say so to the cloud."
+                    : "Needed where the Environment has approvers."}
+                </dd>
+              </Show>
               <dt>Form</dt>
               <dd>{i().form}</dd>
               <Show when={i().form === "certificate" || targets().length === 0}>

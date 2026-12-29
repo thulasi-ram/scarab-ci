@@ -614,7 +614,7 @@ mod tests {
                     Default::default(),
                 ),
                 step: "deploy",
-                uses_authority: Some(true),
+                uses: Some(scarab_policy::run_create::EnvironmentUse::NeedsApproval),
                 approval_gates: &gates,
                 now_ms: 2_000,
             })

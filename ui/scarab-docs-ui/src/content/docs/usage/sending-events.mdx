@@ -128,7 +128,7 @@ of the log. Across logs, order by `time`.
 | `scarab.run.created`, `scarab.run.finished` | a Run starts to exist, or ends; `status` is `succeeded`, `failed`, `cancelled` or `dead_lettered` |
 | `scarab.run.cancel_requested`, `scarab.run.rerun_requested`, `scarab.step.retry_requested` | someone cancels, reruns or retries |
 | `scarab.gate.approved`, `scarab.gate.resolved` | someone approves a gate; a gate passes or fails (`passed`) |
-| `scarab.step.credentials_given` | a Step starts with credentials: the names of its secrets, its cloud identities, and the repository its forge token is for |
+| `scarab.step.credentials_given` | a Step starts with credentials: the names of its secrets, its cloud identities (each with whether it is usable before approval), and the repository its forge token is for |
 | `scarab.security.<kind>` | an entry of an org's [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log), such as `scarab.security.op.completed` with `op: token.revoke` |
 | `scarab.sign_in.signed_in`, `.signed_out`, `.refused` | see [Sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
 | `scarab.relay.check` | a server starts to send, or the receiver did not take an event |

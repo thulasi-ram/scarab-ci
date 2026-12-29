@@ -153,6 +153,7 @@ pub fn settings_in(region: &str) -> Value {
 /// installation named `plugin`. `seed` makes its id.
 pub fn identity(seed: u8, name: &str, plugin: &str, settings: Value) -> CloudIdentity {
     CloudIdentity {
+        usable_before_approval: false,
         only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope: SecretScope::OrgEnvironment {

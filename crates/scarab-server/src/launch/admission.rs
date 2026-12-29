@@ -9,7 +9,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::base::error::{ApiError, JsonBody};
-use crate::base::run_facts::trigger_is_fork_code;
+use crate::base::run_facts::{may_skip_approval, trigger_is_fork_code};
+use crate::exec::cloud_identity::IdentityLookup;
 use crate::exec::forge_token;
 use crate::govern::libraries;
 use crate::govern::policy_checkpoints;
@@ -17,7 +18,7 @@ use crate::launch::connections::GateConnections;
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
     admission_refusal_message, admit_steps, resolve_governance, run_cache_scope, Admission,
-    AdmissionPorts, AdmissionRefusal, AdmittedFacts, PlacementAdmission, RunGovernance,
+    AdmissionPorts, AdmissionRefusal, AdmittedFacts, PlacementAdmission, RunGovernance, RunPorts,
 };
 use crate::launch::library_permissions;
 use crate::launch::origin::{
@@ -576,12 +577,15 @@ async fn admit_unrecorded(
         Ok(gov) => gov,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
+    // Every check of the Run's cloud identities below reads one lookup, so
+    // they agree on what a name means.
+    let mut run_ports = ports.for_run(repo, &gov);
     // What each library Step gets of the permissions its library lists (ADR
     // 0099 §6), before the approval gate below: a Step left without an
     // optional identity does not ask for one.
     let library = match library_permissions::decide(
         Some(forge),
-        ports,
+        &mut run_ports,
         event,
         repo,
         std::borrow::Cow::Borrowed(ir),
@@ -593,7 +597,10 @@ async fn admit_unrecorded(
         Ok(decided) => decided,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
-    let ir: &scarab_pipeline::PipelineIr = &library.ir;
+    // Which of them need no approval, before the gate is added in front of
+    // the Steps that need one.
+    let ir = before_approval_ir(db, event, &library.ir, &gov, &mut run_ports.identities).await?;
+    let ir: &scarab_pipeline::PipelineIr = &ir;
     // Who starts the Run, as a Principal: the `run.create` Policies read it,
     // and the Run keeps it for the `gate.resolve` Policies. A follow-up
     // names no one of its own to `run.create`, and keeps the starter of the
@@ -662,7 +669,17 @@ async fn admit_unrecorded(
         sandbox,
         registry,
         connections,
-    } = match library_admission(Some(forge), ports, event, repo, ir, &gov, guarded_off).await? {
+    } = match library_admission(
+        Some(forge),
+        &mut run_ports,
+        event,
+        repo,
+        ir,
+        &gov,
+        guarded_off,
+    )
+    .await?
+    {
         Ok(admitted) => admitted,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
@@ -868,13 +885,14 @@ impl LibraryAdmission {
 /// failure is an `Err`.
 pub(crate) async fn library_admission(
     forge: Option<&dyn scarab_forge::ForgePort>,
-    ports: AdmissionPorts<'_>,
+    run: &mut RunPorts<'_>,
     event: &scarab_forge::Event,
     repo: &scarab_forge::RepoRef,
     ir: &scarab_pipeline::PipelineIr,
     gov: &RunGovernance,
     guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<Result<LibraryAdmission, AdmissionRefusal>, TriggerError> {
+    let RunPorts { ports, identities } = run;
     let store = |e: String| TriggerError::Db(DbError::Other(e));
     if let Some(libraries) = ports.libraries {
         let items: Vec<(String, &[scarab_pipeline::OriginEntry])> = ir
@@ -945,18 +963,10 @@ pub(crate) async fn library_admission(
             messages: registry.refusals,
         }));
     }
-    let identities = crate::exec::cloud_identity::cloud_identity_refusals(
-        ports.cloud_identities,
-        ports.cloud_identity_signer,
-        ports.plugins,
-        (&repo.owner, &repo.name),
-        gov.environment(),
-        ir,
-        guarded_off,
-        fork,
-    )
-    .await
-    .map_err(|e| store(format!("cloud identity store: {e}")))?;
+    let identities =
+        crate::exec::cloud_identity::cloud_identity_refusals(identities, ir, guarded_off, fork)
+            .await
+            .map_err(|e| store(format!("cloud identity store: {e}")))?;
     if !identities.is_empty() {
         return Ok(Err(AdmissionRefusal::CloudIdentity {
             messages: identities,
@@ -969,6 +979,70 @@ pub(crate) async fn library_admission(
         registry,
         connections,
     }))
+}
+
+/// `ir` with each Step's
+/// [`identities_before_approval`](scarab_pipeline::StepSpec::identities_before_approval)
+/// (ADR 0107): the cloud identities it asks for that an org admin marked usable
+/// before approval, as `identities` finds them. None in a Run no Environment
+/// governs, in one of fork code, and in one that may not skip approval
+/// ([`may_skip_approval`]). A Step its `when:` leaves out of the Run has its
+/// list too: a gate in front of it is an Environment approval gate or not
+/// whatever `when:` says ([`environment_approval_gates`]), so without the list
+/// it would count as one that needs the approval. It replaces what `ir` came
+/// with, on every Step: only this may say that a Step needs no approval. Run
+/// creation and the policy test both call it.
+///
+/// [`environment_approval_gates`]: scarab_policy::approval_gate::environment_approval_gates
+pub(crate) async fn before_approval_ir<'a>(
+    db: &dyn Db,
+    event: &scarab_forge::Event,
+    ir: &'a scarab_pipeline::PipelineIr,
+    gov: &RunGovernance,
+    identities: &mut IdentityLookup<'_>,
+) -> Result<std::borrow::Cow<'a, scarab_pipeline::PipelineIr>, TriggerError> {
+    use std::borrow::Cow;
+    let store = |e: String| TriggerError::Db(DbError::Other(e));
+    let mut lists: Vec<Vec<String>> = vec![Vec::new(); ir.steps.len()];
+    if gov.environment().is_some() && !gov.locked_out() && !event.is_fork_code() {
+        for (step, list) in ir.steps.iter().zip(&mut lists) {
+            for asked in &step.identities {
+                let marked = identities.usable_before_approval(&asked.name).await;
+                if marked.map_err(|e| store(format!("cloud identity store: {e}")))? {
+                    list.push(asked.name.clone());
+                }
+            }
+        }
+        // Asked only for a Run that has a use for the answer.
+        let any = lists.iter().any(|l| !l.is_empty());
+        if any
+            && !may_skip_approval(db, Some(&event.context()["event"]))
+                .await
+                .map_err(store)?
+        {
+            lists.iter_mut().for_each(Vec::clear);
+        }
+    }
+    // A server that does not know the field refuses the Run's Steps, whoever
+    // wrote the lists.
+    let ir_version = if lists.iter().any(|l| !l.is_empty()) {
+        ir.ir_version
+            .max(scarab_pipeline::IR_VERSION_BEFORE_APPROVAL)
+    } else {
+        ir.ir_version
+    };
+    let mut steps = ir.steps.iter().zip(&lists);
+    if ir_version == ir.ir_version
+        && steps.all(|(step, list)| step.identities_before_approval == *list)
+    {
+        return Ok(Cow::Borrowed(ir));
+    }
+    let mut ir = ir.clone();
+    ir.ir_version = ir_version;
+    for (step, list) in ir.steps.iter_mut().zip(lists) {
+        step.identities_before_approval = list;
+    }
+    Ok(Cow::Owned(ir))
 }
 
 /// `ir` as an Environment-governed Run stores it (ADR-0078 §1-3), decided by
@@ -1493,6 +1567,51 @@ mod file_input_tests {
 
         let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
         assert!(file_input_refusal(&without, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod before_approval_tests {
+    use super::{before_approval_ir, AdmissionPorts, RunGovernance};
+
+    /// Kills: a Pipeline that arrives with the list written in it keeping it,
+    /// so that whoever wrote the Pipeline says which Steps need no approval.
+    #[tokio::test]
+    async fn the_list_a_pipeline_arrives_with_is_replaced_on_every_step() {
+        let mut ir = scarab_pipeline::compile_yaml(
+            "steps: [{ id: a, image: busybox, identities: [aws-plan] }, { id: b, image: busybox }]",
+        )
+        .unwrap();
+        for step in &mut ir.steps {
+            step.identities_before_approval = vec!["aws-plan".into()];
+        }
+        let event = scarab_forge::Event::Push {
+            actor: "octocat".into(),
+            actor_id: String::new(),
+            repo: scarab_forge::RepoRef {
+                owner: "acme".into(),
+                name: "web".into(),
+            },
+            r#ref: "refs/heads/main".into(),
+            after: "1".repeat(40),
+            message: String::new(),
+            before: String::new(),
+            changed_paths: Default::default(),
+        };
+        let gov = RunGovernance::Ungoverned;
+        let mut run = AdmissionPorts::default().for_run(event.repo().unwrap(), &gov);
+        let ir = before_approval_ir(
+            &scarab_testkit::InMemoryDb::new(),
+            &event,
+            &ir,
+            &gov,
+            &mut run.identities,
+        )
+        .await
+        .expect("no store is read");
+        for step in &ir.steps {
+            assert!(step.identities_before_approval.is_empty(), "{}", step.id);
+        }
     }
 }
 

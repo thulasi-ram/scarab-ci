@@ -539,6 +539,10 @@ pub struct GivenCloudIdentity {
     /// The identity's target the credential is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The identity is usable before approval (ADR 0107), and its credential
+    /// says so whether or not an approval admitted the Step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usable_before_approval: bool,
 }
 
 /// The forge token a Step was given.
