@@ -372,7 +372,7 @@ fn indexes(plan: &serde_json::Value) -> Vec<&str> {
 /// pending messages of every kind.
 #[tokio::test]
 async fn the_pending_statements_read_the_pending_index() {
-    use scarab_db_postgres::outbox_sql::{CLAIM_OF_KIND, COUNT_PENDING, RUN_HAS_PENDING};
+    use scarab_db_postgres::sql::outbox::{CLAIM_OF_KIND, COUNT_PENDING, RUN_HAS_PENDING};
     const INDEX: &str = "outbox_pending_kind_idx";
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");

@@ -8,6 +8,7 @@ mod list_runs;
 mod org_environments;
 mod plugin_connections;
 mod plugins;
+mod run_rows;
 mod schema;
 mod step_credential_exchanges;
 mod uploads;

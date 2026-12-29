@@ -1,8 +1,7 @@
 //! The statements that look for pending outbox messages by their kind or
 //! count them. Each repeats the predicate of `outbox_pending_kind_idx`
 //! (migration 0169), so Postgres reads that index and never the messages
-//! dispatched or dead-lettered long ago. Public so the contract tests can
-//! read the plan of the text the store sends.
+//! dispatched or dead-lettered long ago.
 
 /// Neither dispatched nor dead-lettered: the predicate of
 /// `outbox_pending_kind_idx`, word for word.

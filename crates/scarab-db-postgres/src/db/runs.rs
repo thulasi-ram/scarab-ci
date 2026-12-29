@@ -165,16 +165,10 @@ impl RunStore for PostgresDb {
     }
 
     async fn active_runs(&self) -> Result<Vec<RunId>, DbError> {
-        // Priority order (higher first, then oldest) so the admission pass hands
-        // scarce capacity to higher-priority work before lower (ADR-0011, 0032).
-        let rows = sqlx::query(
-            "SELECT id FROM runs WHERE status IN ('pending', 'running', 'suspended')
-               AND NOT creating
-             ORDER BY priority DESC, created_at",
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
+        let rows = sqlx::query(sql::runs::ACTIVE)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
         Ok(rows
             .into_iter()
             .map(|r| RunId(r.get::<String, _>("id")))
@@ -461,7 +455,7 @@ impl RunStore for PostgresDb {
     }
 
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {
-        let rows = sqlx::query("SELECT status, count(*) AS n FROM runs GROUP BY status")
+        let rows = sqlx::query(sql::runs::COUNT_BY_STATUS)
             .fetch_all(self.pool())
             .await
             .map_err(db_err)?;
