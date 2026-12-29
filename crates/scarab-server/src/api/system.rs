@@ -5,6 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use scarab_engine::RunId;
 use scarab_identity::Action;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -129,7 +130,10 @@ static STORE_CHECK: ReadinessCheck = ReadinessCheck::new("store: the object stor
 /// process up): a server with a dead DB must leave rotation, not restart.
 #[utoipa::path(get, path = "/readyz", summary = "Readiness: DB + object store reachable", responses((status = 200, description = "ready"), (status = 503, description = "a dependency is unreachable")))]
 pub(crate) async fn readyz(State(st): State<AppState>) -> Response {
-    if let Err(e) = st.db.run_status_counts().await {
+    // One lookup by key, for a Run that does not exist: a probe every few
+    // seconds must cost the same however many Runs and messages there are.
+    let probe = RunId("readyz/probe".into());
+    if let Err(e) = st.db.run_status(&probe).await {
         return DB_CHECK.unready(&e);
     }
     if let Some(store) = &st.artifact_store {

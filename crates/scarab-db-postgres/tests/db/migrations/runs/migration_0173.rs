@@ -8,7 +8,9 @@ use scarab_engine::stores::RunCreationStore;
 use scarab_engine::{KeyedRunWrite, RunId, RunStartKey, Timestamp};
 
 /// In the order a rollback runs them.
-const REVERTS: [&str; 7] = [
+const REVERTS: [&str; 9] = [
+    include_str!("../../../../rollback/0181_revert.sql"),
+    include_str!("../../../../rollback/0180_revert.sql"),
     include_str!("../../../../rollback/0179_revert.sql"),
     include_str!("../../../../rollback/0178_revert.sql"),
     include_str!("../../../../rollback/0177_revert.sql"),
@@ -35,13 +37,15 @@ async fn runs_from_before_0173_hold_no_key_and_the_reverts_run_twice() {
             sqlx::raw_sql(revert).execute(&pool).await.unwrap();
         }
     }
-    let recorded: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM _sqlx_migrations WHERE version IN (173, 174, 175, 176)",
+    // 0180 and 0181 have no test of their own: their indexes are gone too.
+    let left: (i64, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM _sqlx_migrations WHERE version >= 173),
+                to_regclass('runs_active_idx')::text, to_regclass('runs_finished_idx')::text",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(recorded, 0);
+    assert_eq!(left, (0, None, None));
     // As the older server writes them.
     sqlx::raw_sql(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at)
@@ -50,7 +54,7 @@ async fn runs_from_before_0173_hold_no_key_and_the_reverts_run_twice() {
     .execute(&pool)
     .await
     .unwrap();
-    db.migrate().await.expect("0173 to 0178 run again");
+    db.migrate().await.expect("0173 to 0181 run again");
     let start = RunStartKey {
         key: "k".into(),
         request: "q".into(),

@@ -21,6 +21,15 @@ async fn index_state(pool: &sqlx::PgPool, name: &str) -> Option<(bool, bool)> {
     .unwrap()
 }
 
+/// Index `name` as Postgres would write its `CREATE INDEX`.
+async fn index_def(pool: &sqlx::PgPool, name: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT pg_get_indexdef(to_regclass($1))")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// Leave index `name` on `table (column)` invalid the way a failed
 /// `CONCURRENTLY` build does: a unique build over two rows with one value
 /// fails.
@@ -43,7 +52,8 @@ async fn break_index(pool: &sqlx::PgPool, name: &str, table: &str, column: &str)
 /// `migrate` builds it again, when the migration runs again (the failed run
 /// was not recorded) and when it is recorded already. `seed` writes two rows
 /// with one value of the column. Kills: an invalid index left in place,
-/// which the planner never uses; a missing one never built; an index left out of `CONCURRENT_INDEXES`.
+/// which the planner never uses; a missing one never built; an index left out of
+/// `CONCURRENT_INDEXES`, or written there otherwise than in its migration.
 async fn rebuilds_an_invalid_concurrent_index(
     name: &str,
     table: &str,
@@ -61,6 +71,7 @@ async fn rebuilds_an_invalid_concurrent_index(
     db.migrate().await.unwrap();
     let built = index_state(&tdb.pool, name).await;
     assert!(matches!(built, Some((true, _))), "{built:?}");
+    let built_as = index_def(&tdb.pool, name).await;
     seed(&db).await;
 
     // The build failed, so the migration was not recorded: it runs again.
@@ -72,11 +83,13 @@ async fn rebuilds_an_invalid_concurrent_index(
         .unwrap();
     db.migrate().await.unwrap();
     assert_eq!(index_state(&tdb.pool, name).await, built);
+    assert_eq!(index_def(&tdb.pool, name).await, built_as);
 
     // The migration recorded with the index invalid.
     break_index(&tdb.pool, name, table, column).await;
     db.migrate().await.unwrap();
     assert_eq!(index_state(&tdb.pool, name).await, built);
+    assert_eq!(index_def(&tdb.pool, name).await, built_as);
 
     // Recorded with no index: a server killed between the drop of the invalid
     // one and the build.
@@ -86,6 +99,7 @@ async fn rebuilds_an_invalid_concurrent_index(
         .unwrap();
     db.migrate().await.unwrap();
     assert_eq!(index_state(&tdb.pool, name).await, built);
+    assert_eq!(index_def(&tdb.pool, name).await, built_as);
     tdb.cleanup().await;
 }
 
@@ -205,6 +219,24 @@ async fn migrate_builds_outbox_refusal_sha_idx_again_when_it_is_invalid() {
         })
     })
     .await;
+}
+
+/// 0180's `runs_active_idx` and 0181's `runs_finished_idx`. The invalid index
+/// is on `status`, which two new Runs share.
+#[tokio::test]
+async fn migrate_builds_the_indexes_by_whether_a_run_ended_again_when_they_are_invalid() {
+    for (name, version) in [("runs_active_idx", 180), ("runs_finished_idx", 181)] {
+        rebuilds_an_invalid_concurrent_index(name, "runs", "status", version, |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    db.create_run(&RunId(id.into()), 1, 1, Timestamp(7))
+                        .await
+                        .unwrap();
+                }
+            })
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

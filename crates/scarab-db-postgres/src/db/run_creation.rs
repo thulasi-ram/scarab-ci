@@ -192,14 +192,11 @@ impl RunCreationStore for PostgresDb {
         &self,
         created_before: Timestamp,
     ) -> Result<Vec<RunId>, DbError> {
-        let rows = sqlx::query(
-            "SELECT id FROM runs WHERE creating AND status = 'pending' AND created_at < $1
-             ORDER BY created_at",
-        )
-        .bind(created_before.0)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
+        let rows = sqlx::query(sql::runs::UNFINISHED_CREATIONS)
+            .bind(created_before.0)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
         Ok(rows
             .into_iter()
             .map(|r| RunId(r.get::<String, _>("id")))

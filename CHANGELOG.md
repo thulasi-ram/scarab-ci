@@ -18,6 +18,21 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **The first start builds two indexes on the `runs` table**, one after the other. Each build reads the whole table twice
+  and waits for transactions that were open before it, such as a running `pg_dump`. With `strategy.type: Recreate`, the
+  chart's default, no server runs while they build. With `RollingUpdate` the old servers go on meanwhile. The startup
+  probe allows 30 minutes, then the Pod starts again and the build with it. If your table is large, build the indexes
+  while 0.32 still runs, and the upgrade finds them:
+  `CREATE INDEX CONCURRENTLY runs_active_idx ON runs (created_at) WHERE status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered');`
+  `CREATE INDEX CONCURRENTLY runs_finished_idx ON runs (updated_at) INCLUDE (status) WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered');`
+- **To roll back to 0.32**, scale the servers to zero, back up the database and run `rollback/0181_revert.sql`,
+  `rollback/0180_revert.sql`, `rollback/0179_revert.sql`, `rollback/0178_revert.sql` and `rollback/0177_revert.sql`, in
+  that order. 0179 deletes how far your receiver has been sent the events, and the list of events it refused. 0178 deletes
+  every sign-in record. 0177 stops with an error while a cloud identity has targets: before you scale down, take the targets
+  off each one or delete it.
+
 ### Features
 
 - **A cloud identity can have several targets**, such as one per AWS account, each with its own plugin settings or audience. A step
@@ -43,6 +58,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Enhancement
 
+- **Scarab no longer reads its whole table of Runs several times a second.** The scheduler, each readiness probe, each
+  scrape of `/metrics` and the CAS GC did, and Runs are kept for good, so the reads grew with the age of an install. They
+  now use two new indexes, listed under Breaking changes. A scrape of `/metrics` still reads one small index entry for
+  each Run that ended, so its cost still grows with the number of Runs, but more slowly.
 - **Postgres ends a server's transaction that was left open for 5 minutes**, for example by a server that was cut off, so its
   locks no longer stay until TCP gives up. The server sets `idle_in_transaction_session_timeout` on the connections of its main pool.
   See [Transactions left open](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#transactions-left-open).

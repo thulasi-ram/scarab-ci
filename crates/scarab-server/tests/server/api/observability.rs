@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use scarab_db_postgres::PostgresDb;
 use scarab_engine::{RunId, RunStatus};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
@@ -137,6 +138,29 @@ async fn an_unready_answer_names_the_check_and_not_its_error() {
     assert_eq!(
         text(resp).await,
         "store: the object store did not answer. The error is in the log of this Pod"
+    );
+}
+
+/// A server whose database does not answer takes no requests. No database is
+/// needed: a closed pool fails each call.
+/// Kills: `/readyz` without its database check; the error in the answer.
+#[tokio::test]
+async fn a_server_without_its_database_is_not_ready() {
+    let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+    pool.close().await;
+    let db = Arc::new(PostgresDb::with_pool(pool));
+    let store = Arc::new(InMemoryObjectStore::new());
+    let logs = Arc::new(LogService::new(store.clone(), db.clone()));
+    let app =
+        router(AppState::new(db, Arc::new(FakeClock::new(1_000)), logs).with_artifact_store(store));
+    let resp = app
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        text(resp).await,
+        "db: the database did not answer. The error is in the log of this Pod"
     );
 }
 

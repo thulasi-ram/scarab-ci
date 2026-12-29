@@ -187,8 +187,8 @@ impl RetentionStore for PostgresDb {
         // race the sweeper. The step_runs arm is kept for pre-ADR-0056 rows
         // whose attempts carry no snapshot copy.
         //
-        // `snapshots_pinned_at IS NOT NULL` (ADR-0061 s5) is a third disjunct in
-        // the reachability predicate, alongside "non-terminal" and "within TTL".
+        // `snapshots_pinned_at IS NOT NULL` (ADR-0061 s5) is a third way for a Run
+        // to be live, alongside "non-terminal" and "within TTL".
         // A pin therefore enters the **mark**, so the whole transitive tree under
         // a pinned root survives — including subtrees shared with runs that are
         // themselves collectable. Filtering the delete list instead would keep the
@@ -203,28 +203,11 @@ impl RetentionStore for PostgresDb {
         // recording proves the cold flush (ADR-0064) had time to land, so the
         // sweeper's torn-cold alarm must not be suppressed merely because a
         // younger run re-recorded the same root.
-        let rows = sqlx::query(
-            "SELECT root, MIN(at) AS recorded_at FROM (
-                 SELECT sr.output_snapshot AS root, sr.updated_at AS at FROM step_runs sr
-                 JOIN runs r ON r.id = sr.run_id
-                 WHERE sr.output_snapshot IS NOT NULL
-                   AND (r.status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
-                        OR r.updated_at >= $1
-                        OR r.snapshots_pinned_at IS NOT NULL)
-                 UNION ALL
-                 SELECT a.output_snapshot AS root, a.started_at AS at FROM attempts a
-                 JOIN runs r ON r.id = a.run_id
-                 WHERE a.output_snapshot IS NOT NULL
-                   AND (r.status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
-                        OR r.updated_at >= $1
-                        OR r.snapshots_pinned_at IS NOT NULL)
-             ) refs
-             GROUP BY root",
-        )
-        .bind(terminal_cutoff.0)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
+        let rows = sqlx::query(sql::runs::WORKSPACE_ROOTS)
+            .bind(terminal_cutoff.0)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
         Ok(rows
             .into_iter()
             .map(|r| {

@@ -81,7 +81,7 @@ mod plugins;
 mod policies;
 mod schedules;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
-pub use db::outbox_sql;
+pub use db::sql;
 // The stores append through this name.
 use event_log::security_events;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
@@ -163,6 +163,16 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "outbox_refusal_sha_idx",
         "CREATE INDEX CONCURRENTLY outbox_refusal_sha_idx ON outbox ((payload->>'sha')) \
          WHERE kind = 'refusal_status'",
+    ),
+    (
+        "runs_active_idx",
+        "CREATE INDEX CONCURRENTLY runs_active_idx ON runs (created_at) \
+         WHERE status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')",
+    ),
+    (
+        "runs_finished_idx",
+        "CREATE INDEX CONCURRENTLY runs_finished_idx ON runs (updated_at) INCLUDE (status) \
+         WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')",
     ),
 ];
 

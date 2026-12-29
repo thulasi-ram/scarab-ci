@@ -72,8 +72,8 @@ impl JournalStore for PostgresDb {
         // released when the statement ends. Fresh messages go by id, re-claims
         // by the time their claim lapsed: the longest-unpolled work goes first.
         let sql = match kind {
-            Some(_) => outbox_sql::CLAIM_OF_KIND,
-            None => outbox_sql::CLAIM_OF_ANY_KIND,
+            Some(_) => sql::outbox::CLAIM_OF_KIND,
+            None => sql::outbox::CLAIM_OF_ANY_KIND,
         };
         let mut claim = sqlx::query(sql)
             .bind(owner)
@@ -256,7 +256,7 @@ impl JournalStore for PostgresDb {
     }
 
     async fn outbox_depth(&self) -> Result<u64, DbError> {
-        let row = sqlx::query(outbox_sql::COUNT_PENDING)
+        let row = sqlx::query(sql::outbox::COUNT_PENDING)
             .fetch_one(self.pool())
             .await
             .map_err(db_err)?;
