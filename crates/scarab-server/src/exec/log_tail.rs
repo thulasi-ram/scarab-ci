@@ -22,7 +22,9 @@
 //!    what follows the part is appended;
 //! 4. on a clean end, asks the backend whether the container ended
 //!    ([`Executor::log_source_state`]): only a confirmed end completes the
-//!    stream; a dropped connection is a broken read, retried.
+//!    stream; a dropped connection is a broken read, retried. A short read
+//!    ([`SMALL_LOG_BYTES`]) opened before the container ended is made again
+//!    at once: the backend may have ended it early.
 //!
 //! Markers are rows with a `kind`, never bodies, so nothing a step prints
 //! changes how its log is stored.
@@ -64,6 +66,12 @@ pub const TAIL_CHUNK_BYTES: usize = 256 * 1024;
 /// a live viewer sees a quiet step's output within this time.
 pub const TAIL_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// A source that gave fewer bytes than this is read twice: once followed, and
+/// once after its container ended. The backend sometimes ends a followed read
+/// early, and when the container finishes within the clock's tolerance of that,
+/// the two ends look the same. A larger log is read once.
+pub const SMALL_LOG_BYTES: usize = 8 * 1024;
+
 /// The tail-lease TTL (ADR-0051): long enough to survive a slow tick, short
 /// enough that a crashed replica's streams are read again within a minute.
 const TAIL_LEASE_TTL_MS: i64 = 45_000;
@@ -88,14 +96,6 @@ const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 /// Units per leg of one pending-final-read pass.
 const PENDING_PAGE: u32 = 64;
-
-/// How long a unit's ledger may be kept, measured from its oldest
-/// generation, once the unit is not running: the longest step timeout, the
-/// provisioning deadline and an hour.
-const LEDGER_HARD_CAP_MS: i64 = (scarab_pipeline::MAX_STEP_TIMEOUT_SECS as i64
-    + scarab_engine::PROVISIONING_DEADLINE_SECS as i64
-    + 3600)
-    * 1000;
 
 /// Timing of the read state machine. [`TailTiming::default`] is production;
 /// tests shorten it.
@@ -378,7 +378,7 @@ impl LogTailer {
     /// the units that left `Running` while no tail of this process saw them
     /// (the pending-final-read query). Both are database work and spawned
     /// reads; no forge call is made here. Revoking and purging ledgers is
-    /// the ledger sweep's ([`spawn_ledger_sweeper`]), a task of its own.
+    /// the ledger sweep's ([`crate::retention::ledger_sweep`]), a task of its own.
     pub async fn sweep(&self) {
         {
             let mut last = self.last_sweep.lock().unwrap();
@@ -796,7 +796,11 @@ async fn read_stream(
 ) -> Outcome {
     let unit = fence.unit();
     let mut failure = None;
+    let mut short: Option<ShortRead> = None;
     for _ in 0..6 {
+        // Only a read that ended when the container did can stand for the
+        // whole log if the log cannot be read again.
+        let whole = short.take().filter(|s| s.in_time);
         let row = match ctx.db.log_stream_row(fence).await {
             Ok(r) => r,
             Err(e) => return report(ctx, fence, Failure::Local(e.to_string())),
@@ -836,13 +840,22 @@ async fn read_stream(
             None => None,
         };
         let before = source_state(ctx, source).await;
-        let chunks = match source.open(ctx.executor.as_ref()).await {
+        let opened = match &whole {
+            Some(_) => open_again(ctx, source, lost).await,
+            None => source.open(ctx.executor.as_ref()).await,
+        };
+        let chunks = match opened {
             Ok(Some(c)) => c,
             Ok(None) => return Outcome::NoSource,
             Err(ExecError::NotLedgerComplete(_)) => {
                 return close_not_stored(ctx, fence, writer, NotStoredReason::NoLedger).await;
             }
             Err(e) => {
+                // The container was removed before a short log could be read
+                // again: the first read is all there is.
+                if let Some(read) = whole {
+                    return end_at_short_read(ctx, fence, writer, &read).await;
+                }
                 if final_read && matches!(before, Some(LogSourceState::Gone)) {
                     // Rows stored, not a stream row: a budget creates the
                     // row of a unit that never started.
@@ -926,6 +939,7 @@ async fn read_stream(
             PumpEnd::ValuesChanged => {
                 let _ = ctx.logs.reload_values(&unit).await;
             }
+            PumpEnd::Short(read) => short = Some(read),
             PumpEnd::IdleEnded if final_read => {}
             PumpEnd::IdleEnded => return Outcome::Again,
             PumpEnd::Refused(e) => return refused(ctx, fence, writer, e).await,
@@ -944,6 +958,87 @@ async fn read_stream(
         }
     }
     report(ctx, fence, failure)
+}
+
+/// Mark `fence` complete, with nothing more to store.
+async fn complete(
+    ctx: &Ctx,
+    fence: &LogStreamId,
+    writer: &LogWriter,
+) -> Result<(), LogAppendError> {
+    let now = Timestamp(now_ms());
+    match ctx
+        .db
+        .set_log_stream_state(fence, writer, LogStreamState::Complete, now)
+        .await
+    {
+        Ok(()) | Err(LogAppendError::Closed) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A read that got little and was opened before its container ended.
+struct ShortRead {
+    /// The bytes held at its end, redacted and not stored yet.
+    tail: Vec<u8>,
+    /// The ledger generation `tail` was redacted with.
+    gen: i64,
+    /// The container finished when the read ended, as far as the clocks
+    /// tell. If not, the read is known to be cut off.
+    in_time: bool,
+}
+
+/// Open a source again after a short read. The kubelet can remove a deleted
+/// or evicted Pod's container before the Pod: tried for up to `end_wait`
+/// while the Pod is there.
+async fn open_again(
+    ctx: &Ctx,
+    source: &TailSource,
+    lost: &AtomicBool,
+) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
+    let deadline = tokio::time::Instant::now() + ctx.timing.end_wait;
+    loop {
+        let opened = source.open(ctx.executor.as_ref()).await;
+        if !matches!(&opened, Err(e) if !matches!(e, ExecError::NotLedgerComplete(_)))
+            || lost.load(Ordering::SeqCst)
+            || tokio::time::Instant::now() >= deadline
+            || matches!(source_state(ctx, source).await, Some(LogSourceState::Gone))
+        {
+            return opened;
+        }
+        tokio::time::sleep(ctx.timing.end_poll).await;
+    }
+}
+
+/// Complete `fence` with what `read` held at its end.
+async fn end_at_short_read(
+    ctx: &Ctx,
+    fence: &LogStreamId,
+    writer: &LogWriter,
+    read: &ShortRead,
+) -> Outcome {
+    let done = if read.tail.is_empty() {
+        complete(ctx, fence, writer).await
+    } else {
+        ctx.logs
+            .append_output(
+                fence,
+                &read.tail,
+                read.gen,
+                writer,
+                Some(LogStreamState::Complete),
+                Timestamp(now_ms()),
+            )
+            .await
+            .map(|_| ())
+    };
+    match done {
+        Ok(()) => {
+            ctx.logs.purge_if_done(&fence.unit(), None).await;
+            Outcome::Terminal
+        }
+        Err(e) => refused(ctx, fence, writer, e).await,
+    }
 }
 
 /// Log a failed read and retry it after the backoff.
@@ -1160,6 +1255,9 @@ enum PumpEnd {
     /// The unit has ended and the read went quiet with the container ended
     /// or gone.
     IdleEnded,
+    /// The container has ended, and this read, opened before that, got
+    /// little: read it again now.
+    Short(ShortRead),
     /// An append was refused.
     Refused(LogAppendError),
     /// The read failed or ended unconfirmed; held bytes dropped.
@@ -1182,6 +1280,11 @@ struct Read<'a> {
 /// What [`Read::confirm_end`] found after a clean end.
 enum EndKind {
     Confirmed,
+    /// The container ended, but the read was opened before that and got
+    /// little (see [`SMALL_LOG_BYTES`]). `in_time`: see [`ShortRead`].
+    Short {
+        in_time: bool,
+    },
     /// The container ended and waits to start again.
     Restarting,
     /// The container ended and its next one already runs.
@@ -1201,6 +1304,7 @@ impl Read<'_> {
         let mut verify = Verifier::new(part);
         let mut batch = Batch::default();
         let mut last_byte = tokio::time::Instant::now();
+        let mut read = 0usize;
         let tick = Duration::from_millis(200);
         loop {
             if self.lost.load(Ordering::SeqCst) {
@@ -1246,6 +1350,7 @@ impl Read<'_> {
                 }
             };
             last_byte = tokio::time::Instant::now();
+            read += chunk.len();
             let out = redactor.as_mut().expect("held until the end").push(&chunk);
             match verify.check(&out) {
                 Err(()) => return PumpEnd::Mismatch,
@@ -1259,7 +1364,26 @@ impl Read<'_> {
         }
         // A clean end: was it the container's?
         let t_e = now_ms();
-        match self.confirm_end(t_e).await {
+        match self.confirm_end(t_e, read < SMALL_LOG_BYTES).await {
+            EndKind::Short { in_time } => {
+                let held = redactor
+                    .take()
+                    .expect("held until the end")
+                    .finish_confirmed();
+                // Held bytes that differ from a stored row, or an end inside
+                // the stored part: an earlier read got further, so this one
+                // was cut off. The next read compares the whole log.
+                let fresh = verify.check(&held).ok().map(|n| held[n..].to_vec());
+                let in_time = in_time && fresh.is_some() && !verify.ends_inside();
+                match self.store(&mut batch, gen, None).await {
+                    Ok(()) => PumpEnd::Short(ShortRead {
+                        tail: fresh.unwrap_or_default(),
+                        gen,
+                        in_time,
+                    }),
+                    Err(e) => e,
+                }
+            }
             EndKind::Unconfirmed(why) => {
                 let _ = self.store(&mut batch, gen, None).await;
                 PumpEnd::Broken(Failure::Source(why))
@@ -1285,18 +1409,8 @@ impl Read<'_> {
                     };
                 }
                 if batch.bytes.is_empty() {
-                    match self
-                        .ctx
-                        .db
-                        .set_log_stream_state(
-                            self.fence,
-                            self.writer,
-                            LogStreamState::Complete,
-                            Timestamp(now_ms()),
-                        )
-                        .await
-                    {
-                        Ok(()) | Err(LogAppendError::Closed) => PumpEnd::Complete,
+                    match complete(self.ctx, self.fence, self.writer).await {
+                        Ok(()) => PumpEnd::Complete,
                         Err(e) => PumpEnd::Refused(e),
                     }
                 } else {
@@ -1316,9 +1430,9 @@ impl Read<'_> {
         source_state(self.ctx, self.source).await
     }
 
-    /// After a clean end at `t_e`: poll the source state for the
-    /// container's end (2.4).
-    async fn confirm_end(&self, t_e: i64) -> EndKind {
+    /// After a clean end at `t_e`, of a read that got little if `short`: poll
+    /// the source state for the container's end (2.4).
+    async fn confirm_end(&self, t_e: i64, short: bool) -> EndKind {
         let opened_id = match &self.before {
             Some(LogSourceState::Running { container_id }) => container_id.clone(),
             _ => None,
@@ -1328,7 +1442,11 @@ impl Read<'_> {
         loop {
             match self.state().await {
                 Some(LogSourceState::Ended { finished_at, .. }) => {
-                    if opened_after_end || finished_at.0 <= t_e + self.ctx.timing.end_skew_ms {
+                    let in_time = finished_at.0 <= t_e + self.ctx.timing.end_skew_ms;
+                    if short && !opened_after_end {
+                        return EndKind::Short { in_time };
+                    }
+                    if opened_after_end || in_time {
                         return EndKind::Confirmed;
                     }
                     return EndKind::Unconfirmed("the read ended before the container did".into());
@@ -1534,180 +1652,6 @@ pub async fn pump_log_stream(
         appended += out.len() as u64;
     }
     Ok(appended)
-}
-
-/// The lease one replica holds to run the ledger sweep.
-pub const LEDGER_SWEEP_LEASE: &str = "ledger-sweep";
-
-/// How often the ledger sweep runs.
-pub const LEDGER_SWEEP_EVERY: Duration = Duration::from_secs(30);
-
-/// The longest the ledger sweep waits on one unit's revocations.
-pub const LEDGER_REVOKE_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// The longest one ledger sweep pass runs; the units it did not reach are
-/// the next pass's.
-pub const LEDGER_SWEEP_PASS_BOUND: Duration = Duration::from_secs(300);
-
-/// The ledger sweep lease's TTL: longer than a pass, so a pass in progress
-/// is never taken over.
-const LEDGER_SWEEP_LEASE_TTL_MS: i64 = 360_000;
-
-/// Units one page of a ledger sweep pass reads.
-const LEDGER_SWEEP_PAGE: u32 = 100;
-
-/// What one ledger sweep pass did.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct LedgerSweep {
-    /// Ledgers purged.
-    pub purged: usize,
-    /// Units whose revocation failed or timed out: each waits out its
-    /// backoff before it is tried again.
-    pub failed: usize,
-}
-
-/// One ledger sweep pass (I7, I8): the due units, oldest first, skipping
-/// units whose revocation is backing off, page after page. Each unit's
-/// minted tokens not revoked yet are revoked under
-/// [`LEDGER_REVOKE_TIMEOUT`]; a unit whose revocation succeeded is purged;
-/// one that failed or timed out backs off (one minute, doubling to an
-/// hour) and is purged anyway once past its hard cap (logging where, never
-/// the tokens). A unit in backoff is left out of the next page, so units
-/// that keep failing never hide the ones behind them. The pass ends when a
-/// page brings no unit it has not seen, or at [`LEDGER_SWEEP_PASS_BOUND`].
-pub async fn sweep_ledgers(
-    logs: &LogService,
-    forge: &dyn scarab_forge::ForgePort,
-    now: Timestamp,
-) -> LedgerSweep {
-    let deadline = tokio::time::Instant::now() + LEDGER_SWEEP_PASS_BOUND;
-    let mut out = LedgerSweep::default();
-    let mut seen: HashSet<LogStreamId> = HashSet::new();
-    while tokio::time::Instant::now() < deadline {
-        let due = match logs
-            .units_to_purge(now, LEDGER_HARD_CAP_MS, LEDGER_SWEEP_PAGE)
-            .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::debug!(error = %e, "log ledger: the purge query failed");
-                break;
-            }
-        };
-        let full = due.len() >= LEDGER_SWEEP_PAGE as usize;
-        let fresh: Vec<_> = due
-            .into_iter()
-            .filter(|c| seen.insert(c.unit.clone()))
-            .collect();
-        if fresh.is_empty() {
-            break;
-        }
-        for c in fresh {
-            if tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            sweep_unit(logs, forge, &c, now, &mut out).await;
-        }
-        if !full {
-            break;
-        }
-    }
-    out
-}
-
-/// Revoke and purge one due unit (see [`sweep_ledgers`]).
-async fn sweep_unit(
-    logs: &LogService,
-    forge: &dyn scarab_forge::ForgePort,
-    c: &scarab_engine::PurgeCandidate,
-    now: Timestamp,
-    out: &mut LedgerSweep,
-) {
-    if c.row.revoke_attempted_at.is_none() {
-        let revoked = tokio::time::timeout(
-            LEDGER_REVOKE_TIMEOUT,
-            crate::exec::forge_token::revoke_ledger_generations(
-                logs,
-                forge,
-                &c.unit,
-                crate::exec::forge_token::RevokeScope::All,
-                now,
-            ),
-        )
-        .await
-        .unwrap_or(false);
-        if revoked {
-            let _ = logs.mark_unit_revoked(&c.unit, now).await;
-        } else if !c.past_cap {
-            out.failed += 1;
-            if let Err(e) = logs.record_revoke_failure(&c.unit, now).await {
-                tracing::debug!(error = %e, "log ledger: recording a failed revocation failed");
-            }
-            return;
-        } else {
-            tracing::warn!(
-                run = %c.unit.run.0, step = %c.unit.step.0, attempt = %c.unit.attempt.0,
-                "log ledger: purging a unit whose forge tokens could not all be revoked; \
-                 they expire on their own"
-            );
-        }
-    }
-    // At the generation the candidate was read at: one written since (a
-    // late launch) holds a token this pass may not have revoked, and waits
-    // for the next pass.
-    match logs.purge_unit(&c.unit, c.row.gen).await {
-        Ok(true) => out.purged += 1,
-        Ok(false) => {}
-        Err(e) => tracing::debug!(error = %e, "log ledger: purge failed; retried"),
-    }
-}
-
-/// Run the ledger sweep every [`LEDGER_SWEEP_EVERY`] while this process
-/// (`owner`) holds [`LEDGER_SWEEP_LEASE`] in `db`, the store `logs` writes
-/// to: one replica sweeps. Its own task,
-/// off the scheduler's tick, so a forge that does not answer delays
-/// nothing else. When `stop` resolves, a pass under way is abandoned and
-/// the lease let go, so another replica sweeps on its next turn rather
-/// than after the lease's TTL (each revocation is idempotent).
-pub fn spawn_ledger_sweeper(
-    logs: Arc<LogService>,
-    db: Arc<dyn LeaseStore>,
-    forge: Arc<dyn scarab_forge::ForgePort>,
-    owner: String,
-    stop: impl std::future::Future<Output = ()> + Send + 'static,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        tokio::pin!(stop);
-        loop {
-            let pass = async {
-                let held = matches!(
-                    db.lease(LEDGER_SWEEP_LEASE, &owner, LEDGER_SWEEP_LEASE_TTL_MS).await,
-                    Ok(l) if l.owner == owner
-                );
-                if held {
-                    let pass = sweep_ledgers(&logs, forge.as_ref(), Timestamp(now_ms())).await;
-                    if pass.failed > 0 {
-                        tracing::info!(
-                            purged = pass.purged,
-                            failed = pass.failed,
-                            "log ledger sweep: some revocations failed; each is retried after its backoff"
-                        );
-                    }
-                }
-            };
-            tokio::select! {
-                _ = &mut stop => break,
-                () = pass => {}
-            }
-            tokio::select! {
-                _ = &mut stop => break,
-                () = tokio::time::sleep(LEDGER_SWEEP_EVERY) => {}
-            }
-        }
-        if let Err(e) = db.release_lease(LEDGER_SWEEP_LEASE, &owner).await {
-            tracing::warn!(error = %e, "log ledger sweep: could not let the lease go; another replica sweeps after its TTL");
-        }
-    })
 }
 
 /// Report a failed read. The common benign case is a step Pod that has not

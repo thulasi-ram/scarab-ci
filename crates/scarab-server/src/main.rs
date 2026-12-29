@@ -1049,13 +1049,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Revoke the forge tokens in due value ledgers and purge them
             // (git-bug 2d78464): a task of its own under its own lease, so
             // a forge that does not answer never holds the driver's cycle.
-            ledger_sweep_handle = Some(scarab_server::log_tail::spawn_ledger_sweeper(
-                logs.clone(),
-                db.clone(),
-                forge.clone(),
-                replica_id.clone(),
-                shutdown_signal(),
-            ));
+            ledger_sweep_handle = Some(
+                scarab_server::retention::ledger_sweep::spawn_ledger_sweeper(
+                    logs.clone(),
+                    db.clone(),
+                    forge.clone(),
+                    replica_id.clone(),
+                    shutdown_signal(),
+                ),
+            );
         }
     }
 

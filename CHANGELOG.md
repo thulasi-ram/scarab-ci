@@ -23,6 +23,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The next Step no longer sometimes starts 30 seconds late.** After a Step's files were saved, the server could ask the
   Pod's workspace sidecar to stop a second time, just after it had stopped. The refusal counted as a failed poll, and the
   Step's end was then noticed only 30 seconds later.
+- **A short log is read again after its container has ended.** Kubernetes sometimes ends a log read early. When the
+  container finished within a few seconds of that, the log was stored cut off, or empty, and shown as complete. A log
+  under 8 KB is now read a second time if its Pod is still there. A larger log is still read once.
 
 ## [0.33.0] - 2026-12-29
 
