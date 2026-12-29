@@ -14,6 +14,10 @@
   Environment authority), [0087](0087-a-human-intervention-is-one-commit.md) (a cancel is
   one guarded commit)
 
+> **Note (2026-12-29):** [0107](0107-a-cloud-identity-can-be-usable-before-approval.md) changes §2: a Step whose only
+> Environment authority is cloud identities usable before approval is not a commit point, so a Run that has started such
+> a `plan` and waits at its gate can still be replaced.
+
 ## Context
 
 A Pipeline that deploys through an Environment with approvers usually has the shape

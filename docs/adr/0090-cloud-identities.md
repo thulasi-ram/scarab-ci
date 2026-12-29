@@ -12,6 +12,10 @@
 > **Note (2026-12-29):** [0105](0105-a-cloud-identity-can-have-several-targets.md) changes two things here. An identity can
 > have several named targets, each with its own settings or audience, in place of one set. A
 > certificate can then carry the target's name in UID, and a token in the claim `scarab.target`.
+>
+> **Note (2026-12-29):** [0107](0107-a-cloud-identity-can-be-usable-before-approval.md) makes one exception to a cloud
+> identity being Environment authority: a Step that uses only identities an org admin marked usable before approval waits
+> for no approval. Their certificate's OU and token's `scarab.environment` say `before-approval-<Environment id>`.
 
 ## Context
 
