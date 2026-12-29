@@ -847,3 +847,23 @@ async fn inmemory_a_leader_deposed_after_its_claim_leaves_a_run_its_successor_fi
     ))
     .await;
 }
+
+/// Kills: a pool that sets no limit on an idle transaction, and one that sets
+/// it on its first connection only.
+#[tokio::test]
+async fn every_connection_of_the_pool_limits_an_idle_transaction() {
+    let Some(tdb) = fresh_db().await else { return };
+    let db = PostgresDb::connect(&tdb.url()).await.unwrap();
+    let pool = db.pool_for_tests();
+    let (mut one, mut two) = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+    for conn in [&mut one, &mut two] {
+        let limit: String = sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
+            .fetch_one(&mut **conn)
+            .await
+            .unwrap();
+        assert_eq!(limit, "5min");
+    }
+    drop((one, two));
+    pool.close().await;
+    tdb.cleanup().await;
+}

@@ -38,6 +38,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Enhancement
 
+- **Postgres ends a server's transaction that was left open for 5 minutes**, for example by a server that was cut off, so its
+  locks no longer stay until TCP gives up. The server sets `idle_in_transaction_session_timeout` on the connections of its main pool.
+  See [Transactions left open](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#transactions-left-open).
 - **Every change to an org's settings is in its security event log**, also one that asks for no passkey: revoking
   an API token, killing, uninstalling or suspending a plugin, removing or yanking a library, stopping trust in a
   library source, and making protection rules stricter. Before, only changes confirmed with a passkey were. A

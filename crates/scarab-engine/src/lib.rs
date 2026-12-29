@@ -1903,13 +1903,14 @@ pub enum DbError {
     /// leader leg quietly; it is never counted toward a dead-letter.
     #[error("not the leader: the lease moved to another owner or a later term")]
     NotLeader,
-    /// A leader-fenced transaction hit its time bound
-    /// ([`LEADER_TX_BOUND_MS`]: a lock wait, a statement, or idle time
-    /// inside it) and rolled back; nothing was written (git-bug aaf4e3e).
+    /// A transaction hit its time bound and rolled back; nothing was written
+    /// (git-bug aaf4e3e). Usually a leader-fenced one ([`LEADER_TX_BOUND_MS`]:
+    /// a lock wait, a statement, or idle time inside it); any other only by
+    /// sitting idle for minutes, the store's limit for every transaction.
     /// Not a fault of the run — a row lock held elsewhere, a slow database —
     /// so the scheduler defers that leader leg to the next tick: no failure
     /// streak starts or ends on it, and nothing dead-letters on it.
-    #[error("a leader transaction hit its time bound and rolled back")]
+    #[error("a transaction hit its time bound and rolled back")]
     FenceTimeout,
     /// The index that keeps an Idempotency key to one Run is missing or was
     /// not built to the end, so a keyed Run was not written. The server
