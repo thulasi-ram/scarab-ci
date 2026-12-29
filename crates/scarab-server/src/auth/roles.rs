@@ -1,14 +1,88 @@
 //! The role a principal holds in a scope right now. A role's name is
 //! [`Role::as_str`](scarab_identity::Role::as_str).
 
-use scarab_identity::Principal;
+use scarab_identity::{IdentityError, Principal, Role};
 
-use crate::auth::AuthState;
+use crate::auth::{AuthPorts, AuthState};
 use crate::base::error::ApiError;
+use crate::base::people::principal_names;
+
+/// Is `subject` in the operator's owners list (`scarab.oauth.owners`) **right
+/// now**: by id or handle (those of accounts merged into it included), or by
+/// the verified email of one of its linked identities under that provider's
+/// rules? The email is the one the person's last sign-in through that provider
+/// stored. An identity store error is an error, never a "no".
+pub(crate) async fn is_install_owner<S: AuthState + ?Sized>(
+    st: &S,
+    subject: &str,
+) -> Result<bool, IdentityError> {
+    let ports = st.auth_ports();
+    let names = principal_names(ports.identities, subject).await?;
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    if ports
+        .oauth_providers
+        .iter()
+        .any(|p| p.matches_owner(&names, None))
+    {
+        return Ok(true);
+    }
+    let Some(store) = ports.identities else {
+        return Ok(false);
+    };
+    let identities = store.identities_of(subject).await?;
+    Ok(identities.iter().any(|i| {
+        let email = i.email.as_deref().filter(|_| i.email_verified);
+        ports
+            .oauth_providers
+            .iter()
+            .filter(|p| p.provider_id() == i.provider)
+            .any(|p| p.matches_owner(&[], email))
+    }))
+}
+
+/// The person a login session belongs to, with the global role they hold
+/// **now**. The session keeps the roles of the sign-in, and the owners list can
+/// change while it lasts: someone taken off it is a `Viewer` from their next
+/// request, as a new sign-in would make them. Someone added to it signs in
+/// again: a session never gains a role.
+///
+/// The server always has a login provider when it has sessions
+/// (`serve::boot`). Without one there is no list to ask, and the session's roles
+/// stand: a test that signs people in with a fake.
+pub(super) async fn session_principal(
+    ports: &AuthPorts<'_>,
+    mut principal: Principal,
+) -> Result<Principal, ApiError> {
+    let elevated = principal.roles.iter().any(|r| *r > Role::Viewer);
+    if !elevated || ports.oauth_providers.is_empty() {
+        return Ok(principal);
+    }
+    if !still_install_owner(ports, &principal.subject).await? {
+        principal.roles = vec![Role::Viewer];
+    }
+    Ok(principal)
+}
+
+/// [`is_install_owner`], for a person signed in with a session: while it cannot
+/// be told, the request fails as a failure of the server and runs with neither
+/// role.
+pub(super) async fn still_install_owner(
+    ports: &AuthPorts<'_>,
+    subject: &str,
+) -> Result<bool, ApiError> {
+    is_install_owner(ports, subject).await.map_err(|e| {
+        tracing::error!(%subject, error = %e, "could not check whether a signed-in person is still in the owners list");
+        ApiError::Unavailable(
+            "could not check your administrator role; try again in a moment. An operator finds \
+             the error in the server's log"
+                .into(),
+        )
+    })
+}
 
 /// The role `principal` holds in `scope` **right now**, across the two live
 /// sources ADR-0049 recognises: the C1 global bootstrap carried on the
-/// principal, and the C2 native bindings in the store. The higher wins, exactly
+/// principal (of a login session: through [`session_principal`]), and the C2 native bindings in the store. The higher wins, exactly
 /// as [`authorize_scoped`](crate::auth::authorize_scoped) has always treated them.
 ///
 /// "Right now" is the load-bearing word for tokens. This is re-read on every
@@ -41,7 +115,6 @@ pub(crate) async fn holds_role_in<S: AuthState + ?Sized>(
     principal: &Principal,
     org: &str,
 ) -> bool {
-    use scarab_identity::Role;
     if principal.roles.iter().any(|r| *r > Role::Viewer) {
         return true;
     }

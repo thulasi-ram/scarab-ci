@@ -563,3 +563,60 @@ async fn postgres_a_released_claim_leaves_no_lock_held() {
     drop(watcher);
     tdb.cleanup().await;
 }
+
+/// Kills: a claim that the pool's limit on an idle transaction ends while its
+/// request still works under the name. The limit is 5 minutes on a server and
+/// 200 ms here. A second transaction, opened after the claim and left idle as
+/// long, shows when the limit has passed.
+#[tokio::test]
+async fn postgres_a_claim_outlives_the_limit_on_an_idle_transaction() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET idle_in_transaction_session_timeout = '200ms'")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&tdb.url())
+        .await
+        .unwrap();
+    let db = PostgresDb::with_pool(pool.clone());
+    let claim = db
+        .claim_environment_name("acme", "prod-eu")
+        .await
+        .unwrap()
+        .expect("the claim");
+
+    let mut idle = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *idle)
+        .await
+        .unwrap();
+    let mut ended = false;
+    for _ in 0..500 {
+        ended =
+            sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+                .bind(pid)
+                .fetch_one(&tdb.pool)
+                .await
+                .unwrap();
+        if ended {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(ended, "the limit ends a transaction that is not a claim");
+
+    let second = db.claim_environment_name("acme", "prod-eu").await.unwrap();
+    assert!(second.is_none(), "the first claim still holds the name");
+    claim.release().await;
+    drop(idle);
+    pool.close().await;
+    tdb.cleanup().await;
+}

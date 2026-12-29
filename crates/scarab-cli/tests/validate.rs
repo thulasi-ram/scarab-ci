@@ -365,6 +365,76 @@ steps:
     assert!(!text(&out.stdout).contains("gate"), "{}", text(&out.stdout));
 }
 
+/// ADR 0107: whether a cloud identity is usable before approval is a server
+/// setting, so offline validate says what the gates are either way, also
+/// beside a gate whose own line changes. An `approve_when` on a gate with only
+/// such a Step after it fails, as the server refuses it unless the identity is
+/// usable before approval, and the message says where the answer is.
+/// Kills: the gate in front of `plan` printed as a fact; an added gate that is
+/// gone and not said to be; a green check of a Pipeline whose every Run is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_validate_says_both_answers_for_a_step_with_only_a_cloud_identity() {
+    const IF_USABLE: &str =
+        "if the cloud identities these steps ask for are usable before approval";
+    let dir = repo();
+    let validate = |steps: &'static str| {
+        let path = dir.join(".scarab/deploy.yaml");
+        std::fs::write(
+            path,
+            format!("on: {{ push: {{}} }}\nenvironment: prod\nsteps:\n{steps}"),
+        )
+        .unwrap();
+        output(scarab(&dir, &["validate", ".scarab/deploy.yaml"]))
+    };
+    let out = validate(
+        r#"
+  - { id: plan, image: busybox, command: ["true"], identities: [aws-plan] }
+  - { id: approve, gate: manual, needs: [plan] }
+  - { id: apply, image: busybox, command: ["true"], deploy: true, needs: [approve] }
+"#,
+    )
+    .await;
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let (gated, usable) = stdout
+        .split_once(IF_USABLE)
+        .unwrap_or_else(|| panic!("says both:\n{stdout}"));
+    assert!(gated.contains("in front of `plan`"), "{stdout}");
+    assert!(usable.contains("the Environment adds no gate"), "{stdout}");
+
+    let out = validate(
+        r#"
+  - { id: plan, image: busybox, command: ["true"], identities: [aws-plan] }
+  - { id: look, gate: manual }
+  - { id: drift, image: busybox, command: ["true"], identities: [aws-plan], needs: [look] }
+"#,
+    )
+    .await;
+    let stdout = text(&out.stdout);
+    let (gated, usable) = stdout.split_once(IF_USABLE).expect("says both");
+    assert!(gated.contains("in front of `plan`"), "{stdout}");
+    assert!(usable.contains("gate `look`: a plain gate"), "{stdout}");
+    assert!(usable.contains("the Environment adds no gate"), "{stdout}");
+
+    let out = validate(
+        r#"
+  - { id: look, gate: { kind: manual, approve_when: "true" } }
+  - { id: plan, image: busybox, command: ["true"], identities: [aws-plan], needs: [look] }
+"#,
+    )
+    .await;
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains(
+            "error: every Run is refused, unless the cloud identities behind this gate are usable \
+             before approval (`--server` gives the exact answer): gate `look`"
+        ),
+        "{stdout}"
+    );
+}
+
 /// ADR 0094 §8: offline validate shows each Step's `skip_when`, once for a
 /// matrix Step's copies.
 #[tokio::test(flavor = "multi_thread")]

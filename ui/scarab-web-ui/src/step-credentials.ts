@@ -6,7 +6,7 @@
  *  event log's `StepCredentials` entry). */
 export type GivenCredentials = {
   secrets?: string[];
-  cloud_identities?: { name: string; id: string; target?: string | null }[];
+  cloud_identities?: { name: string; id: string; target?: string | null; usable_before_approval?: boolean }[];
   forge_token?: { repository: string; access: string; minted: boolean } | null;
   /** The entry holds `{ source }`, the API the source alone. */
   registry_credential?: string | { source: string } | null;
@@ -27,7 +27,9 @@ export function givenLines(c: GivenCredentials): { text: string; id?: string }[]
   const secrets = c.secrets ?? [];
   if (secrets.length > 0) lines.push({ text: `${secrets.length === 1 ? "secret" : "secrets"} ${secrets.join(", ")}` });
   for (const i of c.cloud_identities ?? []) {
-    lines.push({ text: `cloud identity ${i.name}${i.target ? `, target ${i.target}` : ""}`, id: i.id });
+    const target = i.target ? `, target ${i.target}` : "";
+    const early = i.usable_before_approval ? ", usable before approval" : "";
+    lines.push({ text: `cloud identity ${i.name}${target}${early}`, id: i.id });
   }
   if (c.forge_token) {
     const own = c.forge_token.minted ? "" : ", the connection's own";

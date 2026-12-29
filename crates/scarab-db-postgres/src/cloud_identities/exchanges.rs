@@ -1,5 +1,5 @@
 //! [`StepCredentialExchangeStore`] on Postgres (migrations 0138, 0155,
-//! 0170 and 0177): one row per open exchange, keyed by the SHA-256 of its token.
+//! 0170, 0177 and 0182): one row per open exchange, keyed by the SHA-256 of its token.
 
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
@@ -15,7 +15,7 @@ use crate::PostgresDb;
 
 const COLUMNS: &str = "token_sha256, installation_id, identity_id, identity_name, org, project, \
      repository_id, environment_id, environment_name, run_id, attempt_id, step_id, settings, \
-     certificate, created_at, expires_at, target";
+     certificate, created_at, expires_at, target, before_approval_environment_id";
 
 fn store_err(e: sqlx::Error) -> CloudIdentityError {
     CloudIdentityError::Backend(e.to_string())
@@ -34,13 +34,21 @@ fn exchange_from_row(
     let target: Option<String> = row.try_get("target").map_err(store_err)?;
     let environment_id: Option<String> = row.try_get("environment_id").map_err(store_err)?;
     let environment_name: Option<String> = row.try_get("environment_name").map_err(store_err)?;
-    let environment = match (environment_id, environment_name) {
-        (Some(id), Some(name)) => Some(CredentialEnvironment {
-            id: EnvironmentId::parse(&id)
-                .map_err(|e| corrupt(format!("with an Environment id it cannot read: {e}")))?,
+    let before_approval_id: Option<String> = row
+        .try_get("before_approval_environment_id")
+        .map_err(store_err)?;
+    let parsed = |id: &str| {
+        EnvironmentId::parse(id)
+            .map_err(|e| corrupt(format!("with an Environment id it cannot read: {e}")))
+    };
+    let environment = match (environment_id, environment_name, before_approval_id) {
+        (Some(id), Some(name), None) => CredentialEnvironment::Admitted {
+            id: parsed(&id)?,
             name,
-        }),
-        _ => None,
+        },
+        (None, None, Some(id)) => CredentialEnvironment::BeforeApproval { id: parsed(&id)? },
+        (_, _, None) => CredentialEnvironment::None,
+        (_, _, Some(_)) => return Err(corrupt("with two Environments".into())),
     };
     let repository_id = row
         .try_get::<Option<i64>, _>("repository_id")
@@ -101,6 +109,17 @@ impl StepCredentialExchangeStore for PostgresDb {
                     step.org, step.project
                 ))
             })?;
+        // The Environment's id and its name when it admitted the Step, or its
+        // id in `before_approval_environment_id` alone. A server from before
+        // that column reads the second as no Environment, and never signs that
+        // the Environment admitted a Step it did not.
+        let (environment_id, environment_name, before_approval_id) = match &step.environment {
+            CredentialEnvironment::None => (None, None, None),
+            CredentialEnvironment::Admitted { id, name } => {
+                (Some(id.as_str()), Some(name.as_str()), None)
+            }
+            CredentialEnvironment::BeforeApproval { id } => (None, None, Some(id.as_str())),
+        };
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         sqlx::query("DELETE FROM step_credential_exchanges WHERE expires_at < $1")
             .bind(now)
@@ -111,9 +130,10 @@ impl StepCredentialExchangeStore for PostgresDb {
             "INSERT INTO step_credential_exchanges
                  (token_sha256, installation_id, identity_id, identity_name, org, project,
                   environment_id, environment_name, run_id, attempt_id, step_id, settings,
-                  certificate, created_at, expires_at, repository_id, target)
+                  certificate, created_at, expires_at, repository_id, target,
+                  before_approval_environment_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14,
-                     $15, $16)",
+                     $15, $16, $17)",
         )
         .bind(&exchange.token_sha256)
         .bind(&exchange.installation_id)
@@ -121,8 +141,8 @@ impl StepCredentialExchangeStore for PostgresDb {
         .bind(exchange.identity_name.as_str())
         .bind(&step.org)
         .bind(&step.project)
-        .bind(step.environment.as_ref().map(|e| e.id.as_str().to_string()))
-        .bind(step.environment.as_ref().map(|e| e.name.clone()))
+        .bind(environment_id)
+        .bind(environment_name)
         .bind(&step.run_id)
         .bind(&step.attempt)
         .bind(&step.step_id)
@@ -131,6 +151,7 @@ impl StepCredentialExchangeStore for PostgresDb {
         .bind(exchange.expires_at)
         .bind(repository_id)
         .bind(exchange.target.as_ref().map(|t| t.as_str()))
+        .bind(before_approval_id)
         .execute(&mut *tx)
         .await
         .map_err(store_err)?;

@@ -567,6 +567,21 @@
        }
       },
       {
+       "doc": "Which of `identities` the Step may have before anyone approves the Run, as an org admin marked them. Absent from inputs recorded before it existed, so a rule reads it as `has(step.identities_before_approval) && 'NAME' in step.identities_before_approval`.",
+       "max_len": 1024,
+       "name": "identities_before_approval",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
        "doc": "",
        "max_len": 1024,
        "name": "placement_profiles",
@@ -1046,6 +1061,21 @@
        "doc": "The target of each cloud identity the Step names one for, as `<identity>/<target>`, such as `ecr-push/data`. Absent from inputs recorded before it existed, so a rule reads it as `has(step.identity_targets) && 'NAME/TARGET' in step.identity_targets`.",
        "max_len": 1024,
        "name": "identity_targets",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
+       "doc": "Which of `identities` the Step may have before anyone approves the Run, as an org admin marked them when the Run was created. Absent from inputs recorded before it existed, so a rule reads it as `has(step.identities_before_approval) && 'NAME' in step.identities_before_approval`.",
+       "max_len": 1024,
+       "name": "identities_before_approval",
        "optional": true,
        "ty": {
         "kind": "list",

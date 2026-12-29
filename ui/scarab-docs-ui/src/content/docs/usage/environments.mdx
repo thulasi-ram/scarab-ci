@@ -213,13 +213,14 @@ is queued or waiting for approval, before any Step that uses the Environment's a
 
 ## The approval gate
 
-A Step **uses the Environment's authority** when it declares `secrets:`, requests a governed grant
-or a `k8s_overlay`, asks for `forge_token: write`, or is marked `deploy: true` (itself, or its
+A Step **uses the Environment's authority** when it declares `secrets:`, asks for a cloud identity
+with `identities:`, requests a governed grant or a `k8s_overlay`, asks for `forge_token: write`, or is marked `deploy: true` (itself, or its
 whole pipeline). In an Environment with approvers, no such Step runs until an approver releases an
-**Environment approval gate** upstream of it.
+**Environment approval gate** upstream of it. The one exception is a Step that uses nothing of the authority but
+cloud identities [usable before approval](#a-plan-before-the-approval).
 
 An Environment approval gate is a `gate: manual` with a Step after it, through `needs`, that uses
-the Environment's authority. Only these gates need the Environment's approvers and a step-up. Any
+the Environment's authority and is not that exception. Only these gates need the Environment's approvers and a step-up. Any
 other `manual` gate in the Run is a plain gate: anyone with write on the Project releases it with
 one approval. Which gates are approval gates is decided when the Run is created and stored with it;
 the Run page marks them, and `scarab validate` lists them. On the Run page an approval gate reads
@@ -292,10 +293,16 @@ approvals are not checked for Write at all; the left-the-org rule still applies.
 or handle to have every approval checked.
 
 A cloud identity is authority too: a cloud role that trusts the Environment's id trusts the Step as
-the Environment. So any Step, whether it uses the authority otherwise or not, gets its cloud
-identities only when an approval gate upstream passes the same checks; otherwise it gets none, and
-it still launches. A rerun of it after the approval passed the maximum age, the approvers changed
-or the ref was taken out of the allowed refs gets none.
+the Environment. A Step that asks for one, defined at any scope, therefore waits for an approval gate
+like the others, and its launch is refused when none upstream passes the checks above.
+
+### A plan before the approval
+
+That goes for a `plan` Step too: with `identities:` on it, the Environment adds a gate in front of `plan`, besides the
+one you put after it. To let it plan first, an org admin gives it a cloud identity marked **Usable before
+approval**, best for one repository. `plan` then runs with nobody asked, on an allowed ref, and `apply` waits. Its
+credential does not say that the Environment admitted it. Mark `apply` with `deploy: true`, not the pipeline. The whole setup, and what
+the mark gives up, is in [Plan before approval, apply after it](/scarab-ci/usage/cloud-identities/#plan-before-approval-apply-after-it).
 
 The policy engine applies these rules, next to the org's and the Project's Policies. Each rule
 shows in the decision log under its own name:

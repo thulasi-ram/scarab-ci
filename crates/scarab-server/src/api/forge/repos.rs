@@ -875,6 +875,9 @@ pub(crate) async fn register_repo_webhook(
         .ok_or(ApiError::NotFound)?;
 
     let hook = try_register_webhook(&st, &conn, &repo, Vec::new()).await;
+    if matches!(hook, HookOutcome::NotRecorded(_)) {
+        guard.changed_despite_error();
+    }
     if let Some(e) = hook.failure() {
         return Err(ApiError::BadRequest(e.to_string()));
     }

@@ -482,6 +482,7 @@ fn credential_specs() -> Vec<(&'static str, StepSpec)> {
     let mut identity = build_spec();
     identity.identities = vec!["cache-aws".into()];
     identity.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: "cache-aws".into(),
         id: "ciabc".into(),
         environment: None,

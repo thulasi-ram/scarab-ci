@@ -99,7 +99,8 @@ pub(crate) struct StepAdmission {
     /// within the maximum approval age, with the approver set unchanged, on
     /// a ref still allowed), or the Run's ref is no longer allowed in an
     /// Environment with none (ADR-0075 §3): it gets no cloud identity
-    /// credentials, and it keeps its ref's cache scope.
+    /// credentials but those usable before approval (ADR 0107), and it keeps
+    /// its ref's cache scope.
     pub(crate) before_approval: bool,
     /// The id of the Environment that admitted the Step, read with the
     /// rules it was admitted by: what a cloud identity's credential names
@@ -406,8 +407,7 @@ async fn step_admit(
             git_ref: &ctx.git_ref,
             protection: rules,
             step: id,
-            uses_authority: spec
-                .map(|(ir, s)| scarab_policy::run_create::uses_environment_authority(ir, s)),
+            uses: spec.map(|(ir, s)| scarab_policy::run_create::environment_use(ir, s)),
             approval_gates: &gates,
             now_ms,
         }),
@@ -627,6 +627,9 @@ fn step_admit_input(
                 .map_err(|e| e.to_string())?,
             ),
             identity_targets: Some(rc::identity_targets(s, &what).map_err(|e| e.to_string())?),
+            identities_before_approval: Some(
+                rc::identities_before_approval(s, &what).map_err(|e| e.to_string())?,
+            ),
             forge_token: s.forge_token.map(|t| match t {
                 scarab_pipeline::ForgeToken::Read => rc::ForgeToken::Read,
                 scarab_pipeline::ForgeToken::Write => rc::ForgeToken::Write,

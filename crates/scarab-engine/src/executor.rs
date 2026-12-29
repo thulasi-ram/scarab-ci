@@ -52,9 +52,13 @@ pub struct AdmittedCloudIdentity {
     pub name: String,
     /// The identity's id, the credential's subject.
     pub id: String,
-    /// The id of the Environment the credential names; `None` in a Run with
-    /// no Environment, which a credential names as `none`.
+    /// What the credential says of the Environment that governs the Run: its
+    /// id, `before-approval-` and its id for an identity usable before
+    /// approval, or `None` in a Run with no Environment, for which a
+    /// credential says `none`.
     pub environment: Option<String>,
+    /// The identity is usable before approval (ADR 0107).
+    pub usable_before_approval: bool,
     pub credential: AdmittedCredential,
     /// When the credential was made, unix seconds.
     pub issued_at: i64,
@@ -904,6 +908,7 @@ impl crate::StepSpec {
                     name: a.name.clone(),
                     id: a.id.clone(),
                     target: self.identity_targets.get(&a.name).cloned(),
+                    usable_before_approval: a.usable_before_approval,
                 })
                 .collect(),
             forge_token,

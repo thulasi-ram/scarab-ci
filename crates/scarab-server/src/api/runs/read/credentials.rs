@@ -34,6 +34,10 @@ pub struct GivenCloudIdentityDto {
     /// with no targets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The identity is usable before approval, and its credential says so
+    /// whether or not an approval admitted the Step. Absent when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usable_before_approval: bool,
 }
 
 /// The forge token a Step got.
@@ -59,6 +63,7 @@ impl From<StepCredentials> for StepCredentialsDto {
                     name: i.name,
                     id: i.id,
                     target: i.target,
+                    usable_before_approval: i.usable_before_approval,
                 })
                 .collect(),
             forge_token: given.forge_token.map(|t| GivenForgeTokenDto {

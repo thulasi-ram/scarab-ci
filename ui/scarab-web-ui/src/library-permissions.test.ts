@@ -6,6 +6,7 @@ import {
   installGives,
   openReview,
   plainRows,
+  usableBeforeApprovalIn,
   identityUse,
   type Review,
 } from "./library-permissions";
@@ -185,6 +186,18 @@ describe("the rows", () => {
     const all = [at({ web: {}, data: {} }), at({ web: {} }, "staging"), at({ x: {} }, undefined, "deploy"), at(null, "dev")];
     expect(identityTargets("ecr-push", all)).toBe("data, web; web (Environment staging)");
     expect(identityTargets("ecr-push", [at(null)])).toBeNull();
+  });
+
+  // Kills: an identity accepted for a library with nothing that says its steps
+  // get it before anyone approves.
+  it("says where the identity is usable before approval", () => {
+    const at = (environment: string, project: string | null, usable_before_approval: boolean) =>
+      ({ name: "aws-plan", environment, project, usable_before_approval }) as CloudIdentity;
+    const all = [at("staging", null, true), at("production", "infra", true), at("production", null, false)];
+    expect(usableBeforeApprovalIn("aws-plan", all)).toBe(
+      "Environment production (Project infra), Environment staging",
+    );
+    expect(usableBeforeApprovalIn("aws-plan", [all[2]!])).toBeNull();
   });
 
   // Kills: a limit matched by the file alone, which says a library in another

@@ -326,6 +326,10 @@ fn inline_level(
                 "environment_approval_gate",
                 step.environment_approval_gate.is_some(),
             ),
+            (
+                "identities_before_approval",
+                !step.identities_before_approval.is_empty(),
+            ),
             ("library_requests", !step.library_requests.is_empty()),
         ] {
             if set {

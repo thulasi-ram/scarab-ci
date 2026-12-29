@@ -1067,6 +1067,18 @@ impl EnvironmentGovernanceStore for PostgresDb {
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        // The holder works on other connections and on the secret store while
+        // this transaction sends nothing, for as long as its request takes,
+        // so the pool's limit on an idle transaction would free the name in
+        // the middle of the work. With no limit, the claim of a server that
+        // stopped goes when its connection closes, and that of one cut off
+        // from the network when Postgres's TCP keepalives give up on it.
+        // Until then only claims of this one name are refused: the
+        // transaction holds no row, and nothing waits for its lock.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .map_err(org_environment_store_err)?;
         let key = environment_name_lock_key(org, name);
         let locked: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")

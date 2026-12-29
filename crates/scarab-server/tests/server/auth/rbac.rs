@@ -56,7 +56,7 @@ fn github_provider(forge_url: Option<&str>) -> Arc<OAuthAuthenticator> {
         userinfo_url: "https://github.invalid/user".into(),
         oidc_issuer: None,
         scopes: String::new(),
-        owners: vec![],
+        owners: vec!["root".into()],
         provider_id: "default".into(),
         unqualified_ids: true,
         name: "GitHub".into(),

@@ -963,7 +963,8 @@ export interface paths {
         put?: never;
         /**
          * Define a cloud identity
-         * @description Its scope, name and form are fixed once it exists. To move an identity
+         * @description Its scope, name, form and whether it is usable before approval are fixed
+         *     once it exists. To move an identity
          *     to another scope, create a new one there (it gets a new id) and delete
          *     the old one: the cloud's trust rule pins the id, so it has to be
          *     changed on purpose to trust the new identity.
@@ -1006,7 +1007,8 @@ export interface paths {
         get: operations["get_cloud_identity"];
         /**
          * Change a cloud identity
-         * @description Only these five change. Its scope, name and form are fixed: to move
+         * @description Only these five change. Its scope, name, form and whether it is usable
+         *     before approval are fixed: to move
          *     it to another scope, create a new identity there, which gets a new id,
          *     so the cloud's trust rule has to be changed on purpose to trust it.
          */
@@ -4689,6 +4691,8 @@ export interface components {
             created_by: string;
             /** @description The Environment of an Environment or Environment+Project identity. */
             environment?: string | null;
+            /** @description The identity's entity tag, for `If-Match` on its PUT. */
+            etag: string;
             form: components["schemas"]["CloudIdentityFormDto"];
             /**
              * @description Opaque, made by the server: the subject of every credential signed
@@ -4721,6 +4725,8 @@ export interface components {
              * @description Unix ms.
              */
             updated_at: number;
+            /** @description A Step may have it before anyone approves the Run. */
+            usable_before_approval: boolean;
         };
         /**
          * @description How a Step receives an identity's credential.
@@ -5111,6 +5117,14 @@ export interface components {
              *     has its own. `null` or left out: an identity with no targets.
              */
             targets?: Record<string, never> | null;
+            /**
+             * @description Let a Step have the identity, for any of its targets, before anyone
+             *     approves the Run. Only for an identity with an `environment`: the Run's
+             *     ref must still be one the Environment allows. Its credentials then name
+             *     the Environment as `before-approval-<id>`. Never changes. Left out:
+             *     `false`.
+             */
+            usable_before_approval?: boolean;
         };
         /**
          * @description `POST /v1/connections` body (the manual path): the forge to
@@ -6335,6 +6349,11 @@ export interface components {
              *     with no targets.
              */
             target?: string | null;
+            /**
+             * @description The identity is usable before approval, and its credential says so
+             *     whether or not an approval admitted the Step. Absent when `false`.
+             */
+            usable_before_approval?: boolean;
         };
         /** @description The forge token a Step got. */
         GivenForgeTokenDto: {
@@ -10687,7 +10706,8 @@ export interface components {
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
          *     audience, plugin, settings, targets and library limit, under the rules of its form. Another key
-         *     (`name`, `form`, `project`, `environment`) is 400, naming it.
+         *     (`name`, `form`, `project`, `environment`, `usable_before_approval`, all
+         *     fixed) is 400, naming it.
          */
         UpdateCloudIdentityRequest: {
             audience?: string | null;
@@ -13038,7 +13058,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept */
+            /** @description a name, form, audience, plugin, settings or targets that break their rules, `usable_before_approval` with no `environment`, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13152,7 +13172,10 @@ export interface operations {
     update_cloud_identity: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only the identity whose `etag` this is */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -13176,7 +13199,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
+            /** @description no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, settings the plugin does not declare or accept, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13201,6 +13224,13 @@ export interface operations {
             };
             /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the identity changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

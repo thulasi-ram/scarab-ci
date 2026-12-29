@@ -955,6 +955,7 @@ async fn the_step_pod_admission_policy_holds_server_created_pods_to_their_own_se
     credentialed.resolved_secrets =
         scarab_engine::ResolvedSecrets(vec![("DB_PASSWORD".into(), "sekret-vap".into())]);
     credentialed.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        usable_before_approval: false,
         name: "deploy".into(),
         id: "ci0123456789abcdefghijklmnop".into(),
         environment: None,

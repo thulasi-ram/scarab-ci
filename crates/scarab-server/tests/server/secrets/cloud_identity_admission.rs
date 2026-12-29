@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_cloud_identity::signing::CloudIdentitySigner;
@@ -33,8 +33,8 @@ use scarab_forge::{Event, ForgeConnection, ForgeConnectionStore, ForgeIdRead, Fo
 use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretScope;
 use scarab_server::{
-    router, trigger_run_from_event, AdmissionPorts, AppState, LogService, RedactionLedgerExecutor,
-    SecretInjectingExecutor,
+    dispatch_run, router, trigger_run_from_event, AdmissionPorts, AppState, DispatchKind,
+    LogService, RedactionLedgerExecutor, SecretInjectingExecutor,
 };
 use scarab_testkit::{
     environment_id_for, FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb,
@@ -43,6 +43,10 @@ use scarab_testkit::{
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+/// A commit in the history of `main`, which no branch or tag points at.
+const OLDER: &str = "3333333333333333333333333333333333333333";
+/// Whom an approval is recorded as with authentication off.
+const ANYONE: &str = "anonymous";
 
 fn repo() -> RepoRef {
     RepoRef {
@@ -52,10 +56,18 @@ fn repo() -> RepoRef {
 }
 
 fn push() -> Event {
+    push_to("web")
+}
+
+/// A push to the branch `main` of `acme/<name>`.
+fn push_to(name: &str) -> Event {
     Event::Push {
         actor: "octocat".into(),
         actor_id: String::new(),
-        repo: repo(),
+        repo: RepoRef {
+            name: name.into(),
+            ..repo()
+        },
         r#ref: "refs/heads/main".into(),
         after: SHA.into(),
         message: "ship it".into(),
@@ -95,6 +107,7 @@ fn pipeline(environment: &str, identities: &str) -> String {
 /// A token identity named `name` at `scope`.
 fn token_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     CloudIdentity {
+        usable_before_approval: false,
         only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
@@ -156,7 +169,8 @@ struct Stack {
 }
 
 impl Stack {
-    /// The stack, `prod` admitting `acme/web` with no approvers, `sccache`
+    /// The stack, `prod` admitting `acme/web` and `acme/infra` with no
+    /// approvers, `sccache`
     /// defined at the org and `deploy-aws` at the org's `prod`. `None`
     /// without Postgres.
     async fn new(signed: bool) -> Option<Self> {
@@ -175,12 +189,10 @@ impl Stack {
         let mem = Arc::new(InMemoryDb::new());
         let db: Arc<dyn Db> = mem.clone();
         let clock = Arc::new(FakeClock::new(1_000));
-        let governance = Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
-            "acme",
-            "web",
-            "prod",
-            Default::default(),
-        ));
+        let governance = InMemoryEnvironmentGovernance::new()
+            .with_project_overlay("acme", "web", "prod", Default::default())
+            .with_project_overlay("acme", "infra", "prod", Default::default());
+        let governance = Arc::new(governance);
         let log = Arc::new(InMemorySecurityEvents::new());
         Some(Self {
             mem,
@@ -216,13 +228,117 @@ impl Stack {
             .with_file(".scarab/ci.yaml", yaml)
             .with_commit("refs/heads/main", SHA)
             .with_commit("refs/heads/feature", SHA);
+        let (db, clock) = (self.db.as_ref(), self.clock.as_ref());
+        trigger_run_from_event(&forge, db, clock, self.ports(), event)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// The Run dispatching `yaml` at `git_ref` creates: the branch `main`, or
+    /// [`OLDER`], a commit in its history.
+    async fn dispatch(&self, yaml: &str, git_ref: &str) -> RunId {
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml)
+            .with_commit("refs/heads/main", SHA)
+            .with_commit(OLDER, OLDER)
+            .with_branch("main", SHA)
+            .with_branch_history("main", &[OLDER]);
+        dispatch_run(
+            &forge,
+            self.db.as_ref(),
+            self.clock.as_ref(),
+            self.ports(),
+            "amy".into(),
+            repo(),
+            git_ref.into(),
+            "ci".into(),
+            Default::default(),
+            DispatchKind::Manual,
+            None,
+        )
+        .await
+        .expect("dispatched")
+    }
+
+    fn ports(&self) -> AdmissionPorts<'_> {
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = self.signer.as_deref();
         ports.placement = self.placement.as_ref();
-        trigger_run_from_event(&forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
+        ports
+    }
+
+    /// Give `prod` the approver `who`, a subject or a member group.
+    async fn approver(&self, who: &str) {
+        self.governance
+            .change_environment_governance(
+                scarab_project::EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &scarab_project::EnvironmentProtectionRules {
+                        approvers: vec![who.into()],
+                        ..Default::default()
+                    },
+                    expected: None,
+                },
+                "seed",
+                0,
+                None,
+            )
             .await
-            .map_err(|e| e.to_string())
+            .unwrap();
+    }
+
+    /// Release `run`'s gate `approve`, as [`ANYONE`].
+    async fn approve(&self, run: &RunId) {
+        let app = router(
+            AppState::new(self.db.clone(), self.clock.clone(), self.logs.clone())
+                .with_environment_governance(self.governance.clone())
+                .with_member_groups(self.groups.clone()),
+        );
+        let body = crate::common::approve_body(self.db.as_ref(), run, "approve").await;
+        let resp = app
+            .oneshot(
+                Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    }
+
+    /// Define the token identity `name` at `scope`, usable before approval
+    /// or not.
+    async fn define(&self, seed: u8, name: &str, scope: SecretScope, before_approval: bool) {
+        let identity = CloudIdentity {
+            usable_before_approval: before_approval,
+            ..token_identity(seed, name, scope)
+        };
+        assert!(self.pg.insert_cloud_identity(&identity).await.unwrap());
+    }
+
+    /// The identities `run`'s Step `step` launched with; `None` when it was
+    /// not launched.
+    async fn given(&self, run: &RunId, step: &str) -> Option<Vec<AdmittedCloudIdentity>> {
+        let steps = self.db.steps_of_run(run).await.unwrap();
+        let mut step = steps.into_iter().find(|s| s.step.0 == step).unwrap();
+        step.attempts = vec![step.attempts.pop()?];
+        let launched = self.backend.launched_spec(&FakeExecutor::handle_for(&step));
+        launched.map(|spec| spec.admitted_identities)
+    }
+
+    /// The version of the pipeline stored for `run`.
+    async fn ir_version(&self, run: &RunId) -> u64 {
+        let ir = self.db.run_ir(run).await.unwrap().expect("a stored IR");
+        ir["ir_version"].as_u64().unwrap()
+    }
+
+    /// Whether `prod` put its approval gate in `run`.
+    async fn waits(&self, run: &RunId) -> bool {
+        let steps = self.db.steps_of_run(run).await.unwrap();
+        steps.iter().any(|s| s.step.0 == "environment-approval")
     }
 
     /// The message of the latest refused Run, which must be refused for a
@@ -1101,47 +1217,14 @@ async fn a_refresh_goes_on_after_the_approver_left_the_group() {
         return;
     };
     let deployers = "~g_00000000000000000000000000000001";
-    // Whom an approval is recorded as with authentication off.
-    s.groups
-        .seed("acme", deployers, "deployers", &["anonymous"]);
-    s.governance
-        .change_environment_governance(
-            scarab_project::EnvironmentGovernanceChange::Baseline {
-                org: "acme",
-                environment: "prod",
-                rules: &scarab_project::EnvironmentProtectionRules {
-                    approvers: vec![deployers.into()],
-                    ..Default::default()
-                },
-                expected: None,
-            },
-            "seed",
-            0,
-            None,
-        )
-        .await
-        .unwrap();
+    s.groups.seed("acme", deployers, "deployers", &[ANYONE]);
+    s.approver(deployers).await;
     let yaml = "on:\n  push: {}\nenvironment: prod\nsteps:\n  - { id: approve, gate: manual }\n  \
                 - { id: build, image: busybox, command: [\"true\"], deploy: true, needs: \
                 [approve], identities: [deploy-aws] }\n";
     let run = s.trigger(yaml, &push()).await[0].clone();
     s.tick(&run, ExecState::Running).await;
-    let app = router(
-        AppState::new(s.db.clone(), s.clock.clone(), s.logs.clone())
-            .with_environment_governance(s.governance.clone())
-            .with_member_groups(s.groups.clone()),
-    );
-    let body = crate::common::approve_body(s.db.as_ref(), &run, "approve").await;
-    let resp = app
-        .oneshot(
-            Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    s.approve(&run).await;
     for _ in 0..3 {
         s.tick(&run, ExecState::Running).await;
     }
@@ -1161,7 +1244,7 @@ async fn a_refresh_goes_on_after_the_approver_left_the_group() {
         org: Some("acme".into()),
         at: 2_000,
         kind: scarab_identity::security_event_kind::MEMBER_GROUP_MEMBER_REMOVED.into(),
-        subject: "anonymous".into(),
+        subject: ANYONE.into(),
         caller: "test".into(),
         op: None,
         target: None,
@@ -1173,7 +1256,7 @@ async fn a_refresh_goes_on_after_the_approver_left_the_group() {
     };
     assert!(s
         .groups
-        .remove_group_member("acme", deployers, "anonymous", &left)
+        .remove_group_member("acme", deployers, ANYONE, &left)
         .await
         .unwrap());
     s.clock.advance(300_000);
@@ -1182,6 +1265,266 @@ async fn a_refresh_goes_on_after_the_approver_left_the_group() {
         matches!(refreshed, IdentityRefresh::Replaced { .. }),
         "{refreshed:?}"
     );
+}
+
+/// The org's `prod`.
+fn prod() -> SecretScope {
+    SecretScope::OrgEnvironment {
+        org: "acme".into(),
+        environment: "prod".into(),
+    }
+}
+
+/// `project`'s own in the org's `prod`.
+fn in_prod(project: &str) -> SecretScope {
+    SecretScope::EnvironmentProject {
+        org: "acme".into(),
+        project: project.into(),
+        environment: "prod".into(),
+    }
+}
+
+/// Plan, approve, apply (ADR 0107): the plan runs with its identity before
+/// anyone approved, and its token says so. The apply waits; once approved it
+/// holds two identities, and each token says what its identity is: the one
+/// that needs an approval names the Environment, the other still does not.
+/// Kills: a plan's token that a cloud's rule for the apply role trusts; the
+/// form of a token decided for the Step, so that an approved Step's marked
+/// identity names the Environment; a mark that lets the apply run too.
+#[tokio::test]
+async fn a_plan_has_its_identity_before_the_approval_and_the_apply_after_it() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "aws-plan", prod(), true).await;
+    let yaml = "on:\n  push: {}\nenvironment: prod\nsteps:\n  - { id: plan, image: busybox, \
+                command: [\"true\"], identities: [aws-plan] }\n  - { id: approve, gate: manual, \
+                needs: [plan] }\n  - { id: build, image: busybox, command: [\"true\"], deploy: \
+                true, needs: [approve], identities: [deploy-aws, aws-plan] }\n";
+    let run = s.trigger(yaml, &push()).await[0].clone();
+    assert!(!s.waits(&run).await, "no gate is added in front of `plan`");
+    // Only a Run with a list is kept from a server that cannot read it.
+    let unmarked = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await;
+    let before_approval = scarab_pipeline::IR_VERSION_BEFORE_APPROVAL;
+    assert_eq!(s.ir_version(&run).await, u64::from(before_approval));
+    assert!(s.ir_version(&unmarked[0]).await < u64::from(before_approval));
+    let id = environment_id_for("acme", "prod").to_string();
+    let named = |given: &[AdmittedCloudIdentity]| -> Vec<(String, Value, Value)> {
+        given
+            .iter()
+            .map(|identity| {
+                let environment = claims(identity.token().unwrap())["scarab"].clone();
+                assert_eq!(environment["environment"], json!(identity.environment));
+                (
+                    identity.name.clone(),
+                    environment["environment"].clone(),
+                    environment["environment_name"].clone(),
+                )
+            })
+            .collect()
+    };
+    let before = (
+        "aws-plan".to_string(),
+        json!(format!("before-approval-{id}")),
+        Value::Null,
+    );
+
+    for _ in 0..4 {
+        s.tick(&run, ExecState::Succeeded).await;
+    }
+    let plan = s.given(&run, "plan").await.expect("`plan` was launched");
+    assert_eq!(named(&plan), std::slice::from_ref(&before));
+    assert!(s.given(&run, "build").await.is_none(), "not approved yet");
+
+    s.approve(&run).await;
+    for _ in 0..4 {
+        s.tick(&run, ExecState::Succeeded).await;
+    }
+    let apply = s.given(&run, "build").await.expect("`build` was launched");
+    let approved = ("deploy-aws".to_string(), json!(id), json!("prod"));
+    assert_eq!(named(&apply), [approved, before]);
+}
+
+/// The mark is the one of the identity a repository gets, so a repository's
+/// own identity in the Environment decides for that repository, whichever way
+/// the Environment's own is marked.
+/// Kills: a mark read from any identity of the name, or from the
+/// Environment's, at Run creation; a launch that signs for the wrong one.
+#[tokio::test]
+async fn a_repositorys_own_identity_decides_for_it_whether_approval_is_needed() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "loosened", prod(), false).await;
+    s.define(4, "loosened", in_prod("infra"), true).await;
+    s.define(5, "tightened", prod(), true).await;
+    s.define(6, "tightened", in_prod("infra"), false).await;
+    for (name, project, before_approval) in [
+        ("loosened", "infra", Some(4)),
+        ("loosened", "web", None),
+        ("tightened", "infra", None),
+        ("tightened", "web", Some(5)),
+    ] {
+        let case = format!("{name} in {project}");
+        let yaml = pipeline("prod", &format!("[{name}]"));
+        let run = s.trigger(&yaml, &push_to(project)).await[0].clone();
+        assert_eq!(s.waits(&run).await, before_approval.is_none(), "{case}");
+        s.tick(&run, ExecState::Succeeded).await;
+        let given = s.given(&run, "build").await;
+        let ids = given.map(|given| given.into_iter().map(|i| i.id).collect::<Vec<_>>());
+        let expected = before_approval
+            .map(|seed| vec![CloudIdentityId::from_random_bytes([seed; 24]).to_string()]);
+        assert_eq!(ids, expected, "{case}");
+    }
+}
+
+/// What the name means is asked again at each launch and refresh. Here a
+/// repository's marked identity is deleted, and the name falls back to the
+/// Environment's own, which needs an approval nobody gave.
+/// Kills: a launch that goes by the names Run creation listed; a refresh that
+/// goes on; a Run made while the name needed an approval that loses its gate
+/// when a marked identity takes the name.
+#[tokio::test]
+async fn a_run_listed_before_the_mark_went_away_gets_no_identity() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "aws-plan", prod(), false).await;
+    let yaml = pipeline("prod", "[aws-plan]");
+    let gated = s.trigger(&yaml, &push()).await[0].clone();
+    s.define(4, "aws-plan", in_prod("web"), true).await;
+    s.tick(&gated, ExecState::Succeeded).await;
+    assert!(s.waits(&gated).await);
+    assert!(s.given(&gated, "build").await.is_none(), "it still waits");
+
+    let running = s.trigger(&yaml, &push()).await[0].clone();
+    let queued = s.trigger(&yaml, &push()).await[0].clone();
+    s.tick(&running, ExecState::Running).await;
+    let (_, handle) = s.build(&running).await;
+    assert_eq!(s.given(&running, "build").await.unwrap().len(), 1);
+    let marked = CloudIdentityId::from_random_bytes([4; 24]);
+    assert!(s.pg.delete_cloud_identity("acme", &marked).await.unwrap());
+
+    for _ in 0..3 {
+        s.tick(&queued, ExecState::Succeeded).await;
+    }
+    assert!(s.given(&queued, "build").await.is_none(), "refused");
+    let (step, _) = s.build(&queued).await;
+    assert_eq!(step.status, StepStatus::Failed);
+
+    s.clock.advance(300_000);
+    assert_eq!(s.refresh(&running).await, IdentityRefresh::Stopped);
+    assert!(s.backend.identity_refreshes(&handle).is_empty());
+}
+
+/// A Rerun asks the same questions as the first launch: it gets the marked
+/// identity with nobody asked, and is refused once the name means one that
+/// needs an approval.
+/// Kills: a Rerun that wants an approval the first launch did not; one that
+/// goes by the names Run creation listed.
+#[tokio::test]
+async fn a_rerun_of_a_plan_asks_again_whether_it_needs_an_approval() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "aws-plan", prod(), false).await;
+    s.define(4, "aws-plan", in_prod("web"), true).await;
+    let yaml = pipeline("prod", "[aws-plan]");
+    let run = s.trigger(&yaml, &push()).await[0].clone();
+    for _ in 0..3 {
+        s.tick(&run, ExecState::Succeeded).await;
+    }
+    let rerun = || async {
+        s.clock.advance(3_000);
+        let (db, clock, step) = (s.db.as_ref(), s.clock.as_ref(), StepId("build".into()));
+        scarab_engine::rerun_step(db, clock, &run, &step, None)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            s.tick(&run, ExecState::Succeeded).await;
+        }
+        (
+            s.build_attempts(&run).await.len(),
+            s.given(&run, "build").await.map(|given| given.len()),
+        )
+    };
+    assert_eq!(rerun().await, (2, Some(1)));
+
+    let marked = CloudIdentityId::from_random_bytes([4; 24]);
+    assert!(s.pg.delete_cloud_identity("acme", &marked).await.unwrap());
+    assert_eq!(rerun().await, (3, None), "refused");
+    assert_eq!(s.build(&run).await.0.status, StepStatus::Failed);
+}
+
+/// Kills: a plan its `when:` leaves out of the Run counted as one that needs
+/// the approval. The gate before it would be the Environment's, and with an
+/// `approve_when` every Run of another branch would be refused.
+#[tokio::test]
+async fn a_plan_left_out_of_the_run_needs_no_approval_either() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "aws-plan", prod(), true).await;
+    for branch in ["main", "other"] {
+        let yaml = format!(
+            "on:\n  push: {{}}\nenvironment: prod\nsteps:\n  - {{ id: look, gate: {{ kind: \
+             manual, approve_when: \"true\" }} }}\n  - {{ id: plan, image: busybox, command: \
+             [\"true\"], needs: [look], identities: [aws-plan], when: \"event.branch == \
+             '{branch}'\" }}\n"
+        );
+        let runs = s.trigger(&yaml, &push()).await;
+        assert_eq!(runs.len(), 1, "`plan` runs on {branch}");
+    }
+}
+
+/// Only a Run of a branch, a tag or a pull request of the repository itself
+/// may go before the approval.
+/// Kills: a fork's code with a role in the cloud and nobody asked; a comment,
+/// which anyone may write, or a bare commit, which no branch need hold any
+/// more, that starts such a Run.
+#[tokio::test]
+async fn a_run_that_may_not_be_the_repositorys_own_code_waits_for_the_approval() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.approver(ANYONE).await;
+    s.define(3, "aws-plan", prod(), true).await;
+    let yaml = pipeline("prod", "[aws-plan]")
+        .replace("  push: {}\n", "  push: {}\n  comment: {}\n  manual: {}\n");
+    let mut own_pr = fork_pr();
+    if let Event::PullRequest { fork, .. } = &mut own_pr {
+        *fork = false;
+    }
+    let comment = Event::Comment {
+        actor: "mallory".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        issue: 7,
+        body: "/plan".into(),
+        pull_request: true,
+    };
+    let mut runs = Vec::new();
+    for (case, event, waits) in [
+        ("push", push(), false),
+        ("own pull request", own_pr, false),
+        ("fork", fork_pr(), true),
+        ("comment", comment, true),
+    ] {
+        runs.push((case, s.trigger(&yaml, &event).await[0].clone(), waits));
+    }
+    for (git_ref, waits) in [("refs/heads/main", false), (OLDER, true)] {
+        runs.push((git_ref, s.dispatch(&yaml, git_ref).await, waits));
+    }
+    for (case, run, waits) in runs {
+        assert_eq!(s.waits(&run).await, waits, "{case}");
+        s.tick(&run, ExecState::Succeeded).await;
+        assert_eq!(s.given(&run, "build").await.is_none(), waits, "{case}");
+    }
 }
 
 /// Kills: a stop that lives in one replica's memory: a peer, or a

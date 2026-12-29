@@ -300,6 +300,25 @@ fn app_with(
     oidc: bool,
     tweak: impl FnOnce(AppState) -> AppState,
 ) -> axum::Router {
+    app_on(p, &Accounts::default(), owners, oidc, tweak)
+}
+
+/// What a server keeps about people in its database: two apps on the same
+/// `Accounts` are one server before and after a restart.
+#[derive(Default)]
+struct Accounts {
+    sessions: Arc<InMemorySessions>,
+    identities: Arc<InMemoryIdentities>,
+}
+
+/// [`app_with`] on `accounts`.
+fn app_on(
+    p: &Provider,
+    accounts: &Accounts,
+    owners: Vec<String>,
+    oidc: bool,
+    tweak: impl FnOnce(AppState) -> AppState,
+) -> axum::Router {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     let clock = Arc::new(FakeClock::new(1_000));
     let store = Arc::new(InMemoryObjectStore::new());
@@ -320,12 +339,13 @@ fn app_with(
             forge_url: None,
             login: true,
         })
-        .with_identities(Arc::new(InMemoryIdentities::new())),
+        .with_identities(accounts.identities.clone()),
     );
     router(tweak(
         AppState::new(db, clock, logs)
             .with_public_url("https://scarab.example.com")
-            .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
+            .with_auth(login.clone(), accounts.sessions.clone())
+            .with_identities(accounts.identities.clone())
             .with_oauth_login(login),
     ))
 }
@@ -1151,6 +1171,108 @@ async fn unverified_email_owner_entry_does_not_grant_owner() {
 }
 
 // ---------------------------------------------------------------------------
+// The owners list changes while someone is signed in: the next request counts.
+// ---------------------------------------------------------------------------
+
+async fn get_as(app: &axum::Router, uri: &str, session: &str) -> axum::response::Response {
+    let req = Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {session}"));
+    app.clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+/// The list of Runs: a read that needs no account but the caller's role.
+async fn status_of_runs(app: &axum::Router, session: &str) -> StatusCode {
+    get_as(app, "/v1/runs", session).await.status()
+}
+
+async fn sign_in(app: &axum::Router) -> String {
+    let v = body_json(api_login(app, "good-code").await).await;
+    v["session"].as_str().unwrap().to_string()
+}
+
+/// The operator takes someone off `scarab.oauth.owners` and restarts the
+/// server. The session they have open is a Viewer's from then on, however they
+/// were listed: by handle, or by the verified email of their account. Someone
+/// still listed keeps the role, also when the list changed around them.
+#[tokio::test]
+async fn someone_taken_off_the_owners_list_loses_the_role_in_their_open_session() {
+    for entry in ["8f3c-opaque-uuid", "ada@example.com"] {
+        let p = provider(Some(IdToken {
+            email: Some("ada@example.com".into()),
+            email_verified: Some(serde_json::json!(true)),
+            ..Default::default()
+        }))
+        .await;
+        let accounts = Accounts::default();
+        let on = |owners: &[&str]| {
+            let owners = owners.iter().map(|o| o.to_string()).collect();
+            app_on(&p, &accounts, owners, true, |st| st)
+        };
+        let before = on(&[entry]);
+        let session = sign_in(&before).await;
+        assert!(may_write(&before, &session).await, "{entry}: listed");
+
+        let still = on(&["bob@example.com", entry]);
+        assert!(may_write(&still, &session).await, "{entry}: still listed");
+
+        let after = on(&["bob@example.com"]);
+        assert!(!may_write(&after, &session).await, "{entry}: taken off");
+        let v = body_json(get_as(&after, "/v1/me", &session).await).await;
+        assert_eq!(v["roles"], serde_json::json!(["Viewer"]), "{entry}");
+        assert_eq!(v["global_admin"], false, "{entry}");
+    }
+}
+
+/// Being added to the list takes a new sign-in: a session never gains a role.
+#[tokio::test]
+async fn someone_added_to_the_owners_list_gets_the_role_at_their_next_sign_in() {
+    let p = provider(None).await;
+    let accounts = Accounts::default();
+    let session = sign_in(&app_on(&p, &accounts, vec![], false, |st| st)).await;
+
+    let after = app_on(&p, &accounts, vec!["alice".into()], false, |st| st);
+    assert!(!may_write(&after, &session).await);
+    assert!(may_write(&after, &sign_in(&after).await).await);
+}
+
+/// While the accounts cannot be read, nobody knows whether an owner still is
+/// one: the request is refused as a failure of the server, not served with
+/// either role. A Viewer's session keeps its role without asking.
+#[tokio::test]
+async fn an_owner_the_server_cannot_check_is_refused_and_a_viewer_is_not() {
+    for entry in ["8f3c-opaque-uuid", "ada@example.com"] {
+        let p = provider(Some(IdToken {
+            email: Some("ada@example.com".into()),
+            email_verified: Some(serde_json::json!(true)),
+            ..Default::default()
+        }))
+        .await;
+        let accounts = Accounts::default();
+        let viewer = sign_in(&app_on(&p, &accounts, vec![], true, |st| st)).await;
+        let app = app_on(&p, &accounts, vec![entry.into()], true, |st| st);
+        let owner = sign_in(&app).await;
+
+        accounts.identities.fail_reads(true);
+        assert_eq!(
+            status_of_runs(&app, &owner).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{entry}"
+        );
+        assert_eq!(status_of_runs(&app, &viewer).await, StatusCode::OK);
+        accounts.identities.fail_reads(false);
+        assert_eq!(
+            status_of_runs(&app, &owner).await,
+            StatusCode::OK,
+            "{entry}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Identity links (ADR-0069): a sign-in is pinned by the provider's immutable
 // id, never by the login it happens to carry today.
 // ---------------------------------------------------------------------------
@@ -1250,6 +1372,7 @@ fn two_provider_app(github: &Provider, forgejo: &Provider, owners: Vec<String>) 
         AppState::new(db, clock, logs)
             .with_public_url("https://scarab.example.com")
             .with_auth(gh.clone(), Arc::new(InMemorySessions::new()))
+            .with_identities(identities)
             .with_oauth_login(gh)
             .with_oauth_login(fj),
     )

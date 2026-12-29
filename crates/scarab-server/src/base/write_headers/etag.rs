@@ -51,3 +51,40 @@ pub(crate) fn write_precondition(headers: &HeaderMap) -> Result<WritePreconditio
         )),
     }
 }
+
+/// What a write's `If-Match` (or `If-None-Match: *`) asks of the record it
+/// replaces, held against `current`, that record's tag as read for this write
+/// (`None`: there is none). A form sends the whole record, so one read before
+/// another admin's change would undo it, and an open step-up window would let
+/// a loosening through unasked (flow audit B15). What changes after that read
+/// is for the write itself to refuse. No header: no requirement, as before.
+/// `what` names the record in the refusal.
+pub(crate) fn unchanged_since_read(
+    precondition: &WritePrecondition,
+    current: Option<&str>,
+    what: &str,
+) -> Result<(), ApiError> {
+    if precondition.holds(current) {
+        Ok(())
+    } else if matches!(precondition, WritePrecondition::Absent) {
+        Err(ApiError::PreconditionFailed(format!(
+            "{what} was created since you opened the form; reload"
+        )))
+    } else {
+        Err(ApiError::PreconditionFailed(format!(
+            "{what} changed since you opened it; reload"
+        )))
+    }
+}
+
+/// An entity tag: FNV-1a over `value`'s debug text, as
+/// [`OrgEnvironment::etag`](scarab_project::OrgEnvironment::etag) is over the
+/// Environment. A change detector for `If-Match`, not a security boundary.
+pub(crate) fn tag_of(value: &impl std::fmt::Debug) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{value:?}").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\"{h:016x}\"")
+}

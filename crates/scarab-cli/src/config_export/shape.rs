@@ -601,6 +601,11 @@ pub const CLOUD_IDENTITY: Shape = Shape {
         ("environment", "environment", As::Plain),
         ("project", "project", As::Plain),
         ("only_library", "only_library", As::One(&LIBRARY_LIMIT)),
+        (
+            "usable_before_approval",
+            "usable_before_approval",
+            As::Plain,
+        ),
         ("plugin", "plugin", As::Plain),
         ("audience", "audience", As::Plain),
         ("settings", "settings", As::Keys(FreeForm::Other)),
@@ -612,6 +617,7 @@ pub const CLOUD_IDENTITY: Shape = Shape {
         "created_at",
         "created_by",
         "updated_at",
+        "etag",
     ],
 };
 

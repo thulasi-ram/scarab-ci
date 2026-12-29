@@ -1689,9 +1689,11 @@ fn db_err(e: sqlx::Error) -> DbError {
 /// How long a connection of the pool may hold a transaction open and send
 /// nothing. Past it Postgres ends the session and rolls the transaction back,
 /// so its locks go. It is for a server that was stopped or cut off in the
-/// middle: no transaction here waits on anything but Postgres, so one that is
-/// alive never gets near it. A fenced transaction sets a shorter one of its
-/// own (`begin_bounded`).
+/// middle: a transaction here waits on nothing but Postgres, so one that is
+/// alive never gets near it. The exception is the claim on an Environment's
+/// name, which is open while its request works elsewhere and turns the limit
+/// off for itself (`claim_environment_name`). A fenced transaction sets a
+/// shorter one of its own (`begin_bounded`).
 const IDLE_TRANSACTION_LIMIT: &str = "SET idle_in_transaction_session_timeout = '5min'";
 
 /// The unique index on a step's key within its run (migration 0098).

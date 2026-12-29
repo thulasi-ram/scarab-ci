@@ -22,6 +22,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use scarab_identity::{Principal, PrincipalToken, Role};
 
+use crate::auth::roles::still_install_owner;
 use crate::auth::session::session_hash;
 use crate::auth::tokens::{token_owner_roles, usable_on_core_routes};
 use crate::auth::{AuthPorts, AuthVia, Caller, SessionFacts, SessionSecret};
@@ -204,11 +205,12 @@ pub(super) async fn replay_caller(
             // Global roles: the human's LIVE bootstrap role, never above what
             // the session held when it asked. Bindings are read live by every
             // scoped decision, as for any session.
-            let roles = token_owner_roles(st, &a.for_human)
-                .await
-                .into_iter()
-                .filter(|r| a.role_cap.is_some_and(|cap| *r <= cap))
-                .collect();
+            let was_owner = a.role_cap.is_some_and(|cap| cap >= Role::Owner);
+            let roles = if was_owner && still_install_owner(st, &a.for_human).await? {
+                vec![Role::Owner]
+            } else {
+                Vec::new()
+            };
             Ok(Caller {
                 principal: Principal {
                     subject: session.principal.subject.clone(),

@@ -77,6 +77,51 @@ export function chosenEnvironment(choice: EnvironmentChoice, picked: string): st
   }
 }
 
+/** Which Runs get an identity usable before approval, for its form: those of
+ *  one repository, or of every one that may deploy into the Environment. */
+export const beforeApprovalRuns = (org: string, project: string | null | undefined, environment: string): string =>
+  project ? `Runs of ${org}/${project} in ${environment}` : `Runs of every repository in ${environment}`;
+
+/** The checkbox "Usable before approval" of the form: the Environment it is
+ *  about, whether it can be changed, and whether it is ticked, which is what
+ *  the form sends. `null` with no Environment, where the API takes no mark.
+ *  `identity` is the one an edit shows; a new one has the Environment chosen
+ *  (`null`: not known yet) and the box as it was last `ticked`. */
+export function beforeApprovalMark(
+  identity: Pick<CloudIdentity, "environment" | "usable_before_approval"> | undefined,
+  chosen: string | null,
+  ticked: boolean,
+): { environment: string; fixed: boolean; checked: boolean } | null {
+  const environment = identity ? identity.environment : chosen;
+  if (!environment) return null;
+  return { environment, fixed: identity !== undefined, checked: identity ? identity.usable_before_approval : ticked };
+}
+
+/** Does the allowed ref `pattern` take every branch? The server's `*` matches
+ *  any text, `/` included. */
+function takesEveryBranch(pattern: string): boolean {
+  const head = pattern.replace(/\*+$/, "");
+  return head !== pattern && "refs/heads/".startsWith(head);
+}
+
+/** What to say of an identity usable before approval in an Environment that
+ *  allows every branch, or whose allowed refs could not be read (`null`), else
+ *  `null`. `layers` is each layer's allowed refs (the Environment's, then the
+ *  repository's own): a Run's ref has to match each one that has any. */
+export function everyBranchWarning(
+  environment: string,
+  layers: readonly (readonly string[])[] | null,
+  editing: boolean,
+): string | null {
+  const anyone = "anyone who can push a branch can use this identity with nobody asked";
+  if (layers === null) {
+    return `Could not read the allowed refs of ${environment}. If it allows every branch, ${anyone}.`;
+  }
+  if (layers.some((refs) => refs.length > 0 && !refs.some(takesEveryBranch))) return null;
+  const set = editing ? `To change that, limit the allowed refs of ${environment}.` : `Set the allowed refs of ${environment} first.`;
+  return `${environment} allows every branch, so ${anyone}. ${set}`;
+}
+
 /** May a caller change or delete `identity`: one that names an Environment
  *  needs an org admin (`orgAdmin`), because an Environment+Project identity
  *  wins over the Environment's own in that Environment's Runs. A Project's

@@ -22,7 +22,7 @@ use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
 use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing, SetBy, VariableClash};
 use crate::govern::libraries::LibrariesHeld;
-use crate::launch::governance::{AdmissionPorts, AdmissionRefusal, RunGovernance};
+use crate::launch::governance::{AdmissionRefusal, RunGovernance, RunPorts};
 use crate::launch::origin::TriggerError;
 
 /// `ir` with the `if` of each library Step's identity entry decided from the
@@ -91,13 +91,14 @@ pub(crate) struct Decided<'a> {
 /// failure is an `Err`.
 pub(crate) async fn decide<'a>(
     forge: Option<&dyn scarab_forge::ForgePort>,
-    ports: AdmissionPorts<'_>,
+    run: &mut RunPorts<'_>,
     event: &scarab_forge::Event,
     repo: &scarab_forge::RepoRef,
     ir: Cow<'a, PipelineIr>,
     gov: &RunGovernance,
     guarded_off: &GuardedOff,
 ) -> Result<Result<Decided<'a>, AdmissionRefusal>, TriggerError> {
+    let RunPorts { ports, identities } = run;
     let mut steps = BTreeMap::new();
     if !ir
         .steps
@@ -109,13 +110,6 @@ pub(crate) async fn decide<'a>(
     let store = |e: String| TriggerError::Db(DbError::Other(e));
     let org = repo.owner.as_str();
     let fork = event.is_fork_code() || gov.locked_out();
-    let mut identities = IdentityLookup::new(
-        ports.cloud_identities,
-        ports.cloud_identity_signer,
-        ports.plugins,
-        (org, &repo.name),
-        gov.environment(),
-    );
     let held = LibrariesHeld::of_steps(
         ports.libraries,
         org,
@@ -145,15 +139,11 @@ pub(crate) async fn decide<'a>(
         for request in step.library_requests.clone() {
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
-                PermissionKind::CloudIdentity => identity_missing(
-                    &request,
-                    &step.origin,
-                    org,
-                    held.step(step),
-                    &mut identities,
-                )
-                .await
-                .map_err(|e| store(format!("cloud identity store: {e}")))?,
+                PermissionKind::CloudIdentity => {
+                    identity_missing(&request, &step.origin, org, held.step(step), identities)
+                        .await
+                        .map_err(|e| store(format!("cloud identity store: {e}")))?
+                }
                 PermissionKind::RegistryCredential | PermissionKind::ForgeCredentials => {
                     let grant = if request.kind == PermissionKind::ForgeCredentials {
                         TrustGrant::ForgeCredentials

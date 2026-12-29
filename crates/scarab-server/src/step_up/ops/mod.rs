@@ -27,6 +27,7 @@ mod describe;
 
 // Every governed route's `Op`, by name.
 pub use catalog::*;
+pub(crate) use describe::before_approval_line;
 pub use describe::{
     describe_generic, describe_library_install, describe_library_unyank, describe_secret_match,
     escape_invisible, redact, url_lines, HIDDEN,

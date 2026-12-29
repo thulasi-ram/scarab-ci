@@ -281,6 +281,32 @@ included, and both can be absent, so test with `has()`. This rule keeps everybod
   message: "Only data-platform may use the data account."
 ```
 
+### Rules over identities usable before approval
+
+A step's `identities_before_approval` lists those of its `identities` that it may have before anyone approves the Run
+([Plan before approval, apply after it](/scarab-ci/usage/cloud-identities/#plan-before-approval-apply-after-it)). It is on `steps` at
+`run.create` and on `step` at `step.admit`, and can be absent, so test with `has()`. This rule forbids them:
+
+```yaml
+- when: "steps.exists(s, has(s.identities_before_approval) && s.identities_before_approval.size() > 0)"
+  effect: deny
+  message: "This org does not use cloud identities before approval."
+```
+
+This one allows `aws-plan` in the Project `infra` and nothing else:
+
+```yaml
+- when: >-
+    steps.exists(s, has(s.identities_before_approval) &&
+      s.identities_before_approval.exists(i, i != 'aws-plan' || project.name != 'infra'))
+  effect: deny
+  message: "Only infra may use aws-plan before approval."
+```
+
+A rule at `run.create` reaches new Runs. The same rule at `step.admit`, with `step` in place of `steps.exists(s, …)`, also stops the
+steps of Runs that exist already. A Policy only denies: it cannot put the step behind a gate. For such a step
+`uses_environment_authority` is still true, so a rule that denies on it denies this step too.
+
 ### Rules over chosen connections
 
 A plugin gate's step can choose one of several connections of its installation

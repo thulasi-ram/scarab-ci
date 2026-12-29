@@ -196,7 +196,7 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
         fresh_login_until: session.fresh_login_until(),
     };
     Ok(Caller {
-        principal: session.principal,
+        principal: roles::session_principal(st, session.principal).await?,
         grant: None,
         via: Some(via),
         session: Some(facts),
@@ -230,7 +230,8 @@ pub(crate) async fn login_session_may<S: AuthState + ?Sized>(
     if !session.is_valid(ports.clock.now().await.0) {
         return Ok(false);
     }
-    Ok(roles::live_role_in(&ports, &session.principal, scope)
+    let principal = roles::session_principal(&ports, session.principal).await?;
+    Ok(roles::live_role_in(&ports, &principal, scope)
         .await?
         .is_some_and(|role| role.allows(action)))
 }

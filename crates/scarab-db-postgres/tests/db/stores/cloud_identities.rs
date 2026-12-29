@@ -16,6 +16,7 @@ use serde_json::json;
 fn identity(seed: u8, scope: SecretScope, audience: &str) -> CloudIdentity {
     CloudIdentity {
         only_library: None,
+        usable_before_approval: false,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
         name: CloudIdentityName::parse("deploy").unwrap(),

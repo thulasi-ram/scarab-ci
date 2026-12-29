@@ -460,7 +460,12 @@ fn credentials_given(about: impl Fn(bool) -> About, given: StepCredentials) -> S
     let identities: Vec<Value> = given
         .cloud_identities
         .iter()
-        .map(|i| json!({ "name": i.name, "id": i.id, "target": i.target }))
+        .map(|i| {
+            json!({
+                "name": i.name, "id": i.id, "target": i.target,
+                "usable_before_approval": i.usable_before_approval,
+            })
+        })
         .collect();
     let forge_token = given
         .forge_token
@@ -751,7 +756,8 @@ mod tests {
                 json!({
                     "step": "push-image", "attempt": "a1", "secrets": ["SENTRY_DSN"],
                     "cloud_identities":
-                        [{ "name": "prod-push", "id": "ci-1", "target": "eu-registry" }],
+                        [{ "name": "prod-push", "id": "ci-1", "target": "eu-registry",
+                           "usable_before_approval": false }],
                     "forge_token": { "repository": "acme/web", "access": "read", "minted": true },
                     "registry_credential": null
                 })

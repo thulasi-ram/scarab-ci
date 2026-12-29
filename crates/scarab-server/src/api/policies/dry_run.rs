@@ -501,12 +501,14 @@ async fn pipeline_input(
     // library and credential refusals below, for the Run as it was asked for.
     // The secrets are not looked up: this needs only Read on the Project, and
     // the answer would say which names are set in an Environment.
+    let ports = crate::launch::governance::AdmissionPorts {
+        secrets: None,
+        ..st.admission_ports()
+    };
+    let mut run_ports = ports.for_run(&repo, &gov);
     let decided = match crate::launch::library_permissions::decide(
         st.forge.as_deref(),
-        crate::launch::governance::AdmissionPorts {
-            secrets: None,
-            ..st.admission_ports()
-        },
+        &mut run_ports,
         &event,
         &repo,
         std::borrow::Cow::Borrowed(&ir),
@@ -523,6 +525,20 @@ async fn pipeline_input(
         Ok(ir) => (ir, None),
         Err(refusal) => (ir, Some(refusal)),
     };
+    // As Run creation does: which cloud identities need no approval, then the
+    // gate for the Steps that need one.
+    let ir = crate::launch::admission::before_approval_ir(
+        st.db.as_ref(),
+        &event,
+        &ir,
+        &gov,
+        &mut run_ports.identities,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::launch::origin::TriggerError::Db(e) => ApiError::Db(e),
+        e => ApiError::Db(DbError::Other(e.to_string())),
+    })?;
     // As admission does: the gate the Environment adds is part of the Run
     // its Policies see (ADR-0078 §2), and missing-gate mode `refuse` refuses.
     let (ir, _) = crate::launch::admission::environment_approval_ir(&ir, &gov, &guarded_off)
@@ -538,7 +554,7 @@ async fn pipeline_input(
     let mut connections = crate::launch::connections::GateConnections::new();
     let admitted = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
-        st.admission_ports(),
+        &mut run_ports,
         &event,
         &repo,
         &ir,

@@ -152,28 +152,6 @@ async fn an_owner_cannot_reset_a_member_of_an_org_they_do_not_own() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
-/// A login provider `default` whose install-wide owners are `owners` (never
-/// called: only its owners rules are consulted).
-fn provider_with_owners(owners: &[&str]) -> Arc<scarab_server::oauth::OAuthAuthenticator> {
-    Arc::new(scarab_server::oauth::OAuthAuthenticator::new(
-        scarab_server::config::OAuthConfig {
-            client_id: "cid".into(),
-            client_secret: "sekret".into(),
-            authorize_url: "http://127.0.0.1:9/authorize".into(),
-            token_url: "http://127.0.0.1:9/token".into(),
-            userinfo_url: "http://127.0.0.1:9/user".into(),
-            oidc_issuer: None,
-            scopes: String::new(),
-            owners: owners.iter().map(|o| o.to_string()).collect(),
-            provider_id: "default".into(),
-            unqualified_ids: true,
-            name: "default".into(),
-            forge_url: None,
-            login: true,
-        },
-    ))
-}
-
 /// git-bug 061450a: which install owners hold no passkey is install
 /// posture. An Org's Owner reads their Org's admins only; a global
 /// administrator also sees the bootstrap owners.
@@ -188,9 +166,9 @@ async fn bootstrap_owners_are_counted_only_for_a_global_caller() {
     assert_eq!(sum["admins_total"], 1, "{sum}");
     assert_eq!(sum["admins_without_passkey"], json!([]), "{sum}");
 
-    let amy = h.browser_session(owner("amy")).await;
+    let root = h.browser_session(owner("root")).await;
     let (st, sum) = h
-        .cookie("GET", "/v1/orgs/acme/security/summary", None, &amy)
+        .cookie("GET", "/v1/orgs/acme/security/summary", None, &root)
         .await;
     assert_eq!(st, StatusCode::OK, "{sum}");
     assert_eq!(sum["admins_total"], 2, "{sum}");
@@ -214,9 +192,9 @@ async fn an_email_owners_entry_is_reported_apart_not_counted() {
     });
     let bob = h.browser_session(scoped("bob")).await;
     h.enroll(&bob, &mut passkey(), "bob's key").await;
-    let amy = h.browser_session(owner("amy")).await;
+    let root = h.browser_session(owner("root")).await;
     let (st, sum) = h
-        .cookie("GET", "/v1/orgs/acme/security/summary", None, &amy)
+        .cookie("GET", "/v1/orgs/acme/security/summary", None, &root)
         .await;
     assert_eq!(st, StatusCode::OK, "{sum}");
     assert_eq!(sum["admins_total"], 2, "root and bob: {sum}");

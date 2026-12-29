@@ -12,8 +12,9 @@
 //!    handler as they came: no body is read, nothing is authenticated and
 //!    nothing can refuse them here ([`run_unconfirmed`]). One the guard
 //!    records ([`Recorded::ByGuard`]) has its caller authenticated first, as
-//!    the handler will, and gets its `op.completed` after a 2xx, best-effort,
-//!    also when the client has hung up. A GET registered as a crown jewel
+//!    the handler will, and gets its `op.completed` after a 2xx, or an error
+//!    the handler says came after the change, best-effort, also when the
+//!    client has hung up. A GET registered as a crown jewel
 //!    (the debug shell) is not a read.
 //! 3. With step-up off (dev-insecure, hand-built test states) everything
 //!    passes the same way, and is recorded the same way when the server
@@ -34,6 +35,7 @@
 //!    unanswered is a bug (debug: panic; release: `guard.not_consulted`).
 //!    One that needed no step-up is recorded as in 2, unless the handler
 //!    said that it changes nothing.
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
@@ -219,7 +221,9 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
     } = requested_scope(&st, op, &input).await;
     let org = event_org(&st, &caller, requested_scope.as_ref()).await;
     input.body = ops::redact(&input.body, op.redact);
-    let summary = op.summary(&input);
+    let mut summary = op.summary(&input);
+    let before_approval = before_approval_note(&st, &caller, op, &input, requested_scope.as_ref());
+    summary.changes.splice(0..0, before_approval.await);
     let prepared = Arc::new(Prepared {
         svc: svc.clone(),
         caller,
@@ -241,6 +245,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
         completed_detail: Arc::default(),
         named: Arc::default(),
+        changed_despite_error: Arc::default(),
     };
     let mut req = rebuild(parts, bytes);
     if let Some(org) = known_org {
@@ -500,8 +505,10 @@ fn done(status: StatusCode) -> bool {
 
 /// Does the guard write `op.completed` for an operation answered `status`?
 ///
-/// - One it records: when it was done and changed something, and, however it
-///   ended, when it was confirmed.
+/// - One it records: when it was done and changed something, when its handler
+///   says that it changed something and answers an error for what came after
+///   ([`GuardCtx::changed_despite_error`]), and, however it ended, when it was
+///   confirmed.
 /// - One recorded elsewhere: only when it was confirmed and either failed, or
 ///   its handler noted what that record does not say
 ///   ([`GuardCtx::note_completed`]).
@@ -509,7 +516,9 @@ fn recorded_here(ctx: &GuardCtx, status: StatusCode) -> bool {
     let ticket = ctx.ticket();
     let confirmed = matches!(ticket, Ticket::Authorised(_));
     if ctx.op.recorded == Recorded::ByGuard {
-        return confirmed || (done(status) && !matches!(ticket, Ticket::Unchanged(_)));
+        return confirmed
+            || ctx.changed_despite_error.load(Ordering::Relaxed)
+            || (done(status) && !matches!(ticket, Ticket::Unchanged(_)));
     }
     confirmed && (!done(status) || !ctx.completed_detail.lock().unwrap().is_empty())
 }
@@ -583,6 +592,32 @@ fn unreadable_body(e: &serde_json::Error) -> Response {
         .into_response()
 }
 
+/// The summary's first line for a change of a cloud identity usable before
+/// approval (ADR 0107), which the request does not say: a target added to it
+/// is one more account that Runs nobody approved reach. `None` for any other
+/// identity or operation, and for a caller without Administer where the
+/// identity is written, whom the handler tells nothing about it either.
+async fn before_approval_note(
+    st: &AppState,
+    caller: &Caller,
+    op: &Op,
+    input: &OpInput,
+    scope: Option<&Scope>,
+) -> Option<String> {
+    if op.id != ops::CLOUD_IDENTITY_UPDATE.id {
+        return None;
+    }
+    let param = |name: &str| input.param(name).map(str::to_string);
+    let identity = stored_cloud_identity(st, param("org"), param("id")).await?;
+    let (_, environment) = identity.scope.environment()?;
+    let told = identity.usable_before_approval
+        && caller
+            .may(st, Action::Administer, scope?)
+            .await
+            .is_ok_and(|may| may);
+    told.then(|| ops::before_approval_line(identity.scope.project(), environment, &input.body))
+}
+
 /// The Project whose Administer writes cloud identity `id` of `org`, as its
 /// handler authorizes it
 /// ([`CloudIdentity::written_in_project`](scarab_cloud_identity::CloudIdentity::written_in_project)).
@@ -593,10 +628,20 @@ async fn cloud_identity_project(
     org: Option<String>,
     id: Option<String>,
 ) -> Option<String> {
+    let identity = stored_cloud_identity(st, org, id).await?;
+    identity.written_in_project().map(str::to_string)
+}
+
+/// Cloud identity `id` of `org`; `None` for an id the Org has none for, no
+/// store, or a failed read.
+async fn stored_cloud_identity(
+    st: &AppState,
+    org: Option<String>,
+    id: Option<String>,
+) -> Option<scarab_cloud_identity::CloudIdentity> {
     let store = st.cloud_identities.as_deref()?;
     let id = scarab_cloud_identity::CloudIdentityId::parse(&id?).ok()?;
-    let identity = store.cloud_identity(&org?, &id).await.ok()??;
-    identity.written_in_project().map(str::to_string)
+    store.cloud_identity(&org?, &id).await.ok()?
 }
 
 /// Does `caller` hold, anywhere, a role at least `op.min_role`? Coarse on

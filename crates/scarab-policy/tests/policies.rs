@@ -57,6 +57,7 @@ fn step(id: &str) -> Step {
         env_secrets: None,
         identities: None,
         identity_targets: None,
+        identities_before_approval: None,
         placement_profiles: strings(&[]),
         deploy: false,
         forge_token: Some(ForgeToken::Read),
@@ -522,6 +523,38 @@ fn environment_authority_needs_a_manual_gate_upstream() {
         ..step("deploy")
     };
     assert!(applies(&s, when, &with_steps(vec![ungated])));
+}
+
+/// The rules of the docs that forbid or narrow cloud identities usable before
+/// approval. An input recorded before the field existed matches neither.
+/// Kills: a Policy that cannot see them, or errors on an older input.
+#[test]
+fn a_policy_forbids_or_narrows_identities_before_approval() {
+    let s = schema();
+    let none = r#"steps.exists(s, has(s.identities_before_approval) &&
+        s.identities_before_approval.size() > 0)"#;
+    let narrow = r#"steps.exists(s, has(s.identities_before_approval) &&
+        s.identities_before_approval.exists(i, i != 'aws-plan' || project.name != 'infra'))"#;
+    let plan = |project: &str, listed: Option<&[&str]>| {
+        let mut input = with_steps(vec![Step {
+            identities: Some(strings(&["aws-plan"])),
+            identities_before_approval: listed.map(strings),
+            ..step("plan")
+        }]);
+        input.project.name = project.to_string();
+        input
+    };
+    let cases = [
+        ("older input", plan("infra", None), false, false),
+        ("gated", plan("infra", Some(&[])), false, false),
+        ("in infra", plan("infra", Some(&["aws-plan"])), true, false),
+        ("elsewhere", plan("web", Some(&["aws-plan"])), true, true),
+        ("another", plan("infra", Some(&["aws-deploy"])), true, true),
+    ];
+    for (what, input, denied_by_none, denied_by_narrow) in cases {
+        assert_eq!(applies(&s, none, &input), denied_by_none, "{what}");
+        assert_eq!(applies(&s, narrow, &input), denied_by_narrow, "{what}");
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ use crate::api::secrets::secret_scope;
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_org, stored_project_name};
+use crate::base::write_headers::etag::{tag_of, unchanged_since_read, write_precondition};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
@@ -112,6 +113,13 @@ pub struct CreateCloudIdentityRequest {
     /// left out: any Step that asks for it may have it.
     #[serde(default)]
     pub only_library: Option<LibraryLimitRequest>,
+    /// Let a Step have the identity, for any of its targets, before anyone
+    /// approves the Run. Only for an identity with an `environment`: the Run's
+    /// ref must still be one the Environment allows. Its credentials then name
+    /// the Environment as `before-approval-<id>`. Never changes. Left out:
+    /// `false`.
+    #[serde(default)]
+    pub usable_before_approval: bool,
 }
 
 /// The library an identity is limited to. Another key is 400, naming it.
@@ -155,6 +163,13 @@ impl CreateCloudIdentityRequest {
                 "project and environment must not be empty; leave one out instead".into(),
             ));
         }
+        if self.usable_before_approval && self.environment.is_none() {
+            return Err(CloudIdentityError::Invalid(
+                "only an identity with an `environment` can be usable before approval: nobody \
+                 approves a Run with no Environment"
+                    .into(),
+            ));
+        }
         Ok((
             CloudIdentityName::parse(&self.name)?,
             service_of(
@@ -195,7 +210,8 @@ fn service_of(
 
 /// `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
 /// audience, plugin, settings, targets and library limit, under the rules of its form. Another key
-/// (`name`, `form`, `project`, `environment`) is 400, naming it.
+/// (`name`, `form`, `project`, `environment`, `usable_before_approval`, all
+/// fixed) is 400, naming it.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCloudIdentityRequest {
@@ -281,11 +297,15 @@ pub struct CloudIdentityDto {
     pub targets: Option<serde_json::Value>,
     /// The one library whose Steps may have it; `null` for any Step.
     pub only_library: Option<LibraryLimitDto>,
+    /// A Step may have it before anyone approves the Run.
+    pub usable_before_approval: bool,
     /// Unix ms.
     pub created_at: i64,
     /// Unix ms.
     pub updated_at: i64,
     pub created_by: String,
+    /// The identity's entity tag, for `If-Match` on its PUT.
+    pub etag: String,
     /// For an Environment+Project identity: whether the Project may deploy
     /// into the Environment now. While it may not, no Run of the Project
     /// runs in the Environment, so no Step gets the identity; it is kept,
@@ -314,9 +334,11 @@ impl CloudIdentityDto {
                 source: l.source.clone(),
                 repository_id: l.repository_id,
             }),
+            usable_before_approval: identity.usable_before_approval,
             created_at: identity.created_at,
             updated_at: identity.updated_at,
             created_by: identity.created_by.clone(),
+            etag: identity_etag(identity),
             project_eligible,
         }
     }
@@ -337,6 +359,12 @@ impl CloudIdentityDto {
         };
         Ok(Self::new(identity, eligible))
     }
+}
+
+/// A cloud identity's entity tag, over all that is stored of it, so a field
+/// added to [`CloudIdentity`] is in the tag too.
+fn identity_etag(identity: &CloudIdentity) -> String {
+    tag_of(identity)
 }
 
 /// A `certificate` identity's settings checked against the settings its
@@ -386,6 +414,15 @@ async fn check_plugin_settings(
             Ok(())
         }
         _ => check(service.settings()).map_err(ApiError::BadRequest),
+    }
+}
+
+/// Say in the operation's audit record that `identity` is usable before
+/// approval, when it is: a target added to it, or its settings changed, reach
+/// Runs nobody approved.
+fn note_before_approval(guard: &GuardCtx, identity: &CloudIdentity) {
+    if identity.usable_before_approval {
+        guard.note_completed("usable_before_approval", true.into());
     }
 }
 
@@ -625,7 +662,8 @@ pub(crate) async fn list_cloud_identities(
 /// on the Project for Project scope or on the Org for any other. The answer carries the new identity's id, which is the
 /// subject of every credential signed for it.
 ///
-/// Its scope, name and form are fixed once it exists. To move an identity
+/// Its scope, name, form and whether it is usable before approval are fixed
+/// once it exists. To move an identity
 /// to another scope, create a new one there (it gets a new id) and delete
 /// the old one: the cloud's trust rule pins the id, so it has to be
 /// changed on purpose to trust the new identity.
@@ -640,7 +678,7 @@ pub(crate) async fn list_cloud_identities(
     summary = "Define a cloud identity",
     responses(
         (status = 201, body = CloudIdentityDto, description = "defined"),
-        (status = 400, description = "a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept"),
+        (status = 400, description = "a name, form, audience, plugin, settings or targets that break their rules, `usable_before_approval` with no `environment`, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "cloud identities not configured"),
         (status = 409, description = "no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
@@ -695,6 +733,7 @@ pub(crate) async fn create_cloud_identity(
         name,
         service,
         only_library,
+        usable_before_approval: req.usable_before_approval,
         created_at: now,
         updated_at: now,
         created_by: principal.subject,
@@ -722,6 +761,7 @@ pub(crate) async fn create_cloud_identity(
     )
     .await?;
     note_target_changes(&guard, None, Some(&identity.service));
+    note_before_approval(&guard, &identity);
     Ok((
         StatusCode::CREATED,
         Json(CloudIdentityDto::read(&st, &identity).await?),
@@ -756,7 +796,8 @@ pub(crate) async fn get_cloud_identity(
 /// under the rules of its form. Needs a step-up, and Administer on its Project for Project
 /// scope or on the Org for any other.
 ///
-/// Only these five change. Its scope, name and form are fixed: to move
+/// Only these five change. Its scope, name, form and whether it is usable
+/// before approval are fixed: to move
 /// it to another scope, create a new identity there, which gets a new id,
 /// so the cloud's trust rule has to be changed on purpose to trust it.
 #[utoipa::path(
@@ -764,16 +805,18 @@ pub(crate) async fn get_cloud_identity(
     path = "/v1/orgs/{org}/cloud-identities/{id}",
     params(
         ("org" = String, Path, description = "org"),
-        ("id" = String, Path, description = "cloud identity id")
+        ("id" = String, Path, description = "cloud identity id"),
+        ("If-Match" = Option<String>, Header, description = "replace only the identity whose `etag` this is")
     ),
     request_body = UpdateCloudIdentityRequest,
     summary = "Change a cloud identity",
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
-        (status = 400, description = "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
+        (status = 400, description = "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, settings the plugin does not declare or accept, or a malformed precondition"),
         (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured"),
-        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them")
+        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them"),
+        (status = 412, description = "`If-Match` did not hold: the identity changed since it was read; reload")
     )
 )]
 pub(crate) async fn update_cloud_identity(
@@ -786,6 +829,13 @@ pub(crate) async fn update_cloud_identity(
     let (mut identity, _) =
         authorized_identity(&st, &headers, IdentityAccess::Write, &org, &id).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
+    // A change made between this read and the write is the store's to refuse,
+    // when it is one of the targets or of the limit.
+    unchanged_since_read(
+        &write_precondition(&headers)?,
+        Some(&identity_etag(&identity)),
+        "this cloud identity",
+    )?;
     if req.targets.is_none() && !identity.service.target_names().is_empty() {
         let names: Vec<String> = identity
             .service
@@ -842,6 +892,7 @@ pub(crate) async fn update_cloud_identity(
         });
     }
     note_target_changes(&guard, Some(&read.service), Some(&identity.service));
+    note_before_approval(&guard, &identity);
     Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
@@ -877,6 +928,7 @@ pub(crate) async fn delete_cloud_identity(
         .map_err(identity_err)?
     {
         note_target_changes(&guard, Some(&identity.service), None);
+        note_before_approval(&guard, &identity);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)

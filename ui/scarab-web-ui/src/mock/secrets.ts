@@ -199,7 +199,10 @@ const stagingAccount = (account: string) => ({
   region: "eu-west-1",
 });
 
-export const cloudIdentities: CloudIdentityDto[] = [
+type DefinedIdentity = Omit<CloudIdentityDto, "etag" | "usable_before_approval"> &
+  Partial<Pick<CloudIdentityDto, "usable_before_approval">>;
+
+const definedIdentities: DefinedIdentity[] = [
   {
     id: "ciq7m2k4x9p3w6r5t8v2n4b7c3",
     org: "acme",
@@ -266,6 +269,7 @@ export const cloudIdentities: CloudIdentityDto[] = [
       data: stagingAccount("444455556666"),
       web: stagingAccount("111122223333"),
     } as unknown as Record<string, never>,
+    usable_before_approval: true,
     created_at: ago(8 * day),
     created_by: "a.kim",
     updated_at: ago(1 * day),
@@ -306,6 +310,15 @@ export const cloudIdentities: CloudIdentityDto[] = [
     only_library: null,
   },
 ];
+
+/** A new entity tag for each time an identity was written. */
+const identityTag = (updatedAt: number) => `"${updatedAt}"`;
+
+export const cloudIdentities: CloudIdentityDto[] = definedIdentities.map((i) => ({
+  usable_before_approval: false,
+  ...i,
+  etag: identityTag(i.updated_at),
+}));
 
 /** The identities defined at Environment `env`'s scopes, as a delete's 409
  *  lists them. */
@@ -373,7 +386,9 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         created_at: at,
         created_by: "a.kim",
         updated_at: at,
+        etag: identityTag(at),
         only_library: req.only_library ?? null,
+        usable_before_approval: req.usable_before_approval ?? false,
       };
       cloudIdentities.push(made);
       return json(made, { status: 201 });
@@ -408,6 +423,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
     if (method === "PUT") {
       const req = JSON.parse(body || "{}") as Partial<CloudIdentityDto>;
       const held = cloudIdentities[at]!;
+      const now = Date.now();
       cloudIdentities[at] = {
         ...held,
         audience: req.audience ?? null,
@@ -415,7 +431,8 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         settings: req.settings ?? {},
         targets: req.targets ?? null,
         only_library: req.only_library ?? null,
-        updated_at: Date.now(),
+        updated_at: now,
+        etag: identityTag(now),
       };
     }
     return json(cloudIdentities[at]);
