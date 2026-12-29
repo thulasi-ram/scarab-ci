@@ -43,6 +43,7 @@ import {
   putPrivilegeGrant,
   putSecret,
   sendEnvironmentWrite,
+  updateCloudIdentity,
 } from "./api/client";
 import { toGrantBody, toProtectionBody, type ImageGrantRow, type RulesForm } from "./environment-overlays";
 import {
@@ -151,4 +152,18 @@ it("sends back the strong form of a tag a proxy marked weak", async () => {
   const body = toProtectionBody({ approvers: "amy", allowedRefs: "", waitTimerS: "", requireReason: false }).body!;
   const stored = await putEnvironmentProtection(contract.org, "prod", body as never, READ);
   expect(stored.etag).toBe('"after"');
+});
+
+// Kills: a Save of a cloud identity that writes over what someone else changed
+// since the dialog opened, because the server was not told what it was read as.
+it("sends the tag a cloud identity was read with", async () => {
+  await updateCloudIdentity("acme", { id: "ci1", etag: READ }, { form: "token", audience: "sts.example" }, null);
+  expect(sent()).toEqual([
+    {
+      method: "PUT",
+      path: "/v1/orgs/acme/cloud-identities/ci1",
+      body: { audience: "sts.example", targets: null, only_library: null },
+      headers: { "content-type": "application/json", "if-match": READ },
+    },
+  ]);
 });

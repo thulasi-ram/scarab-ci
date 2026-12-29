@@ -12,8 +12,9 @@
 //!    handler as they came: no body is read, nothing is authenticated and
 //!    nothing can refuse them here ([`run_unconfirmed`]). One the guard
 //!    records ([`Recorded::ByGuard`]) has its caller authenticated first, as
-//!    the handler will, and gets its `op.completed` after a 2xx, best-effort,
-//!    also when the client has hung up. A GET registered as a crown jewel
+//!    the handler will, and gets its `op.completed` after a 2xx, or an error
+//!    the handler says came after the change, best-effort, also when the
+//!    client has hung up. A GET registered as a crown jewel
 //!    (the debug shell) is not a read.
 //! 3. With step-up off (dev-insecure, hand-built test states) everything
 //!    passes the same way, and is recorded the same way when the server
@@ -34,6 +35,7 @@
 //!    unanswered is a bug (debug: panic; release: `guard.not_consulted`).
 //!    One that needed no step-up is recorded as in 2, unless the handler
 //!    said that it changes nothing.
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
@@ -241,6 +243,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
         completed_detail: Arc::default(),
         named: Arc::default(),
+        changed_despite_error: Arc::default(),
     };
     let mut req = rebuild(parts, bytes);
     if let Some(org) = known_org {
@@ -500,8 +503,10 @@ fn done(status: StatusCode) -> bool {
 
 /// Does the guard write `op.completed` for an operation answered `status`?
 ///
-/// - One it records: when it was done and changed something, and, however it
-///   ended, when it was confirmed.
+/// - One it records: when it was done and changed something, when its handler
+///   says that it changed something and answers an error for what came after
+///   ([`GuardCtx::changed_despite_error`]), and, however it ended, when it was
+///   confirmed.
 /// - One recorded elsewhere: only when it was confirmed and either failed, or
 ///   its handler noted what that record does not say
 ///   ([`GuardCtx::note_completed`]).
@@ -509,7 +514,9 @@ fn recorded_here(ctx: &GuardCtx, status: StatusCode) -> bool {
     let ticket = ctx.ticket();
     let confirmed = matches!(ticket, Ticket::Authorised(_));
     if ctx.op.recorded == Recorded::ByGuard {
-        return confirmed || (done(status) && !matches!(ticket, Ticket::Unchanged(_)));
+        return confirmed
+            || ctx.changed_despite_error.load(Ordering::Relaxed)
+            || (done(status) && !matches!(ticket, Ticket::Unchanged(_)));
     }
     confirmed && (!done(status) || !ctx.completed_detail.lock().unwrap().is_empty())
 }

@@ -245,7 +245,7 @@ export default function CloudIdentityDialog(props: {
     const e = environment();
     if (!s || e === null) return;
     if (props.identity) {
-      await updateCloudIdentity(props.org, props.identity.id, s, limit());
+      await updateCloudIdentity(props.org, props.identity, s, limit());
     } else {
       await createCloudIdentity(props.org, createScope(props.project, e), name().trim(), s, limit());
     }

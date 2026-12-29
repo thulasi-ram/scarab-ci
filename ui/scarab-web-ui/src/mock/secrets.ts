@@ -199,7 +199,7 @@ const stagingAccount = (account: string) => ({
   region: "eu-west-1",
 });
 
-export const cloudIdentities: CloudIdentityDto[] = [
+const definedIdentities: Omit<CloudIdentityDto, "etag">[] = [
   {
     id: "ciq7m2k4x9p3w6r5t8v2n4b7c3",
     org: "acme",
@@ -307,6 +307,14 @@ export const cloudIdentities: CloudIdentityDto[] = [
   },
 ];
 
+/** A new entity tag for each time an identity was written. */
+const identityTag = (updatedAt: number) => `"${updatedAt}"`;
+
+export const cloudIdentities: CloudIdentityDto[] = definedIdentities.map((i) => ({
+  ...i,
+  etag: identityTag(i.updated_at),
+}));
+
 /** The identities defined at Environment `env`'s scopes, as a delete's 409
  *  lists them. */
 export function identitiesIn(env: string) {
@@ -373,6 +381,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         created_at: at,
         created_by: "a.kim",
         updated_at: at,
+        etag: identityTag(at),
         only_library: req.only_library ?? null,
       };
       cloudIdentities.push(made);
@@ -408,6 +417,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
     if (method === "PUT") {
       const req = JSON.parse(body || "{}") as Partial<CloudIdentityDto>;
       const held = cloudIdentities[at]!;
+      const now = Date.now();
       cloudIdentities[at] = {
         ...held,
         audience: req.audience ?? null,
@@ -415,7 +425,8 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         settings: req.settings ?? {},
         targets: req.targets ?? null,
         only_library: req.only_library ?? null,
-        updated_at: Date.now(),
+        updated_at: now,
+        etag: identityTag(now),
       };
     }
     return json(cloudIdentities[at]);

@@ -20,6 +20,7 @@ mod service;
 /// What the step-up handlers read of the server's state.
 pub(crate) mod state;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -770,6 +771,9 @@ pub struct GuardCtx {
     /// The last part of the target the handler named
     /// ([`name_target`](GuardCtx::name_target)).
     pub(crate) named: Arc<Mutex<Option<String>>>,
+    /// The handler made the change although it answers an error
+    /// ([`changed_despite_error`](GuardCtx::changed_despite_error)).
+    pub(crate) changed_despite_error: Arc<AtomicBool>,
 }
 
 impl GuardCtx {
@@ -780,7 +784,15 @@ impl GuardCtx {
             ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
             completed_detail: Arc::default(),
             named: Arc::default(),
+            changed_despite_error: Arc::default(),
         }
+    }
+
+    /// The change was made outside Scarab, and the answer is an error for
+    /// what came after it. The guard records the operation all the same,
+    /// with the status of that answer.
+    pub(crate) fn changed_despite_error(&self) {
+        self.changed_despite_error.store(true, Ordering::Relaxed);
     }
 
     /// Name the last part of the operation's target when the request holds

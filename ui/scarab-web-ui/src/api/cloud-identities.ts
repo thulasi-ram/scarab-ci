@@ -112,15 +112,17 @@ export async function createCloudIdentity(
 /** Replace an identity's audience, or its plugin and settings, its targets,
  *  and the library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name and
  *  form stay. The limit is always sent: the server refuses a change to a
- *  limited identity that does not name it. */
+ *  limited identity that does not name it. `etag` is the identity's as the
+ *  form read it: a Save after someone else's change is refused (412), and
+ *  the server's text says to reload. */
 export async function updateCloudIdentity(
   org: string,
-  id: string,
+  { id, etag }: Pick<CloudIdentity, "id" | "etag">,
   service: CloudIdentityService,
   onlyLibrary: LibraryLimit | null,
 ): Promise<CloudIdentity> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/cloud-identities/{id}", {
-    params: { path: { org, id } },
+    params: { path: { org, id }, header: { "If-Match": etag } },
     body: { ...serviceBody(service), only_library: onlyLibrary },
   });
   if (error !== undefined || !data) {

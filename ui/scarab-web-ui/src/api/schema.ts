@@ -4689,6 +4689,8 @@ export interface components {
             created_by: string;
             /** @description The Environment of an Environment or Environment+Project identity. */
             environment?: string | null;
+            /** @description The identity's entity tag, for `If-Match` on its PUT. */
+            etag: string;
             form: components["schemas"]["CloudIdentityFormDto"];
             /**
              * @description Opaque, made by the server: the subject of every credential signed
@@ -13152,7 +13154,10 @@ export interface operations {
     update_cloud_identity: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only the identity whose `etag` this is */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -13176,7 +13181,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
+            /** @description no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, settings the plugin does not declare or accept, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13201,6 +13206,13 @@ export interface operations {
             };
             /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the identity changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

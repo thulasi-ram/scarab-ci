@@ -2617,6 +2617,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "replace only the identity whose `etag` this is",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -2641,7 +2653,7 @@
             }
           },
           "400": {
-            "description": "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
+            "description": "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, settings the plugin does not declare or accept, or a malformed precondition"
           },
           "403": {
             "description": "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2658,6 +2670,9 @@
           },
           "409": {
             "description": "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the identity changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -16230,7 +16245,8 @@
           "settings",
           "created_at",
           "updated_at",
-          "created_by"
+          "created_by",
+          "etag"
         ],
         "properties": {
           "audience": {
@@ -16253,6 +16269,10 @@
               "null"
             ],
             "description": "The Environment of an Environment or Environment+Project identity."
+          },
+          "etag": {
+            "type": "string",
+            "description": "The identity's entity tag, for `If-Match` on its PUT."
           },
           "form": {
             "$ref": "#/components/schemas/CloudIdentityFormDto"

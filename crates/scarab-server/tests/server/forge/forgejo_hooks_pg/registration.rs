@@ -68,6 +68,40 @@ async fn registering_again_and_a_resync_put_the_hook_on_the_connections_endpoint
     s.tdb.cleanup().await;
 }
 
+/// Kills: a webhook that Forgejo took and Scarab could not record, with no
+/// word in the security event log on who made it, because the answer is 400.
+#[tokio::test]
+async fn a_hook_made_but_not_recorded_is_in_the_security_event_log() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[("acme", "app")]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let first = hooks_of(&stub, "acme/app");
+    for sql in [
+        "CREATE FUNCTION refuse_hook() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'no hook is recorded'; END $$",
+        "CREATE TRIGGER refuse_hook BEFORE UPDATE OF hook ON forge_repos
+         FOR EACH ROW EXECUTE FUNCTION refuse_hook()",
+    ] {
+        sqlx::query(sql).execute(&s.tdb.pool).await.unwrap();
+    }
+
+    let uri = format!("/v1/connections/{id}/repos/acme/app/webhook");
+    let (st, b) = s.call("POST", &uri, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    let made = hooks_of(&stub, "acme/app");
+    assert_ne!(made[0].id, first[0].id, "Forgejo made it");
+    let details: Vec<Value> = sqlx::query_scalar(
+        "SELECT detail FROM org_security_events
+         WHERE kind = 'op.completed' AND op = 'connection.webhook_register'",
+    )
+    .fetch_all(&s.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(details, [json!({ "status": 400 })]);
+    s.tdb.cleanup().await;
+}
+
 /// A Project is one repository whatever the case of its name (flow audit
 /// B16), so a bind of a second spelling of a bound repository is a 409
 /// naming the bound one (review RT-L5). It made a second Project that shared

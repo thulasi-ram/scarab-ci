@@ -612,6 +612,7 @@ pub const CLOUD_IDENTITY: Shape = Shape {
         "created_at",
         "created_by",
         "updated_at",
+        "etag",
     ],
 };
 

@@ -33,7 +33,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `rollback/0180_revert.sql`, `rollback/0179_revert.sql`, `rollback/0178_revert.sql` and `rollback/0177_revert.sql`, in
   that order. 0179 deletes how far your receiver has been sent the events, and the list of events it refused. 0178 deletes
   every sign-in record. 0177 stops with an error while a cloud identity has targets: before you scale down, take the targets
-  off each one or delete it.
+  off each one or delete it. A 0.32 server refuses the steps of a Run whose Pipeline names a target: let those Runs end,
+  or cancel them, before you scale down. A Rerun of one is refused too.
 
 ### Security
 
@@ -82,6 +83,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A confirmed change that then failed reads Failed in the event log**, with its HTTP status, not Completed.
 - **Turning loopback redirects off no longer answers 500 when its event cannot be recorded.** Turning them on is
   refused then, and nothing changes.
+- **Saving a cloud identity no longer writes over a change someone else made since you opened it.** The web UI's Save is
+  refused then, and says to reload. An API client gets the same check when it sends the identity's new `etag` field as
+  `If-Match` on the PUT: 412 when the identity changed. Without the header the PUT works as before.
+- **Registering a webhook that Forgejo made but Scarab could not record is in the security event log**, with the HTTP status
+  of the answer, 400. The webhook starts Runs from then on, and the log had nothing about who made it.
 
 ## [0.32.1] - 2026-12-27
 

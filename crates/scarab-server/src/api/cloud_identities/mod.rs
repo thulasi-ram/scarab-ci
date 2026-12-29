@@ -35,6 +35,7 @@ use crate::api::secrets::secret_scope;
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_org, stored_project_name};
+use crate::base::write_headers::etag::{tag_of, unchanged_since_read, write_precondition};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
@@ -286,6 +287,8 @@ pub struct CloudIdentityDto {
     /// Unix ms.
     pub updated_at: i64,
     pub created_by: String,
+    /// The identity's entity tag, for `If-Match` on its PUT.
+    pub etag: String,
     /// For an Environment+Project identity: whether the Project may deploy
     /// into the Environment now. While it may not, no Run of the Project
     /// runs in the Environment, so no Step gets the identity; it is kept,
@@ -317,6 +320,7 @@ impl CloudIdentityDto {
             created_at: identity.created_at,
             updated_at: identity.updated_at,
             created_by: identity.created_by.clone(),
+            etag: identity_etag(identity),
             project_eligible,
         }
     }
@@ -337,6 +341,12 @@ impl CloudIdentityDto {
         };
         Ok(Self::new(identity, eligible))
     }
+}
+
+/// A cloud identity's entity tag, over all that is stored of it, so a field
+/// added to [`CloudIdentity`] is in the tag too.
+fn identity_etag(identity: &CloudIdentity) -> String {
+    tag_of(identity)
 }
 
 /// A `certificate` identity's settings checked against the settings its
@@ -764,16 +774,18 @@ pub(crate) async fn get_cloud_identity(
     path = "/v1/orgs/{org}/cloud-identities/{id}",
     params(
         ("org" = String, Path, description = "org"),
-        ("id" = String, Path, description = "cloud identity id")
+        ("id" = String, Path, description = "cloud identity id"),
+        ("If-Match" = Option<String>, Header, description = "replace only the identity whose `etag` this is")
     ),
     request_body = UpdateCloudIdentityRequest,
     summary = "Change a cloud identity",
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
-        (status = 400, description = "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
+        (status = 400, description = "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, settings the plugin does not declare or accept, or a malformed precondition"),
         (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured"),
-        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them")
+        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them"),
+        (status = 412, description = "`If-Match` did not hold: the identity changed since it was read; reload")
     )
 )]
 pub(crate) async fn update_cloud_identity(
@@ -786,6 +798,13 @@ pub(crate) async fn update_cloud_identity(
     let (mut identity, _) =
         authorized_identity(&st, &headers, IdentityAccess::Write, &org, &id).await?;
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
+    // A change made between this read and the write is the store's to refuse,
+    // when it is one of the targets or of the limit.
+    unchanged_since_read(
+        &write_precondition(&headers)?,
+        Some(&identity_etag(&identity)),
+        "this cloud identity",
+    )?;
     if req.targets.is_none() && !identity.service.target_names().is_empty() {
         let names: Vec<String> = identity
             .service

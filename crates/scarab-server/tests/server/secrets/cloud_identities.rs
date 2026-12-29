@@ -147,6 +147,50 @@ async fn define_read_change_delete_under_the_scope_and_form_rules() {
     tdb.cleanup().await;
 }
 
+/// A PUT with `If-Match` replaces only the identity whose tag it names, so of
+/// two admins who opened one identity the second to save is told to reload.
+/// Kills: a PUT that takes a stale tag and puts back what the first one
+/// changed; a tag that leaves the targets out; a PUT that asks a client for a
+/// header it did not have to send before.
+#[tokio::test]
+async fn a_put_with_a_stale_tag_is_refused() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let app = open_app(pg, std::sync::Arc::new(InMemorySecurityEvents::new()));
+    let targets = |data: &str| json!({"web": {"audience": "w"}, "data": {"audience": data}});
+    let body = json!({"name": "deploy", "form": "token", "targets": targets("wide")});
+    let (st, made) = call(&app, "POST", BASE, Some(body), None).await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let one = format!("{BASE}/{}", made["id"].as_str().unwrap());
+    let put = |tag: Option<&Value>, data: &str| {
+        let mut req = Request::builder()
+            .method("PUT")
+            .uri(&one)
+            .header("content-type", "application/json");
+        if let Some(tag) = tag {
+            req = req.header("if-match", tag.as_str().expect("a tag"));
+        }
+        let body = Body::from(json!({ "targets": targets(data) }).to_string());
+        let sent = app.clone().oneshot(req.body(body).unwrap());
+        async move { sent.await.unwrap().status() }
+    };
+
+    let (_, opened) = call(&app, "GET", &one, None, None).await;
+    assert_eq!(opened["etag"], made["etag"], "nothing changed");
+    assert_eq!(put(Some(&opened["etag"]), "narrow").await, StatusCode::OK);
+    assert_eq!(
+        put(Some(&opened["etag"]), "wide").await,
+        StatusCode::PRECONDITION_FAILED
+    );
+    let (_, now) = call(&app, "GET", &one, None, None).await;
+    assert_eq!(now["targets"], targets("narrow"), "{now}");
+
+    assert_eq!(put(Some(&now["etag"]), "third").await, StatusCode::OK);
+    assert_eq!(put(None, "fourth").await, StatusCode::OK, "no header");
+    tdb.cleanup().await;
+}
+
 /// ADR 0105: an identity's targets are read whole or refused, naming the one
 /// that is wrong; two that are for the same place are refused, naming both. A
 /// client that does not know of targets cannot remove them. Each change is

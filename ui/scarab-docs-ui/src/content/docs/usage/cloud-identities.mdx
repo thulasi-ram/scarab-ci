@@ -216,6 +216,7 @@ Before you give targets to an identity that Pipelines use already: each of those
 names a target, and its Runs under way lose the credential as above. To change targets, send all the identity keeps with `PUT …/cloud-identities/<id>`;
 `"targets": null` makes it an identity with none. A `PUT` that leaves the field out is refused while the identity has targets, so
 a script that does not know of them cannot remove them.
+Send the `etag` you read the identity with as `If-Match`, and the `PUT` is refused with 412 when someone changed the identity since.
 
 **Upgrade every server to 0.33.0 first, then give an identity its first target.** An older server refuses a Pipeline that
 names a target. It does not refuse a step that names none: it takes the identity for one with empty settings, or with an

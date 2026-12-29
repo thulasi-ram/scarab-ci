@@ -18,7 +18,9 @@ use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller, Calle
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
-use crate::base::write_headers::etag::{etag_header_of, write_precondition};
+use crate::base::write_headers::etag::{
+    etag_header_of, tag_of, unchanged_since_read, write_precondition,
+};
 use crate::govern::state::GovernState;
 use crate::step_up::{change_event, ops, GuardCtx};
 
@@ -161,45 +163,6 @@ pub(crate) async fn put_environment_eligibility(
         .make_to_environment(&st, change, loosenings, &current)
         .await?;
     Ok((etag_header(&stored), Json((&stored.eligibility).into())))
-}
-
-/// What a governance write's `If-Match` (or `If-None-Match: *`) asks of the
-/// record it replaces, held against `current`, that record's tag as read for
-/// this write (`None`: there is none). The baseline, eligibility and overlay
-/// forms each send the whole record, so a form read before another admin's
-/// change would undo it, and an open step-up window would let a loosening
-/// through unasked (flow audit B15). The write itself is then conditional
-/// on that same read (`expected`), so nothing can change in between. No
-/// header: no requirement, as before. `what` names the record in the
-/// refusal.
-fn unchanged_since_read(
-    precondition: &WritePrecondition,
-    current: Option<&str>,
-    what: &str,
-) -> Result<(), ApiError> {
-    if precondition.holds(current) {
-        Ok(())
-    } else if matches!(precondition, WritePrecondition::Absent) {
-        Err(ApiError::PreconditionFailed(format!(
-            "{what} was created since you opened the form; reload"
-        )))
-    } else {
-        Err(ApiError::PreconditionFailed(format!(
-            "{what} changed since you opened it; reload"
-        )))
-    }
-}
-
-/// An entity tag: FNV-1a over `value`'s debug text, as
-/// [`OrgEnvironment::etag`] is over the Environment. A change detector for
-/// `If-Match`, not a security boundary.
-fn tag_of(value: &impl std::fmt::Debug) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{value:?}").bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("\"{h:016x}\"")
 }
 
 /// A Project overlay's entity tag, over its rules.
