@@ -2,7 +2,7 @@
 //! warnings, the step-up line and the startup report.
 
 use crate::base::config::cli::{ExecutorKind, Role};
-use crate::base::config::connections::redact_url;
+use crate::base::config::declared::connections::redact_url;
 use crate::base::config::stores::StoreConfig;
 use crate::base::config::{Config, StepUpMode};
 

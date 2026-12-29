@@ -1,7 +1,7 @@
 //! The plugin runtime's knobs and the broker listener.
 
 use crate::base::config::cli::Role;
-use crate::base::config::connections::is_provider_id;
+use crate::base::config::declared::connections::is_provider_id;
 use crate::base::config::error::ConfigError;
 use crate::base::config::plugins::{
     listeners_clash, PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE,

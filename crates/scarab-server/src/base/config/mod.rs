@@ -111,12 +111,11 @@
 mod cli;
 mod client_address;
 mod cloud_identity;
-mod connections;
+mod declared;
 mod depot_settings;
 mod error;
 mod node_metadata;
 mod oauth;
-mod org_settings;
 mod plugins;
 mod report;
 mod sandbox_notice;
@@ -130,14 +129,15 @@ pub use client_address::ClientAddresses;
 pub use cloud_identity::{
     generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
 };
-pub(crate) use connections::forge_base_url;
-pub use connections::{connections_from_env, connections_without_credentials, ConnectionSpec};
+pub(crate) use declared::forge_base_url;
+pub use declared::{
+    connections_from_env, connections_without_credentials, org_settings_from_env, ConnectionSpec,
+};
 pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
-pub use org_settings::org_settings_from_env;
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
@@ -147,7 +147,7 @@ pub use stores::{
 
 use base64::Engine;
 
-use crate::base::config::connections::is_provider_id;
+use crate::base::config::declared::connections::is_provider_id;
 use crate::base::config::oauth::oauth_providers;
 use crate::base::config::stores::{cache_home_from_env, helper_axis};
 

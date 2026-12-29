@@ -1,6 +1,6 @@
 //! The declarative `connections:` block (ADR-0060 part D).
 
-use crate::base::config::connections::connections_from_env;
+use crate::base::config::declared::connections::connections_from_env;
 use crate::base::config::error::ConfigError;
 use crate::base::config::*;
 
