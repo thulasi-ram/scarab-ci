@@ -6,7 +6,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{GivenCloudIdentity, GivenForgeToken, GivenRegistryCredential, StepCredentials};
+use crate::withheld::{
+    GivenCloudIdentity, GivenForgeToken, GivenRegistryCredential, StepCredentials,
+};
 use crate::{
     ExecError, MountedIdentity, MountedRepo, MountedValue, MountedValueKind, RunId, StepRun,
     StepSpec, Timestamp,

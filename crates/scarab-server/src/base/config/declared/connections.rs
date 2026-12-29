@@ -456,7 +456,7 @@ pub(crate) fn forge_base_url(raw: &str) -> Result<String, String> {
 /// provider mints Principal ids `<provider>:<login>`, and `plugin:<name>` is
 /// a PluginPrincipal's (ADR-0072 §3) — a provider by that id could mint a
 /// human id indistinguishable from an installation's.
-pub(super) fn is_provider_id(id: &str) -> bool {
+pub(in crate::base::config) fn is_provider_id(id: &str) -> bool {
     id != "plugin"
         && !id.is_empty()
         && id
@@ -464,7 +464,7 @@ pub(super) fn is_provider_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-pub(super) fn redact_url(url: &str) -> String {
+pub(in crate::base::config) fn redact_url(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };

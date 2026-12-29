@@ -5,6 +5,7 @@ mod common;
 
 mod contracts;
 mod durability;
+mod event_fence;
 mod gates;
 mod identity;
 mod migrations;

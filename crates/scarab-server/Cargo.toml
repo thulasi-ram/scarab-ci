@@ -40,6 +40,8 @@ rcgen = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }
+# The time of an event as CloudEvents writes it (RFC 3339), and nothing else.
+chrono = { workspace = true }
 # PKCE S256 code challenges (ADR-0049): SHA-256 of the login verifier.
 sha2 = { workspace = true }
 # ADR-0067 part 2: the workspace role's fence rows (drain records, write

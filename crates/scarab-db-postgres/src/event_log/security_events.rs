@@ -98,10 +98,10 @@ pub(crate) async fn record_removal(
     record_change(tx, Some(&ChangeRecord::best_effort(event.clone()))).await
 }
 
-const EVENT_COLUMNS: &str = "seq, id, org, at, kind, subject, caller, op, target, \
+pub(super) const EVENT_COLUMNS: &str = "seq, id, org, at, kind, subject, caller, op, target, \
      confirmation_id, request_id, passkey_id, session_hash, detail";
 
-fn event_from_row(r: &sqlx::postgres::PgRow) -> SecurityEvent {
+pub(super) fn event_from_row(r: &sqlx::postgres::PgRow) -> SecurityEvent {
     SecurityEvent {
         seq: r.get("seq"),
         id: r.get("id"),

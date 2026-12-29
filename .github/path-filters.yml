@@ -58,9 +58,10 @@ ui: &ui
 # though no job is gated on it directly any more.
 test_and_coverage:
   - *rust
-  # Two tests in crates/ read docs pages (include_str!).
+  # Three tests in crates/ read docs pages (include_str!).
   - "ui/scarab-docs-ui/src/content/docs/usage/pipeline-syntax.mdx"
   - "ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx"
+  - "ui/scarab-docs-ui/src/content/docs/usage/sending-events.mdx"
   # The Run dialog's dispatch bodies, which dispatch_contract.rs posts
   # (include_str!).
   - "ui/scarab-web-ui/src/fixtures/dispatch-requests.json"

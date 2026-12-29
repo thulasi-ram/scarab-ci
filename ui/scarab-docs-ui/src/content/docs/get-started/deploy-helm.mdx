@@ -20,7 +20,7 @@ new and will get more production hardening as people use it, but nothing in it i
 
 The chart lives at `deploy/helm/scarab/` (`Chart.yaml`, `values.yaml`, `templates/`). It expects:
 
-- **Postgres**: the durable store that all run state and coordination go through; without it the server serves the API only.
+- **Postgres** 13 or later (tested on 16): the durable store that all run state and coordination go through; without it the server serves the API only.
 - **An S3-compatible object store** (AWS S3 or in-cluster MinIO) for logs, artifacts, and the
   content-addressed workspace snapshots reruns restore; a fallback to a local directory exists for development.
 - **The published image** `ghcr.io/thulasi-ram/scarab-server`, built by
@@ -602,6 +602,21 @@ passkey confirmation (`step_up.refused`).
 - A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) asks for none. There
   most records are written after the change, so one can be missing if the server stops in between.
 
+To send this log to a SIEM or a log store as it is written, see [Sending events](/scarab-ci/usage/sending-events/).
+
+### Transactions left open
+
+A server that is stopped or cut off in the middle of a write leaves a transaction open in Postgres, and its locks with it.
+Postgres ends such a session after 5 minutes without a statement, because the server sets
+`idle_in_transaction_session_timeout` on the connections of its main pool. A leader's transactions have 5 seconds.
+
+The limit is not set on the server's smaller pools (secrets, the plugin broker, the expiry of stored outputs), for the Data Depot, or for a
+person's `psql`, where a forgotten `BEGIN` can hold the same locks. To cover every session of the database user:
+
+```sql
+ALTER ROLE scarab SET idle_in_transaction_session_timeout = '5min';
+```
+
 ### Sign-in records
 
 Scarab keeps a record of each sign-in, each sign-out and each refused sign-in: when it was, who it was,
@@ -636,6 +651,7 @@ with `limit`; pass `next_before` as `before` for the next page.
   error.
 
 Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
+[Sending events](/scarab-ci/usage/sending-events/) can pass them on before that.
 
 ### Appearance
 

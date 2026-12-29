@@ -10,6 +10,7 @@ use scarab_identity::{
     session_id_hash, IdentityError, LoginKind, Session, SignInFilter, SignInLog, SignInRecord,
 };
 
+use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
 use crate::{identity_err, PostgresDb};
 
 /// How long an append or the sweep may wait for a lock on the log. Each one
@@ -127,15 +128,15 @@ impl SignInLog for PostgresDb {
     }
 
     async fn list_sign_ins(&self, f: &SignInFilter) -> Result<Vec<SignInRecord>, IdentityError> {
-        let rows = sqlx::query(
-            "SELECT seq, at, kind, principal_id, provider, login_kind, reason, count, session_hash
+        let rows = sqlx::query(&format!(
+            "SELECT {SIGN_IN_COLUMNS}
              FROM sign_ins
              WHERE (cardinality($1::text[]) = 0 OR principal_id = ANY($1))
                AND ($2::text IS NULL OR kind = $2)
                AND ($3::bigint IS NULL OR seq < $3)
              ORDER BY seq DESC
              LIMIT $4",
-        )
+        ))
         .bind(&f.principals)
         .bind(f.kind.map(|k| k.as_str()))
         .bind(f.before_seq)
@@ -143,20 +144,7 @@ impl SignInLog for PostgresDb {
         .fetch_all(self.pool())
         .await
         .map_err(identity_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| SignInRecord {
-                seq: r.get("seq"),
-                at: r.get("at"),
-                kind: r.get("kind"),
-                principal_id: r.get("principal_id"),
-                provider: r.get("provider"),
-                login_kind: r.get("login_kind"),
-                reason: r.get("reason"),
-                count: r.get("count"),
-                session_hash: r.get("session_hash"),
-            })
-            .collect())
+        Ok(rows.iter().map(sign_in_from_row).collect())
     }
 
     /// Reads the `limit` oldest rows by the primary key, so `at` needs no

@@ -41,6 +41,8 @@
 #      retention.depotExpiry reaches it as written, an unquoted on or off
 #      (a boolean in YAML 1.1) as that word, and an empty one renders nothing,
 #      so the server's default counts. Another word fails the render.
+#      The events.webhook settings reach it and its key only the Secret; an
+#      address without a key, and a key beside existingSecret, fail the render.
 #   8. plugins.tolerations / plugins.nodeSelector reach the ConfigMap as one
 #      SCARAB_PLUGIN_PLACEMENT JSON value (git-bug 1b8202c), a number kept a
 #      number, and nothing renders when both are empty.
@@ -379,6 +381,22 @@ for row in 'SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS webhookDeliveryDays 30' \
   got=$(retention_days "$env" --set "retention.$value=0")
   [ "$got" = "0" ] || fail "retention.$value=0 renders '$got', want 0 (the server refuses it)"
 done
+hook=(--set events.webhook.url=https://hooks.example.com/in --set events.webhook.name=siem
+  --set events.webhook.startFrom=beginning --set secrets.databaseUrl=postgres://d)
+got=$(helm template t "$chart" "${hook[@]}" --set secrets.eventsWebhookSecret=whsec_x \
+  | yq -N 'select(.kind == "ConfigMap" or .kind == "Secret") | .kind as $k | (.data // .stringData) | to_entries
+    | .[] | select((.key | test("EVENTS_WEBHOOK")) or (.value | tostring | test("whsec_"))) | $k + " " + .key + "=" + .value' | sort)
+[ "$got" = 'ConfigMap SCARAB_EVENTS_WEBHOOK_NAME=siem
+ConfigMap SCARAB_EVENTS_WEBHOOK_START_FROM=beginning
+ConfigMap SCARAB_EVENTS_WEBHOOK_URL=https://hooks.example.com/in
+Secret SCARAB_EVENTS_WEBHOOK_SECRET=whsec_x' ] || fail "events.webhook renders
+$got"
+! grep -q EVENTS_WEBHOOK <<<"$plain" || fail "events.webhook renders something by default"
+helm template t "$chart" "${hook[@]}" --set secrets.existingSecret=s >/dev/null || fail "events.webhook.url with existingSecret"
+for bad in "${hook[*]}" '--set secrets.existingSecret=s --set secrets.eventsWebhookSecret=whsec_x'; do
+  # shellcheck disable=SC2086 # the row is several arguments
+  if helm template t "$chart" $bad >/dev/null 2>&1; then fail "$bad rendered; want a failure"; fi
+done
 depot_expiry() { # <the YAML value of retention.depotExpiry>
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY' \
     <<<"$(printf 'retention: {depotExpiry: %s}\n' "$1" | helm template t "$chart" -f -)"
@@ -624,8 +642,9 @@ everything=("${login[@]}"
   --set plugins.enabled=true
   --set workspace.warmBudgetBytes=1000 --set workspace.warmMinFreeInodesPercent=5 --set workspace.blobAuthz=log
   --set-json 'scarab.extraEnv={"RUST_LOG":"info","FORGE_TOKEN":"not-for-the-depot","SCARAB_OAUTH_ALLOW_HTTP":"0","SCARAB_OBJECT_DIR":"/o","SCARAB_LOG_FORMAT":"text","HTTPS_PROXY":"http://p","PGTZ":"UTC"}')
-own_secret=(--set secrets.databaseUrl=postgres://d --set secrets.s3AccessKey=a --set secrets.s3SecretKey=s)
-for key in masterKey githubWebhookSecret forgejoWebhookSecret gateTokenSecret oauthRefreshKey resultsTokenSecret githubAppPem; do
+own_secret=(--set secrets.databaseUrl=postgres://d --set secrets.s3AccessKey=a --set secrets.s3SecretKey=s
+  --set events.webhook.url=https://not-for-the-depot)
+for key in masterKey githubWebhookSecret forgejoWebhookSecret gateTokenSecret oauthRefreshKey eventsWebhookSecret resultsTokenSecret githubAppPem; do
   own_secret+=(--set "secrets.$key=not-for-the-depot")
 done
 settings=$(sed -n '/^pub const DEPOT_SETTINGS/,/^\];/s/^ *"\(SCARAB_[A-Z0-9_]*\)",$/\1/p' \

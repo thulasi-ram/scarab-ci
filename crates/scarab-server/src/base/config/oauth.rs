@@ -4,7 +4,7 @@
 use scarab_yaml as yaml;
 use serde::Deserialize;
 
-use crate::base::config::connections::is_provider_id;
+use crate::base::config::declared::connections::is_provider_id;
 use crate::base::config::error::{env_var_name_shown, yaml_kind, ConfigError};
 use crate::base::config::Redacted;
 

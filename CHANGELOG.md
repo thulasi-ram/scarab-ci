@@ -35,9 +35,17 @@ release.yml uses that version's section as the GitHub Release text. See
   why it was refused. A global administrator reads them at `GET /v1/sign-ins`. They are deleted after 400 days
   (`retention.signInDays`), and hold no client address. A record that cannot be written stops nobody from signing in or out.
   See [Sign-in records](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#sign-in-records).
+- **Scarab can send what happens in it to an address of yours**, signed: Runs, approvals, which credentials a step was given,
+  the security event log and sign-ins. Set `events.webhook.url` and `secrets.eventsWebhookSecret`; it is off by default. Events wait in
+  Postgres while the receiver is down. One can come twice, with the same id. An event the receiver refuses for a name in it is replaced by
+  one without the names. No event holds a secret, a token or an email address.
+  See [Sending events](https://thulasi-ram.github.io/scarab-ci/usage/sending-events/).
 
 ### Enhancement
 
+- **Postgres ends a server's transaction that was left open for 5 minutes**, for example by a server that was cut off, so its
+  locks no longer stay until TCP gives up. The server sets `idle_in_transaction_session_timeout` on the connections of its main pool.
+  See [Transactions left open](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#transactions-left-open).
 - **Every change to an org's settings is in its security event log**, also one that asks for no passkey: revoking
   an API token, killing, uninstalling or suspending a plugin, removing or yanking a library, stopping trust in a
   library source, and making protection rules stricter. Before, only changes confirmed with a passkey were. A

@@ -57,9 +57,9 @@ pub use event::{
     gate_rejection, guarded_off_steps, open_infra_condition, skip_when_reach, skipped_by_condition,
     skipped_by_condition_cascade, DelegationTrail, EventKind, EventPayload, GateAskedAgain,
     GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped,
-    SkipWhenReach, StepCredentials, StepCredentialsLog, StepGuardedOff, StepSkippedByCondition,
-    WorkspaceCollision, GATE_ASKED_AGAIN, GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY,
-    SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
+    SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,
+    GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF,
+    STEP_SKIPPED_BY_CONDITION,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
@@ -112,8 +112,8 @@ pub use scheduler::{
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
-    LibraryIdentity, LibraryStep, SkippedResults, StepWithheld, Withheld, WithheldCause,
-    WithheldKind, WithheldLog,
+    LibraryIdentity, LibraryStep, SkippedResults, StepCredentials, StepCredentialsLog,
+    StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog, STEP_CREDENTIALS,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1903,13 +1903,14 @@ pub enum DbError {
     /// leader leg quietly; it is never counted toward a dead-letter.
     #[error("not the leader: the lease moved to another owner or a later term")]
     NotLeader,
-    /// A leader-fenced transaction hit its time bound
-    /// ([`LEADER_TX_BOUND_MS`]: a lock wait, a statement, or idle time
-    /// inside it) and rolled back; nothing was written (git-bug aaf4e3e).
+    /// A transaction hit its time bound and rolled back; nothing was written
+    /// (git-bug aaf4e3e). Usually a leader-fenced one ([`LEADER_TX_BOUND_MS`]:
+    /// a lock wait, a statement, or idle time inside it); any other only by
+    /// sitting idle for minutes, the store's limit for every transaction.
     /// Not a fault of the run — a row lock held elsewhere, a slow database —
     /// so the scheduler defers that leader leg to the next tick: no failure
     /// streak starts or ends on it, and nothing dead-letters on it.
-    #[error("a leader transaction hit its time bound and rolled back")]
+    #[error("a transaction hit its time bound and rolled back")]
     FenceTimeout,
     /// The index that keeps an Idempotency key to one Run is missing or was
     /// not built to the end, so a keyed Run was not written. The server

@@ -16,6 +16,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::migrate::Migrator;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use scarab_engine::lease::{LeaderTerm, Lease};
@@ -57,6 +58,10 @@ mod delivery;
 /// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
 /// overlays and grants, and the one-snapshot read admission makes.
 mod environment_governance;
+/// The logs read by `seq`: `OrgSecurityEventLog` (ADR-0073 §7) with the append
+/// every store makes in the transaction of what it changes, and up to which
+/// row a log can be read without missing one that commits later.
+pub mod event_log;
 /// The forge registry's stores: connections, GitHub Apps, Diagnoses.
 mod forge;
 /// The `scarab_identity` ports: sessions, role bindings, Principals, API
@@ -75,11 +80,10 @@ mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
-/// `OrgSecurityEventLog` (ADR-0073 §7), and the append every store makes in
-/// the transaction of what it changes.
-mod security_events;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::outbox_sql;
+// The stores append through this name.
+use event_log::security_events;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
@@ -368,9 +372,23 @@ impl PostgresDb {
         }
     }
 
-    /// Connect a pool to `url`.
+    /// Connect a pool to `url`, each connection with
+    /// [`IDLE_TRANSACTION_LIMIT`].
     pub async fn connect(url: &str) -> Result<Self, DbError> {
-        let pool = PgPool::connect(url).await.map_err(db_err)?;
+        let pool = PgPoolOptions::new()
+            // A statement and not a startup option: some connection poolers
+            // refuse an option they do not know.
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query(IDLE_TRANSACTION_LIMIT)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await
+            .map_err(db_err)?;
         Ok(Self::with_pool(pool))
     }
 
@@ -1642,9 +1660,10 @@ async fn drop_replaced_outbox_index(conn: &mut sqlx::PgConnection) -> Result<(),
 fn db_err(e: sqlx::Error) -> DbError {
     match e {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => DbError::Unavailable,
-        // A bound passed: only leader-fenced transactions set one
-        // (`PostgresDb::begin_fenced`; `lease` handles its own lock wait),
-        // and Postgres rolled the transaction back.
+        // A bound passed, and Postgres rolled the transaction back: one of
+        // `PostgresDb::begin_fenced`, or `IDLE_TRANSACTION_LIMIT` in any
+        // other. The scheduler tries again at its next tick, which is right
+        // for both.
         sqlx::Error::Database(d)
             if matches!(
                 d.code().as_deref(),
@@ -1656,6 +1675,14 @@ fn db_err(e: sqlx::Error) -> DbError {
         other => DbError::Other(other.to_string()),
     }
 }
+
+/// How long a connection of the pool may hold a transaction open and send
+/// nothing. Past it Postgres ends the session and rolls the transaction back,
+/// so its locks go. It is for a server that was stopped or cut off in the
+/// middle: no transaction here waits on anything but Postgres, so one that is
+/// alive never gets near it. A fenced transaction sets a shorter one of its
+/// own (`begin_bounded`).
+const IDLE_TRANSACTION_LIMIT: &str = "SET idle_in_transaction_session_timeout = '5min'";
 
 /// The unique index on a step's key within its run (migration 0098).
 const STEP_KEY_INDEX: &str = "step_runs_run_id_step_key";

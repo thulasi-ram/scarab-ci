@@ -15,7 +15,35 @@ use scarab_storage::ObjectStore;
 use crate::api::org_environments::new_environment_id;
 use crate::config::{Config, ExecutorKind, StepUpMode};
 use crate::forge::router::RegistryForge;
+use crate::serve::relay::EventRelay;
 use crate::AppState;
+
+/// The loop that sends events to the operator's webhook, on a replica that
+/// drives Runs, until `stop`. `None` without an address, and then nothing of
+/// it runs: no task, no query and no lease.
+pub fn spawn_event_relay(
+    config: &Config,
+    pg: &Arc<PostgresDb>,
+    clock: &Arc<dyn Clock>,
+    replica_id: &str,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
+    let Some(webhook) = config
+        .event_webhook
+        .clone()
+        .filter(|_| config.role.runs_driver())
+    else {
+        return Ok(None);
+    };
+    let relay = EventRelay::new(
+        pg.clone(),
+        clock.clone(),
+        replica_id.to_string(),
+        webhook,
+        &config.public_url,
+    )?;
+    Ok(Some(relay.spawn_until(stop)))
+}
 
 /// The retention sweeper (ADR-0050) and the Depot's committed-fence expiry,
 /// on a replica that drives Runs. `depot_index` is the sweeper's Depot

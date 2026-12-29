@@ -698,158 +698,170 @@ pub trait StepUpStore: Send + Sync {
 /// The event kinds the step-up build writes. `kind` stays a string on
 /// [`SecurityEvent`] so a row written by a newer binary still reads.
 pub mod security_event_kind {
-    pub const STEP_UP_CONFIRMED: &str = "step_up.confirmed";
-    pub const STEP_UP_REFUSED: &str = "step_up.refused";
-    pub const OP_AUTHORISED: &str = "op.authorised";
-    /// An operation of the route catalog was done: `op` says which, and the
-    /// target what it was done to. Written by the guard once the handler has
-    /// answered, or by the operation's store with the change itself
-    /// ([`ChangeRecord`](super::ChangeRecord)). The detail holds the answer's
-    /// `status` only when the guard wrote it.
-    pub const OP_COMPLETED: &str = "op.completed";
-    pub const REQUEST_RAISED: &str = "request.raised";
-    pub const REQUEST_CONFIRMED: &str = "request.confirmed";
-    pub const REQUEST_EXECUTED: &str = "request.executed";
-    pub const REQUEST_FAILED: &str = "request.failed";
-    pub const PASSKEY_ENROLLED: &str = "passkey.enrolled";
-    pub const PASSKEY_REMOVED: &str = "passkey.removed";
-    pub const PASSKEY_RESET: &str = "passkey.reset";
-    pub const PASSKEY_BREAK_GLASS_RESET: &str = "passkey.break_glass_reset";
-    pub const PASSKEY_CLONE_SUSPECTED: &str = "passkey.clone_suspected";
-    /// A backup-eligible (synced) passkey presented a counter that did not
-    /// move forward: recorded, not flagged.
-    pub const PASSKEY_COUNTER_REGRESSED: &str = "passkey.counter_regressed";
-    /// An identity link folded another Principal into this one and moved
-    /// one of its passkeys here (git-bug def16bd). No longer written: a
-    /// merge deletes the folded Principal's passkeys (ADR-0079 §3). Kept so
-    /// older events still read.
-    pub const PASSKEY_MOVED_ON_MERGE: &str = "passkey.moved_on_merge";
-    /// An identity link folded another Principal into this one and deleted
-    /// one of its passkeys (ADR-0079 §3). One per passkey; the detail names
-    /// both Principals.
-    pub const PASSKEY_REMOVED_ON_MERGE: &str = "passkey.removed_on_merge";
-    pub const GUARD_NOT_CONSULTED: &str = "guard.not_consulted";
-    /// `scarab-server admin grant`: an operator seeded a role binding
-    /// straight in the database.
-    pub const BINDING_OPERATOR_GRANT: &str = "binding.operator_grant";
-    /// An org Admin compared pasted text with the org's stored secret
-    /// values and connection credentials. The detail names what matched
-    /// (key and scope, or connection), never the text or a value. Also what
-    /// the org's hourly and daily limits count.
-    pub const SECRET_MATCH_CHECKED: &str = "secret.match_checked";
-    /// An org Owner changed the org's leak check limits. The detail holds
-    /// the old and the new `per_hour` and `per_day`.
-    pub const SECRET_MATCH_LIMITS_CHANGED: &str = "secret.match_limits_changed";
-    /// An org admin changed the org's Fork Run approval setting (ADR-0086
-    /// §9). The detail holds the old and the new setting (`off`,
-    /// `agent_started` or `all`).
-    pub const FORK_RUN_APPROVAL_CHANGED: &str = "fork_run_approval.changed";
-    /// An org admin turned the org's OAuth loopback-redirect switch on or
-    /// off. The detail holds the old and the new value (`allowed`) and how
-    /// many grants turning it off revoked (`grants_revoked`).
-    pub const OAUTH_LOOPBACK_REDIRECTS_CHANGED: &str = "oauth.loopback_redirects.changed";
-    /// The forge said a person left the org (flow audit 0.14.0 M9), and the
-    /// server deleted one role binding a forge import had seeded for them.
-    /// The target is the binding's scope; the detail holds its role.
-    pub const LEFT_ORG_BINDING_REMOVED: &str = "left_org.binding_removed";
-    /// The server removed a person who left the org from one approver list
-    /// of an Environment: its baseline, or one Project's overlay (the
-    /// detail's `project`). The target is the Environment.
-    pub const LEFT_ORG_APPROVER_REMOVED: &str = "left_org.approver_removed";
-    /// The server did not remove a person who left the org from an approver
-    /// list because they are its only approver: an Environment with no
-    /// approvers lets anyone with write approve. An admin decides.
-    pub const LEFT_ORG_APPROVER_KEPT: &str = "left_org.approver_kept";
-    /// The server revoked an issued API token, scoped to the org, of a
-    /// person who left it. The target is the token's id.
-    pub const LEFT_ORG_TOKEN_REVOKED: &str = "left_org.token_revoked";
-    /// The server removed a person who left the org from one of its member
-    /// groups. The target is the group's name; the detail holds its id.
-    pub const LEFT_ORG_GROUP_MEMBER_REMOVED: &str = "left_org.group_member_removed";
-    /// The server ended the grant that let a person who left the org change
-    /// an Environment's protection rules. The target is the Environment.
-    pub const LEFT_ORG_ENVIRONMENT_MAINTAINER_REMOVED: &str =
-        "left_org.environment_maintainer_removed";
+    /// Makes a constant of each kind, and the list of them all: whatever
+    /// decides something for each kind can then be asked about every one.
+    macro_rules! kinds {
+        ($($(#[$doc:meta])* $name:ident = $kind:literal;)*) => {
+            $($(#[$doc])* pub const $name: &str = $kind;)*
+
+            pub const ALL: &[&str] = &[$($name),*];
+        };
+    }
+
+    kinds! {
+        STEP_UP_CONFIRMED = "step_up.confirmed";
+        STEP_UP_REFUSED = "step_up.refused";
+        OP_AUTHORISED = "op.authorised";
+        /// An operation of the route catalog was done: `op` says which, and the
+        /// target what it was done to. Written by the guard once the handler has
+        /// answered, or by the operation's store with the change itself
+        /// ([`ChangeRecord`](super::ChangeRecord)). The detail holds the answer's
+        /// `status` only when the guard wrote it.
+        OP_COMPLETED = "op.completed";
+        REQUEST_RAISED = "request.raised";
+        REQUEST_CONFIRMED = "request.confirmed";
+        REQUEST_EXECUTED = "request.executed";
+        REQUEST_FAILED = "request.failed";
+        PASSKEY_ENROLLED = "passkey.enrolled";
+        PASSKEY_REMOVED = "passkey.removed";
+        PASSKEY_RESET = "passkey.reset";
+        PASSKEY_BREAK_GLASS_RESET = "passkey.break_glass_reset";
+        PASSKEY_CLONE_SUSPECTED = "passkey.clone_suspected";
+        /// A backup-eligible (synced) passkey presented a counter that did not
+        /// move forward: recorded, not flagged.
+        PASSKEY_COUNTER_REGRESSED = "passkey.counter_regressed";
+        /// An identity link folded another Principal into this one and moved
+        /// one of its passkeys here (git-bug def16bd). No longer written: a
+        /// merge deletes the folded Principal's passkeys (ADR-0079 §3). Kept so
+        /// older events still read.
+        PASSKEY_MOVED_ON_MERGE = "passkey.moved_on_merge";
+        /// An identity link folded another Principal into this one and deleted
+        /// one of its passkeys (ADR-0079 §3). One per passkey; the detail names
+        /// both Principals.
+        PASSKEY_REMOVED_ON_MERGE = "passkey.removed_on_merge";
+        GUARD_NOT_CONSULTED = "guard.not_consulted";
+        /// `scarab-server admin grant`: an operator seeded a role binding
+        /// straight in the database.
+        BINDING_OPERATOR_GRANT = "binding.operator_grant";
+        /// An org Admin compared pasted text with the org's stored secret
+        /// values and connection credentials. The detail names what matched
+        /// (key and scope, or connection), never the text or a value. Also what
+        /// the org's hourly and daily limits count.
+        SECRET_MATCH_CHECKED = "secret.match_checked";
+        /// An org Owner changed the org's leak check limits. The detail holds
+        /// the old and the new `per_hour` and `per_day`.
+        SECRET_MATCH_LIMITS_CHANGED = "secret.match_limits_changed";
+        /// An org admin changed the org's Fork Run approval setting (ADR-0086
+        /// §9). The detail holds the old and the new setting (`off`,
+        /// `agent_started` or `all`).
+        FORK_RUN_APPROVAL_CHANGED = "fork_run_approval.changed";
+        /// An org admin turned the org's OAuth loopback-redirect switch on or
+        /// off. The detail holds the old and the new value (`allowed`) and how
+        /// many grants turning it off revoked (`grants_revoked`).
+        OAUTH_LOOPBACK_REDIRECTS_CHANGED = "oauth.loopback_redirects.changed";
+        /// The forge said a person left the org (flow audit 0.14.0 M9), and the
+        /// server deleted one role binding a forge import had seeded for them.
+        /// The target is the binding's scope; the detail holds its role.
+        LEFT_ORG_BINDING_REMOVED = "left_org.binding_removed";
+        /// The server removed a person who left the org from one approver list
+        /// of an Environment: its baseline, or one Project's overlay (the
+        /// detail's `project`). The target is the Environment.
+        LEFT_ORG_APPROVER_REMOVED = "left_org.approver_removed";
+        /// The server did not remove a person who left the org from an approver
+        /// list because they are its only approver: an Environment with no
+        /// approvers lets anyone with write approve. An admin decides.
+        LEFT_ORG_APPROVER_KEPT = "left_org.approver_kept";
+        /// The server revoked an issued API token, scoped to the org, of a
+        /// person who left it. The target is the token's id.
+        LEFT_ORG_TOKEN_REVOKED = "left_org.token_revoked";
+        /// The server removed a person who left the org from one of its member
+        /// groups. The target is the group's name; the detail holds its id.
+        LEFT_ORG_GROUP_MEMBER_REMOVED = "left_org.group_member_removed";
+        /// The server ended the grant that let a person who left the org change
+        /// an Environment's protection rules. The target is the Environment.
+        LEFT_ORG_ENVIRONMENT_MAINTAINER_REMOVED = "left_org.environment_maintainer_removed";
+        /// An org admin created, renamed or deleted a member group (ADR-0098).
+        /// The target is its name; the detail holds its id, and for a rename the
+        /// old name.
+        MEMBER_GROUP_CREATED = "member_group.created";
+        MEMBER_GROUP_RENAMED = "member_group.renamed";
+        MEMBER_GROUP_DELETED = "member_group.deleted";
+        /// An org admin added people to a member group. The target is the group's
+        /// name; the detail holds its id and each person's name and id.
+        MEMBER_GROUP_MEMBER_ADDED = "member_group.member_added";
+        /// An org admin removed a person from a member group; the detail names them.
+        MEMBER_GROUP_MEMBER_REMOVED = "member_group.member_removed";
+        /// An org admin made a person a maintainer of an Environment (ADR-0103).
+        /// The target is the Environment; the detail names the person.
+        ENVIRONMENT_MAINTAINER_GRANTED = "environment_maintainer.granted";
+        /// Someone who maintains an Environment linked two accounts, and the grant
+        /// is now the remaining account's. The target is the Environment; the
+        /// detail names that account and the one it came `from`.
+        ENVIRONMENT_MAINTAINER_MOVED = "environment_maintainer.moved";
+        /// A person stopped being a maintainer of an Environment. The target is
+        /// the Environment; the detail names the person, and holds a `reason`
+        /// when no admin revoked the grant itself: `org_role_removed`,
+        /// `accounts_linked` or `chart_took_over`.
+        ENVIRONMENT_MAINTAINER_REVOKED = "environment_maintainer.revoked";
+        /// A maintainer changed an Environment's protection rules. The target is
+        /// the Environment; the detail holds the rules before and after.
+        ENVIRONMENT_MAINTAINER_RULES_CHANGED = "environment_maintainer.rules_changed";
+        /// An org admin named a team of the org's forge account as a group
+        /// approvers may name. The target is its path; the detail holds its id
+        /// and its members' logins.
+        FORGE_GROUP_ADDED = "forge_group.added";
+        /// The server read a forge group's members and they had changed. The
+        /// target is its path; the detail holds the logins that came and went.
+        FORGE_GROUP_MEMBERS_CHANGED = "forge_group.members_changed";
+        /// An org admin (after a passkey step-up) or an operator
+        /// (`scarab-server admin repair apply`) repaired a Diagnosis (git-bug
+        /// 38f1443): for a repository created again on the forge, the new
+        /// repository took over the Project. The target is the Project and both
+        /// ids; the detail holds the Diagnosis's id and facts, and for an
+        /// operator the host, OS user and reason.
+        REPAIR_APPLIED = "repair.applied";
+        /// A Repair of a move an org admin or an operator asked for was refused
+        /// while it was checked again (git-bug ea2fa30): the Project, the
+        /// connections or the forge no longer matched (a Project or connections
+        /// changed closes the move), the webhook could not be put, the move was
+        /// closed already, or it was blocked. The target is the
+        /// Project; the detail holds the Diagnosis's id, the reason, and for a
+        /// move to a Forgejo connection whether the new connection's webhook was
+        /// put on the repository and removed again.
+        REPAIR_REFUSED = "repair.refused";
+        /// An org admin asked for a Project's move to another connection and the
+        /// forge confirmed it (git-bug ea2fa30): an open Diagnosis records it.
+        /// The target is the Project and both connections; the detail holds the
+        /// Diagnosis's id, whether it is new or was open already, and the id of
+        /// the open move it replaced, if any.
+        MOVE_REQUESTED = "diagnosis.move_requested";
+
+        /// An org admin pointed a readable address at a Plugin's endpoint, or
+        /// stopped using it (ADR-0102). The target is the address; the detail
+        /// names the installation and endpoint, those it pointed at before a
+        /// move, and how many grants were revoked with it.
+        PLUGIN_ADDRESS_SET = "plugin_address.set";
+        PLUGIN_ADDRESS_STOPPED = "plugin_address.stopped";
+
+        /// The server's start wrote an Environment or a Policy that the Helm
+        /// chart owns (ADR-0101 §6). The caller is `server:chart`; the detail
+        /// holds the old and new settings, the chart's version and the hash of
+        /// the values.
+        CHART_ITEM_APPLIED = "chart_item.applied";
+        /// The chart took over an Environment or a Policy that was edited in
+        /// the UI.
+        CHART_ITEM_TAKEN_OVER = "chart_item.taken_over";
+        /// The chart's values no longer hold an item it owned: the item keeps
+        /// its settings, and the UI edits it again.
+        CHART_ITEM_RELEASED = "chart_item.released";
+        /// An org admin said who a person the chart names is, with a passkey
+        /// (ADR-0101 §4). The detail holds the name and the person's id.
+        CHART_APPROVER_CONFIRMED = "chart_item.approver_confirmed";
+    }
+
     /// What every event about a person who left an org starts with: each one
     /// says that they left, and when.
     pub const LEFT_ORG_PREFIX: &str = "left_org.";
-    /// An org admin created, renamed or deleted a member group (ADR-0098).
-    /// The target is its name; the detail holds its id, and for a rename the
-    /// old name.
-    pub const MEMBER_GROUP_CREATED: &str = "member_group.created";
-    pub const MEMBER_GROUP_RENAMED: &str = "member_group.renamed";
-    pub const MEMBER_GROUP_DELETED: &str = "member_group.deleted";
-    /// An org admin added people to a member group. The target is the group's
-    /// name; the detail holds its id and each person's name and id.
-    pub const MEMBER_GROUP_MEMBER_ADDED: &str = "member_group.member_added";
-    /// An org admin removed a person from a member group; the detail names them.
-    pub const MEMBER_GROUP_MEMBER_REMOVED: &str = "member_group.member_removed";
-    /// An org admin made a person a maintainer of an Environment (ADR-0103).
-    /// The target is the Environment; the detail names the person.
-    pub const ENVIRONMENT_MAINTAINER_GRANTED: &str = "environment_maintainer.granted";
-    /// Someone who maintains an Environment linked two accounts, and the grant
-    /// is now the remaining account's. The target is the Environment; the
-    /// detail names that account and the one it came `from`.
-    pub const ENVIRONMENT_MAINTAINER_MOVED: &str = "environment_maintainer.moved";
-    /// A person stopped being a maintainer of an Environment. The target is
-    /// the Environment; the detail names the person, and holds a `reason`
-    /// when no admin revoked the grant itself: `org_role_removed`,
-    /// `accounts_linked` or `chart_took_over`.
-    pub const ENVIRONMENT_MAINTAINER_REVOKED: &str = "environment_maintainer.revoked";
-    /// A maintainer changed an Environment's protection rules. The target is
-    /// the Environment; the detail holds the rules before and after.
-    pub const ENVIRONMENT_MAINTAINER_RULES_CHANGED: &str = "environment_maintainer.rules_changed";
-    /// An org admin named a team of the org's forge account as a group
-    /// approvers may name. The target is its path; the detail holds its id
-    /// and its members' logins.
-    pub const FORGE_GROUP_ADDED: &str = "forge_group.added";
-    /// The server read a forge group's members and they had changed. The
-    /// target is its path; the detail holds the logins that came and went.
-    pub const FORGE_GROUP_MEMBERS_CHANGED: &str = "forge_group.members_changed";
-    /// An org admin (after a passkey step-up) or an operator
-    /// (`scarab-server admin repair apply`) repaired a Diagnosis (git-bug
-    /// 38f1443): for a repository created again on the forge, the new
-    /// repository took over the Project. The target is the Project and both
-    /// ids; the detail holds the Diagnosis's id and facts, and for an
-    /// operator the host, OS user and reason.
-    pub const REPAIR_APPLIED: &str = "repair.applied";
-    /// A Repair of a move an org admin or an operator asked for was refused
-    /// while it was checked again (git-bug ea2fa30): the Project, the
-    /// connections or the forge no longer matched (a Project or connections
-    /// changed closes the move), the webhook could not be put, the move was
-    /// closed already, or it was blocked. The target is the
-    /// Project; the detail holds the Diagnosis's id, the reason, and for a
-    /// move to a Forgejo connection whether the new connection's webhook was
-    /// put on the repository and removed again.
-    pub const REPAIR_REFUSED: &str = "repair.refused";
-    /// An org admin asked for a Project's move to another connection and the
-    /// forge confirmed it (git-bug ea2fa30): an open Diagnosis records it.
-    /// The target is the Project and both connections; the detail holds the
-    /// Diagnosis's id, whether it is new or was open already, and the id of
-    /// the open move it replaced, if any.
-    pub const MOVE_REQUESTED: &str = "diagnosis.move_requested";
-
-    /// An org admin pointed a readable address at a Plugin's endpoint, or
-    /// stopped using it (ADR-0102). The target is the address; the detail
-    /// names the installation and endpoint, those it pointed at before a
-    /// move, and how many grants were revoked with it.
-    pub const PLUGIN_ADDRESS_SET: &str = "plugin_address.set";
-    pub const PLUGIN_ADDRESS_STOPPED: &str = "plugin_address.stopped";
-
-    /// The server's start wrote an Environment or a Policy that the Helm
-    /// chart owns (ADR-0101 §6). The caller is `server:chart`; the detail
-    /// holds the old and new settings, the chart's version and the hash of
-    /// the values.
-    pub const CHART_ITEM_APPLIED: &str = "chart_item.applied";
-    /// The chart took over an Environment or a Policy that was edited in
-    /// the UI.
-    pub const CHART_ITEM_TAKEN_OVER: &str = "chart_item.taken_over";
-    /// The chart's values no longer hold an item it owned: the item keeps
-    /// its settings, and the UI edits it again.
-    pub const CHART_ITEM_RELEASED: &str = "chart_item.released";
-    /// An org admin said who a person the chart names is, with a passkey
-    /// (ADR-0101 §4). The detail holds the name and the person's id.
-    pub const CHART_APPROVER_CONFIRMED: &str = "chart_item.approver_confirmed";
 
     /// The Org-less kinds an Org's log shows about its members: the human's
     /// own confirmations and passkey lifecycle. Org-less operations,

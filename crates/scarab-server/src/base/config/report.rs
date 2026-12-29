@@ -2,9 +2,9 @@
 //! warnings, the step-up line and the startup report.
 
 use crate::base::config::cli::{ExecutorKind, Role};
-use crate::base::config::connections::redact_url;
+use crate::base::config::declared::connections::redact_url;
 use crate::base::config::stores::StoreConfig;
-use crate::base::config::{Config, StepUpMode};
+use crate::base::config::{Config, EventWebhook, StepUpMode};
 
 impl Config {
     /// The loud boot warnings the dev escape hatch trades hard-fails for
@@ -364,6 +364,9 @@ impl Config {
                 c.repos.len(),
             )
         }))
+        .chain(std::iter::once(EventWebhook::report(
+            self.event_webhook.as_ref(),
+        )))
         .chain(std::iter::once(match &self.org_settings {
             Some(settings) => format!(
                 "org settings from the Helm chart: {} Environment(s), {} Polic(ies), in {} \

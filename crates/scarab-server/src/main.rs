@@ -1532,6 +1532,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Read the forge teams Environments name every 15 minutes.
         forge_teams.clone().spawn();
     }
+    let event_relay_handle = scarab_server::serve::boot::spawn_event_relay(
+        &config,
+        &pg,
+        &clock,
+        &replica_id,
+        shutdown_signal(),
+    )
+    .map_err(|e| format!("event relay: {e}"))?;
     // The framed Plugin UI's handle, built once from the settings above: an
     // origin it cannot build frames from refuses to start.
     let state = state
@@ -1598,6 +1606,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(handle) = plugin_runtime_handle {
         // It got the same signal and releases its lease (git-bug da0af59).
         let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+    }
+    if let Some(handle) = event_relay_handle {
+        // It got the same signal: it finishes the request under way, writes
+        // how far it is and lets its lease go. Past this wait, the replica
+        // that sends next repeats what was not written.
+        let _ = tokio::time::timeout(Duration::from_secs(17), handle).await;
     }
     if let Some(handle) = driver_handle {
         tracing::info!("shutdown: stopping the converged driver");
