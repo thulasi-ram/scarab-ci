@@ -12,7 +12,7 @@ use axum::{Extension, Json};
 use scarab_identity::{security_event_kind as kind, Action, Role, Scope};
 
 use crate::api::step_up::ceremony::service;
-use crate::auth::{authenticate, AuthState};
+use crate::auth::authenticate;
 use crate::base::error::ApiError;
 use crate::step_up::admin::PasskeyResetDto;
 use crate::step_up::state::StepUpState;
@@ -132,40 +132,16 @@ async fn live_subject(st: &StepUpState, subject: &str) -> Result<String, ApiErro
         .unwrap_or_else(|| subject.to_string()))
 }
 
-/// Is `subject` an install-wide (bootstrap) owner — by id (aliases
-/// included), or by a verified email of one of its linked identities under
-/// that provider's owners rules? Fails closed: an identity store error
-/// refuses rather than answering "no".
+/// [`roles::is_install_owner`](crate::auth::roles::is_install_owner), for a
+/// reset: a store error refuses it rather than answering "no".
 async fn is_install_owner(st: &StepUpState, subject: &str) -> Result<bool, ApiError> {
-    if !crate::auth::tokens::token_owner_roles(st, subject)
+    crate::auth::roles::is_install_owner(st, subject)
         .await
-        .is_empty()
-    {
-        return Ok(true);
-    }
-    let Some(store) = st.identities.as_ref() else {
-        return Ok(false);
-    };
-    let identities = store.identities_of(subject).await.map_err(|e| {
-        tracing::error!(%subject, error = %e, "a passkey reset could not read the person's identities");
-        ApiError::Unavailable(format!(
-            "could not read `{subject}`'s identities to tell whether they are an install-wide \
-             owner, so nothing was reset. An operator finds the error in the server's log"
-        ))
-    })?;
-    let mut names = vec![subject.to_string()];
-    if let Ok(Some(p)) = store.principal(subject).await {
-        names.push(p.handle);
-    }
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    Ok(identities.iter().any(|i| {
-        let email = i.email.as_deref().filter(|_| i.email_verified);
-        email.is_some()
-            && st
-                .auth_ports()
-                .oauth_providers
-                .iter()
-                .filter(|p| p.provider_id() == i.provider)
-                .any(|p| p.matches_owner(&names, email))
-    }))
+        .map_err(|e| {
+            tracing::error!(%subject, error = %e, "a passkey reset could not read the person's identities");
+            ApiError::Unavailable(format!(
+                "could not read `{subject}`'s identities to tell whether they are an install-wide \
+                 owner, so nothing was reset. An operator finds the error in the server's log"
+            ))
+        })
 }

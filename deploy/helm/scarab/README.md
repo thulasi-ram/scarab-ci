@@ -135,7 +135,8 @@ as **Viewer**. An empty list means nobody can administer the install, and the
 chart warns about this on install. An entry matches the subject **or** a verified email claim.
 An entry that is a login goes to the first person who signs in with it: have the person sign in
 first, then add the entry. At start the server logs a warning for each entry nobody has signed in
-as.
+as. Someone taken off the list loses the role as soon as the servers run with the new list, also in a
+session they have open. Someone added to it signs in again to get it.
 
 ### Plain OAuth2 vs OIDC (`scarab.oauth.issuer`)
 

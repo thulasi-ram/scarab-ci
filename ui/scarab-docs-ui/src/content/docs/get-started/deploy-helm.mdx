@@ -646,7 +646,9 @@ with `limit`; pass `next_before` as `before` for the next page.
   were linked; the link itself is in the security event log.
 - During an upgrade from a version without these records, a replica that still runs the old version
   writes none, so a sign-in or a sign-out from that time can be missing.
-- You cannot end someone else's session. It ends when they sign out, or after its 24 hours.
+- You cannot end someone else's session. It ends when they sign out, or after its 24 hours. Take their
+  roles away and it can only read: roles are checked on every request, and so is the owners list
+  (`scarab.oauth.owners`), from the restart that changes it.
 - If a record cannot be written, the sign-in or the sign-out still happens, and the server's log has an
   error.
 

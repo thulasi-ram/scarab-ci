@@ -681,6 +681,42 @@ async fn a_bearer_session_s_request_runs_and_a_logged_out_one_does_not() {
     assert_eq!(secrets.value().await.as_deref(), Some("from-the-cli"));
 }
 
+/// An install owner listed by verified email raises a request from the CLI. It
+/// runs with the role they hold when they confirm: Owner while the entry matches
+/// their account, nothing once it does not, whatever the session held when it
+/// asked. They have no role in the Org, so nothing else lets it through.
+#[tokio::test]
+async fn an_email_listed_owner_s_request_runs_while_the_entry_matches() {
+    let account = |email: &str| scarab_identity::ProviderIdentity {
+        provider: "default".into(),
+        external_id: "amy-sub".into(),
+        handle: "amy".into(),
+        email: Some(email.into()),
+        email_verified: true,
+        display_name: None,
+    };
+    for (at_confirm, state) in [("amy@acme.test", "executed"), ("amy@old.test", "failed")] {
+        let ids = Arc::new(scarab_testkit::InMemoryIdentities::new());
+        ids.seed("amy", &account("amy@acme.test"));
+        let secrets = Arc::new(Secrets::new());
+        let (wired_secrets, wired_ids) = (secrets.clone(), ids.clone());
+        let h = harness_with(|st| {
+            st.with_secrets(wired_secrets)
+                .with_identities(wired_ids)
+                .with_oauth_login(provider_with_owners(&["amy@acme.test"]))
+        });
+        let (amy, mut soft) = amy_in_browser(&h).await;
+        let cli = h.session(owner("amy"), LoginKind::Api).await;
+        let id = raise(&h, &cli.id, "v").await;
+
+        ids.seed("amy", &account(at_confirm));
+        let (st, done) = confirm(&h, &amy, &mut soft, &id).await;
+        assert_eq!(st, StatusCode::OK, "{done}");
+        assert_eq!(done["state"], state, "{at_confirm}: {done}");
+        assert_eq!(secrets.puts(), usize::from(state == "executed"));
+    }
+}
+
 /// A CLI session's mint with an Idempotency key, sent again after the answer to
 /// the confirmation was lost: each is confirmed, and there is one token.
 /// Kills: a key dropped where the request is kept or where it is run; a bad

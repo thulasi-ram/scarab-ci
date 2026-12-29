@@ -33,6 +33,12 @@ release.yml uses that version's section as the GitHub Release text. See
   every sign-in record. 0177 stops with an error while a cloud identity has targets: before you scale down, take the targets
   off each one or delete it.
 
+### Security
+
+- **Someone taken off `scarab.oauth.owners` loses the administrator role as soon as the servers run with the new list**, also
+  in a session they have open. The session kept the role until it ended, up to 24 hours after the sign-in. Their API tokens
+  never did. While servers of both versions run, a 0.32 one still goes by the session.
+
 ### Features
 
 - **A cloud identity can have several targets**, such as one per AWS account, each with its own plugin settings or audience. A step

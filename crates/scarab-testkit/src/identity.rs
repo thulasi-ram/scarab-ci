@@ -386,8 +386,8 @@ pub struct InMemoryIdentities {
     /// Postgres adapter does in its transaction (one database there). An
     /// unlink with none wired is refused.
     rbac: Option<Arc<InMemoryRbac>>,
-    /// While set, reading a Principal or its aliases fails, as a store that
-    /// cannot be reached does.
+    /// While set, reading a Principal, its aliases or its identities fails, as
+    /// a store that cannot be reached does.
     reads_fail: std::sync::atomic::AtomicBool,
 }
 
@@ -852,8 +852,9 @@ impl InMemoryIdentities {
         self.state().seed_placeholder(handle)
     }
 
-    /// Make [`principal`](scarab_identity::IdentityStore::principal) and
-    /// [`aliases_of`](scarab_identity::IdentityStore::aliases_of) fail
+    /// Make [`principal`](scarab_identity::IdentityStore::principal),
+    /// [`aliases_of`](scarab_identity::IdentityStore::aliases_of) and
+    /// [`identities_of`](scarab_identity::IdentityStore::identities_of) fail
     /// while `fail` holds.
     pub fn fail_reads(&self, fail: bool) {
         self.reads_fail
@@ -972,6 +973,7 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         &self,
         id: &str,
     ) -> Result<Vec<scarab_identity::ProviderIdentity>, IdentityError> {
+        self.read_failure()?;
         Ok(self.state().identities_of(id))
     }
 

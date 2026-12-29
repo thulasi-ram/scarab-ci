@@ -855,9 +855,10 @@ impl OAuthAuthenticator {
     ///
     /// Deliberately narrower than [`principal_for`](Self::principal_for)'s
     /// login-time decision, in two ways that can only ever return *less*
-    /// authority. It cannot honour an owner entry that matched a VERIFIED
-    /// EMAIL, because that email is a claim the provider asserts during login
-    /// and nothing persists it afterwards. And it never returns the blanket
+    /// authority. It does not honour an owner entry that matched a VERIFIED
+    /// EMAIL: the stored email is as old as the person's last sign-in, and a
+    /// token outlives a sign-in by months. (A session lasts 24 hours, so it
+    /// may: `auth::roles::is_install_owner`.) And it never returns the blanket
     /// `Viewer` login hands every human: a machine credential has no business
     /// inheriting a read of the whole install.
     ///
