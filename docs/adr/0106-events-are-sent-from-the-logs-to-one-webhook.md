@@ -1,6 +1,6 @@
 # 0106. Events are sent from the logs Scarab keeps, to one webhook of the operator
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0003](0003-durability-substrate-postgres.md) (Postgres and the event log),

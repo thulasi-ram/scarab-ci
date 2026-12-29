@@ -11,6 +11,10 @@
 - **Replaces in 0090:** "A Library declares a slot and the invoking Pipeline binds an identity to it"
 - **Ticket:** git-bug a970d55
 
+> **Note (2026-12-29):** the org still chooses the identity for a library's entry. When that
+> identity has several targets, the Pipeline names one of them, with `targets:` on the invoke Step.
+> See [0105](0105-a-cloud-identity-can-have-several-targets.md).
+
 ## Context
 
 A library's Steps can be given five things: the build sandbox, a registry credential, a forge
