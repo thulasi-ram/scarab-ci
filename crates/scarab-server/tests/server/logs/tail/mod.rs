@@ -177,6 +177,8 @@ struct ReadScript {
     clean_after: Option<usize>,
     /// Never return a chunk and never end.
     hang: bool,
+    /// The open fails: the Pod is gone.
+    not_found: bool,
     /// At the `clean_after` end, the status says the container finished
     /// this many ms from now (a glitch: the read ended long before it).
     glitch_finished_in_ms: Option<i64>,
@@ -196,6 +198,8 @@ struct Container {
 struct LiveLog {
     container: Arc<Mutex<Container>>,
     scripts: Mutex<VecDeque<ReadScript>>,
+    /// The next answers of `log_source_state`, before the container's own.
+    states: Mutex<VecDeque<LogSourceState>>,
     opens: AtomicUsize,
     /// The source answers `NotLedgerComplete` (a Pod without the label).
     unlabelled: AtomicBool,
@@ -221,6 +225,7 @@ impl LiveLog {
                 state: None,
             })),
             scripts: Mutex::new(VecDeque::new()),
+            states: Mutex::new(VecDeque::new()),
             opens: AtomicUsize::new(0),
             unlabelled: AtomicBool::new(false),
             restartable: AtomicBool::new(false),
@@ -286,6 +291,9 @@ impl LiveLog {
         }
         self.opens.fetch_add(1, Ordering::SeqCst);
         let script = self.scripts.lock().unwrap().pop_front().unwrap_or_default();
+        if script.not_found {
+            return Err(ExecError::Other("pod p not found".into()));
+        }
         let id = self.container.lock().unwrap().id;
         Ok(Some(Box::new(Follow {
             container: self.container.clone(),
@@ -425,7 +433,8 @@ impl Executor for LiveLog {
         Ok(scarab_engine::IdentityRefresh::Gone)
     }
     async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {
-        let s = self.current_state();
+        let scripted = self.states.lock().unwrap().pop_front();
+        let s = scripted.unwrap_or_else(|| self.current_state());
         if self.restartable.load(Ordering::SeqCst) && matches!(src, LogSourceRef::Sidecar { .. }) {
             if let LogSourceState::Ended { .. } = s {
                 return Ok(LogSourceState::Restarting);

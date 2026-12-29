@@ -19,6 +19,7 @@ mod depot_wait;
 use depot_wait::wait_for_depot;
 mod gc_key;
 use gc_key::GcKey;
+pub mod ledger_sweep;
 mod uploads;
 pub use uploads::{sweep_uploads, UPLOAD_SWEEP_BATCH};
 

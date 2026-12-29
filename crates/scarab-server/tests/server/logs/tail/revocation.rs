@@ -72,7 +72,8 @@ async fn every_minted_token_in_the_ledger_is_revoked_whichever_replica_minted_it
     w.end_attempt().await;
     w.db.settle_log_units(Timestamp(0)).await.unwrap();
     let now = Timestamp(2 * 3_600_000);
-    let pass = scarab_server::log_tail::sweep_ledgers(&c, w.forge.as_ref(), now).await;
+    let pass =
+        scarab_server::retention::ledger_sweep::sweep_ledgers(&c, w.forge.as_ref(), now).await;
     assert_eq!(pass.failed, 1);
     assert!(
         !w.db
@@ -86,11 +87,16 @@ async fn every_minted_token_in_the_ledger_is_revoked_whichever_replica_minted_it
     w.forge.fail_revocations(false);
     // Inside its backoff: not tried again.
     let tries = w.forge.revoke_tries().len();
-    scarab_server::log_tail::sweep_ledgers(&c, w.forge.as_ref(), Timestamp(now.0 + 1_000)).await;
+    scarab_server::retention::ledger_sweep::sweep_ledgers(
+        &c,
+        w.forge.as_ref(),
+        Timestamp(now.0 + 1_000),
+    )
+    .await;
     assert_eq!(w.forge.revoke_tries().len(), tries);
     // After it: tried again, revoked, purged.
     let later = Timestamp(now.0 + scarab_engine::LEDGER_REVOKE_BACKOFF_MS);
-    scarab_server::log_tail::sweep_ledgers(&c, w.forge.as_ref(), later).await;
+    scarab_server::retention::ledger_sweep::sweep_ledgers(&c, w.forge.as_ref(), later).await;
     assert_eq!(
         w.forge.revoked(),
         vec![tokens[0].clone(), tokens[1].clone()]
@@ -163,9 +169,12 @@ async fn a_token_recorded_after_the_attempt_end_was_seen_is_revoked_once() {
     stack_b.poll(&h).await.unwrap();
     // The sweep purges the ledger and revokes nothing again.
     w.db.settle_log_units(Timestamp(0)).await.unwrap();
-    let pass =
-        scarab_server::log_tail::sweep_ledgers(&b, w.forge.as_ref(), Timestamp(2 * 3_600_000))
-            .await;
+    let pass = scarab_server::retention::ledger_sweep::sweep_ledgers(
+        &b,
+        w.forge.as_ref(),
+        Timestamp(2 * 3_600_000),
+    )
+    .await;
     assert_eq!(pass.purged, 1);
     assert_eq!(w.forge.revoked(), vec![t1, t2]);
 }
@@ -185,7 +194,12 @@ async fn the_sweep_revokes_a_token_recorded_after_the_unit_was_marked() {
     w.end_attempt().await;
     stack_a.launch(&running(), &forge_spec()).await.unwrap();
     w.db.settle_log_units(Timestamp(0)).await.unwrap();
-    scarab_server::log_tail::sweep_ledgers(&b, w.forge.as_ref(), Timestamp(2 * 3_600_000)).await;
+    scarab_server::retention::ledger_sweep::sweep_ledgers(
+        &b,
+        w.forge.as_ref(),
+        Timestamp(2 * 3_600_000),
+    )
+    .await;
     assert_eq!(w.forge.revoked(), mounted_tokens(&live));
     assert!(
         w.db.log_unit_ledger(&stream())
@@ -339,13 +353,13 @@ async fn a_generation_written_while_the_sweep_revokes_survives_the_purge() {
         late: Mutex::new(Some(w.logs())),
     };
     let now = Timestamp(2 * 3_600_000);
-    let pass = scarab_server::log_tail::sweep_ledgers(&b, &forge, now).await;
+    let pass = scarab_server::retention::ledger_sweep::sweep_ledgers(&b, &forge, now).await;
     assert_eq!(pass.purged, 0);
     assert_eq!(w.forge.revoked(), vec![t1.clone()]);
     let ledger = w.db.log_unit_ledger(&stream()).await.unwrap().unwrap();
     assert!(!ledger.unit.purged);
     assert_eq!(ledger.generations.len(), 2, "generation 2 survives");
-    let pass = scarab_server::log_tail::sweep_ledgers(&b, &forge, now).await;
+    let pass = scarab_server::retention::ledger_sweep::sweep_ledgers(&b, &forge, now).await;
     assert_eq!(pass.purged, 1);
     assert_eq!(w.forge.revoked(), vec![t1, "late".to_string()]);
 }
@@ -377,9 +391,9 @@ async fn a_token_minted_for_a_launch_refused_before_the_ledger_is_revoked() {
 #[tokio::test]
 async fn the_ledger_sweeper_lets_its_lease_go_when_it_stops() {
     let w = World::new().await;
-    let lease = [scarab_server::log_tail::LEDGER_SWEEP_LEASE.to_string()];
+    let lease = [scarab_server::retention::ledger_sweep::LEDGER_SWEEP_LEASE.to_string()];
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let handle = scarab_server::log_tail::spawn_ledger_sweeper(
+    let handle = scarab_server::retention::ledger_sweep::spawn_ledger_sweeper(
         w.logs(),
         w.db.clone() as Arc<dyn Db>,
         w.forge.clone(),

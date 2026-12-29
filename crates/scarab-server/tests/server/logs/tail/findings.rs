@@ -565,7 +565,8 @@ async fn a_failed_revoke_backs_off_and_does_not_starve_later_units() {
         .unwrap();
     w.db.settle_log_units(Timestamp(t0)).await.unwrap();
     let now = Timestamp(t0 + 2 * 3_600_000);
-    let pass = scarab_server::log_tail::sweep_ledgers(&logs, w.forge.as_ref(), now).await;
+    let pass =
+        scarab_server::retention::ledger_sweep::sweep_ledgers(&logs, w.forge.as_ref(), now).await;
     assert_eq!(pass.purged, 1, "{pass:?}");
     assert_eq!(pass.failed, 101, "{pass:?}");
     assert_eq!(w.forge.revoked(), vec!["good".to_string()]);
@@ -579,9 +580,12 @@ async fn a_failed_revoke_backs_off_and_does_not_starve_later_units() {
     );
     assert_eq!(w.forge.revoke_tries().len(), 102, "each unit tried once");
     // Inside their backoff: no unit is tried again.
-    let pass =
-        scarab_server::log_tail::sweep_ledgers(&logs, w.forge.as_ref(), Timestamp(now.0 + 1_000))
-            .await;
+    let pass = scarab_server::retention::ledger_sweep::sweep_ledgers(
+        &logs,
+        w.forge.as_ref(),
+        Timestamp(now.0 + 1_000),
+    )
+    .await;
     assert_eq!(pass, Default::default());
     assert_eq!(w.forge.revoke_tries().len(), 102);
 }
@@ -605,10 +609,11 @@ async fn a_revocation_that_never_answers_is_cut_off_and_backs_off() {
     w.forge.hang_revocations(true);
     let now = Timestamp(2 * 3_600_000);
     let started = tokio::time::Instant::now();
-    let pass = scarab_server::log_tail::sweep_ledgers(&logs, w.forge.as_ref(), now).await;
+    let pass =
+        scarab_server::retention::ledger_sweep::sweep_ledgers(&logs, w.forge.as_ref(), now).await;
     assert_eq!(pass.failed, 1);
     let took = started.elapsed();
-    let limit = scarab_server::log_tail::LEDGER_REVOKE_TIMEOUT;
+    let limit = scarab_server::retention::ledger_sweep::LEDGER_REVOKE_TIMEOUT;
     assert!(
         took >= limit && took < limit + Duration::from_secs(1),
         "{took:?}"

@@ -12,6 +12,8 @@ use scarab_engine::{
     AttemptOutcome, Db, ExecError, LogRowKind, LogSourceRef, LogSourceState, LogStreamState,
     StepRun, StepSpec, Timestamp,
 };
+use scarab_server::log_tail::SMALL_LOG_BYTES;
+use scarab_server::logs::LogService;
 use scarab_server::LogTailer;
 
 use crate::logs::tail::{
@@ -56,13 +58,19 @@ async fn a_clean_end_while_running_stores_no_held_bytes_and_rereads() {
 
 /// I2: the common race at a real exit — the read ends before the status
 /// says `terminated`. The read keeps its position and polls; one source
-/// open. Kills: a re-read on every unconfirmed clean end.
+/// open for a log that is not small. Kills: a re-read on every unconfirmed
+/// clean end, and reading a large log twice.
 #[tokio::test]
 async fn a_clean_end_before_the_status_turns_terminated_completes_without_a_reread() {
     let w = World::new().await;
     let logs = w.logs();
     w.ledger(&logs, &[]).await;
-    let live = LiveLog::new(b"all of it\n", true);
+    let log = "all of it\n".repeat(SMALL_LOG_BYTES / 10 + 1).into_bytes();
+    let live = LiveLog::new(&log, true);
+    live.script(ReadScript {
+        chunk: 4096,
+        ..Default::default()
+    });
     let tailer = w.tailer(live.clone(), &logs, "a");
     tailer.ensure(&running());
     until("stored", || async { !w.rows(&stream()).await.is_empty() }).await;
@@ -78,7 +86,7 @@ async fn a_clean_end_before_the_status_turns_terminated_completes_without_a_rere
     })
     .await;
     assert_eq!(live.opens(), 1);
-    assert_eq!(w.stored(&logs, &stream()).await, b"all of it\n");
+    assert_eq!(w.stored(&logs, &stream()).await, log);
 }
 
 /// I2: a clean end long before the container's reported finish is a
@@ -111,6 +119,141 @@ async fn a_glitch_end_followed_by_exit_is_reread() {
     .await;
     assert_eq!(w.stored(&logs, &stream()).await, b"one\ntwo\n");
     assert!(w.markers(&stream()).await.is_empty());
+}
+
+/// I2: a read that ended with no byte just before the container finished,
+/// inside the clock tolerance, is no proof of a silent container: a Step that
+/// prints a line and exits at once would lose it. It is read again at once.
+/// Kills: `complete` on an empty read opened while the container ran.
+#[tokio::test]
+async fn an_empty_read_that_ended_as_the_container_did_is_read_again() {
+    let w = World::new().await;
+    let logs = w.logs();
+    w.ledger(&logs, &[]).await;
+    let live = LiveLog::new(b"the only line\n", false);
+    live.set_state(Some(LogSourceState::Running {
+        container_id: Some("c1".into()),
+    }));
+    live.script(ReadScript {
+        clean_after: Some(0),
+        glitch_finished_in_ms: Some(500),
+        ..Default::default()
+    });
+    let tailer = w.tailer(live.clone(), &logs, "a");
+    tailer.ensure(&running());
+    until("complete", || async {
+        w.state(&stream()).await == Some(LogStreamState::Complete)
+    })
+    .await;
+    assert_eq!(w.stored(&logs, &stream()).await, b"the only line\n");
+    assert_eq!(live.opens(), 2);
+}
+
+/// The same for a log cut off after its first line: the second read adds the
+/// rest once. `half tok` is held at the first end, since a value may follow.
+/// Kills: a second read of an empty log only.
+#[tokio::test]
+async fn a_short_read_that_ended_as_the_container_did_is_read_again() {
+    let w = World::new().await;
+    let logs = w.logs();
+    w.ledger(&logs, &[b"token-value"]).await;
+    let live = LiveLog::new(b"building\nhalf token-value, error: disk full\n", false);
+    live.set_state(Some(LogSourceState::Running {
+        container_id: Some("c1".into()),
+    }));
+    live.script(ReadScript {
+        chunk: 17,
+        clean_after: Some(1),
+        glitch_finished_in_ms: Some(500),
+        ..Default::default()
+    });
+    let tailer = w.tailer(live.clone(), &logs, "a");
+    tailer.ensure(&running());
+    until("complete", || async {
+        w.state(&stream()).await == Some(LogStreamState::Complete)
+    })
+    .await;
+    assert_eq!(
+        w.stored(&logs, &stream()).await,
+        b"building\nhalf ***, error: disk full\n"
+    );
+    assert!(w.markers(&stream()).await.is_empty());
+    assert_eq!(live.opens(), 2);
+}
+
+/// A first read of `bye t` that ended `finished_in_ms` before its container,
+/// whose log then never opens again. Its Pod goes a moment later if `gone`,
+/// else it stays.
+async fn short_read_then_no_log(
+    w: &World,
+    logs: &Arc<LogService>,
+    finished_in_ms: i64,
+    gone: bool,
+) -> Arc<LiveLog> {
+    w.ledger(logs, &[b"token-value"]).await;
+    let live = LiveLog::new(b"bye t", false);
+    let container_id = Some("c1".to_string());
+    let ended = LogSourceState::Ended {
+        finished_at: Timestamp(now_ms() + finished_in_ms),
+        container_id: container_id.clone(),
+    };
+    live.states.lock().unwrap().extend([
+        LogSourceState::Running { container_id },
+        ended.clone(),
+        ended.clone(),
+        ended.clone(),
+    ]);
+    live.set_state(Some(if gone { LogSourceState::Gone } else { ended }));
+    live.script(ReadScript::default());
+    for _ in 0..200 {
+        live.script(ReadScript {
+            not_found: true,
+            ..Default::default()
+        });
+    }
+    live
+}
+
+/// I2: the container of a cancelled Step, or of a service at teardown, is
+/// removed between a short read and the one after it, and its Pod a moment
+/// later; an evicted Pod stays. The log is complete with the bytes the first
+/// read held back, and not `incomplete`: nothing says a byte is missing.
+/// Kills: giving the first read up unless the Pod is already gone.
+#[tokio::test]
+async fn a_short_read_stays_complete_when_its_log_does_not_open_again() {
+    for gone in [true, false] {
+        let w = World::new().await;
+        let logs = w.logs();
+        let live = short_read_then_no_log(&w, &logs, 0, gone).await;
+        let tailer = w.tailer(live.clone(), &logs, "a");
+        tailer.ensure(&running());
+        until("complete", || async {
+            w.state(&stream()).await == Some(LogStreamState::Complete)
+        })
+        .await;
+        assert!(live.opens() > 2, "the log is tried again");
+        assert_eq!(w.stored(&logs, &stream()).await, b"bye ***");
+        assert!(w.markers(&stream()).await.is_empty());
+    }
+}
+
+/// The same when the container finished long after the read ended: the read
+/// was cut off, so its log is not shown as complete. Kills: taking any short
+/// read for the whole log.
+#[tokio::test]
+async fn a_short_read_known_to_be_cut_off_is_marked_when_the_pod_is_gone() {
+    let w = World::new().await;
+    let logs = w.logs();
+    let live = short_read_then_no_log(&w, &logs, 60_000, true).await;
+    let tailer = w.tailer(live.clone(), &logs, "a");
+    tailer.ensure(&running());
+    until("the second open", || async { live.opens() >= 2 }).await;
+    until("closed", || {
+        tailer.end_pass(true);
+        async { w.state(&stream()).await == Some(LogStreamState::Closed) }
+    })
+    .await;
+    assert_eq!(w.markers(&stream()).await, [LogRowKind::Incomplete]);
 }
 
 /// I2: a read opened after the container ended completes on its clean end
@@ -591,4 +734,5 @@ async fn a_silent_container_in_grace_is_not_reread() {
         w.state(&stream()).await == Some(LogStreamState::Complete)
     })
     .await;
+    assert!(w.markers(&stream()).await.is_empty());
 }
