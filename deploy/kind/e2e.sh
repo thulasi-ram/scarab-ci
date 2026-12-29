@@ -248,11 +248,18 @@ SCARAB_TEST_CLONE_TOKEN="${SCARAB_TEST_CLONE_TOKEN:-$(gh auth token 2>/dev/null 
 export SCARAB_TEST_CLONE_TOKEN
 
 echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and $SCARAB_TEST_FORGEJO_HTTPS_URL)"
+pass_failed() { # $1 name, $2 its exit code
+  rc="$2"
+  echo "==> pass FAILED: $1"
+  # Now, not only at the end: a later pass replaces the server, and its log.
+  echo "==> scarab-server warnings (pass $1 failed):"
+  ( kc logs -n "$ns" deploy/"$release" --tail 20000 | grep -E '"level":"(WARN|ERROR)"' | tail -n 100 ) || true
+}
 pass() { # $1 name, rest: cargo nextest run args
   local name="$1"; shift
   echo "==> pass: $name"
   clear_finished_pods
-  cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || { rc=$?; echo "==> pass FAILED: $name"; }
+  cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || pass_failed "$name" $?
 }
 # One test of the depot-authz gate, by its exact name. --no-tests=fail: a gate
 # test that was renamed must not vanish.
@@ -267,7 +274,7 @@ gate() { # $1 the test's name
   [ "$depot_authz" = 1 ] || return 0
   echo "==> pass: depot-authz ($1)"
   cargo nextest run --no-capture --no-tests=fail -p scarab-e2e --test depot_authz \
-    --run-ignored all -E "test(=$1)" || { rc=$?; echo "==> pass FAILED: depot-authz ($1)"; }
+    --run-ignored all -E "test(=$1)" || pass_failed "depot-authz ($1)" $?
 }
 gate the_counters_before_the_suite
 pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https))'
@@ -286,7 +293,7 @@ case plugin-argocd in
     echo "==> pass: plugin-argocd"
     clear_finished_pods
     bash "$here/plugin-verify.sh" \
-      || { rc=$?; echo "==> pass FAILED: plugin-argocd"; } ;;
+      || pass_failed plugin-argocd $? ;;
   *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
 esac
 # The UI's tests need its node_modules and a Chromium (the first run downloads
@@ -305,7 +312,7 @@ case web-ui in
   *"$filter"*)
     echo "==> pass: web-ui"
     clear_finished_pods
-    web_ui || { rc=$?; echo "==> pass FAILED: web-ui"; } ;;
+    web_ui || pass_failed web-ui $? ;;
   *) echo "==> pass: web-ui skipped (the filter '$filter' is not part of its name)" ;;
 esac
 gate no_read_fell_outside_its_token
@@ -315,7 +322,7 @@ case signed-in in
   *"$filter"*)
     echo "==> pass: signed-in"
     clear_finished_pods
-    bash "$here/signed-in.sh" || { rc=$?; echo "==> pass FAILED: signed-in"; } ;;
+    bash "$here/signed-in.sh" || pass_failed signed-in $? ;;
   *) echo "==> pass: signed-in skipped (the filter '$filter' is not part of its name)" ;;
 esac
 exit "$rc"

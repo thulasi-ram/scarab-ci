@@ -18,6 +18,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **The next Step no longer sometimes starts 30 seconds late.** After a Step's files were saved, the server could ask the
+  Pod's workspace sidecar to stop a second time, just after it had stopped. The refusal counted as a failed poll, and the
+  Step's end was then noticed only 30 seconds later.
+
 ## [0.33.0] - 2026-12-29
 
 ### Breaking changes

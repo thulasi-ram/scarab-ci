@@ -19,6 +19,17 @@ use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};
 use scarab_engine::FileInputRoot;
 
+/// Whether `pod`'s step exited 0 and its workspace snapshot is not recorded.
+fn snapshot_owed(pod: &Pod) -> bool {
+    let recorded = pod
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(ANNOTATION_WS_ROOT))
+        .is_some_and(|root| !root.is_empty());
+    step_terminated_exit(pod) == Some(0) && !recorded
+}
+
 impl K8sExecutor {
     /// Drive the workspace lifecycle for `pod` (ADR-0029/0045/0061). **One**
     /// idempotent leg now, all state derived from the Pod itself:
@@ -70,7 +81,14 @@ impl K8sExecutor {
     /// machinery ([`exec_capture_stdout`](Self::exec_capture_stdout)) survives
     /// for that one caller: a `tar` cut short is a withheld verdict rather
     /// than a green Attempt over a partial artifact index.
-    pub(crate) async fn drive_workspace(&self, pods: &Api<Pod>, pod: &Pod) -> Result<(), DriveErr> {
+    ///
+    /// `false` when all of it is recorded and the sidecar could not be told to
+    /// stop. It has stopped already, or it is to be told again.
+    pub(crate) async fn drive_workspace(
+        &self,
+        pods: &Api<Pod>,
+        pod: &Pod,
+    ) -> Result<bool, DriveErr> {
         let name = pod.metadata.name.clone().ok_or("pod has no name")?;
         let annotations = pod.metadata.annotations.clone().unwrap_or_default();
         // No "is this a workspace Pod?" guard here any more, and that is the
@@ -88,10 +106,7 @@ impl K8sExecutor {
         let step_exit = step_terminated_exit(pod);
         if let Some(exit) = step_exit {
             if init_container_running(pod, WORKSPACE_EGRESS_CONTAINER) {
-                let already = annotations
-                    .get(ANNOTATION_WS_ROOT)
-                    .is_some_and(|v| !v.is_empty());
-                if exit == 0 && !already {
+                if snapshot_owed(pod) {
                     // Per-path publishing (ADR-0007): the authored `outputs:`
                     // globs ride the Pod annotation, and the annotation is the
                     // truth — the argv handed to the helper below is only the
@@ -397,17 +412,28 @@ impl K8sExecutor {
                 // Release the sidecar (idempotent): failed steps snapshot
                 // nothing — their workspace is not an output (their artifacts,
                 // harvested above, are).
-                self.release_egress_sidecar(pods, &name).await?;
+                //
+                // A refusal is not a failed poll: the poll before this one may
+                // have released it already, with the Pod's status not yet
+                // showing that it stopped. All that was owed is recorded on
+                // the Pod by now. A failed poll waits out its launch claim
+                // (30 s), and enough of them dead-letter the Run.
+                if let Err(e) = self.release_egress_sidecar(pods, &name).await {
+                    tracing::debug!(pod = %name, cause = %e, "the workspace sidecar was not released");
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Whether [`drive_workspace`](Self::drive_workspace) has work on `pod`:
-    /// its step exited and the egress sidecar still holds the workspace.
-    pub(crate) fn save_owed(pod: &Pod) -> bool {
-        step_terminated_exit(pod).is_some()
-            && init_container_running(pod, WORKSPACE_EGRESS_CONTAINER)
+    /// Whether [`drive_workspace`](Self::drive_workspace) has something of
+    /// `pod` to save: its step exited, the egress sidecar still holds the
+    /// workspace, and its snapshot or its artifacts are not recorded. Telling
+    /// the sidecar to stop afterwards is no save.
+    pub(crate) fn save_owed(&self, pod: &Pod) -> bool {
+        init_container_running(pod, WORKSPACE_EGRESS_CONTAINER)
+            && (snapshot_owed(pod) || artifact_harvest_owed(pod, self.artifact_store.is_some()))
     }
 
     /// Release the workspace egress sidecar: touch the marker its wait-loop —

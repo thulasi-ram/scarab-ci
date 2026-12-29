@@ -34,8 +34,8 @@ use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
 use crate::status::settle::{
-    pod_results_delivery_failure, results_settled_state, settled_state, settling_hint,
-    waiting_for_a_turn, workspace_leg, WorkspaceLeg,
+    init_container_running, pod_results_delivery_failure, results_settled_state, settled_state,
+    settling_hint, waiting_for_a_turn, workspace_leg, WorkspaceLeg,
 };
 use crate::status::{
     latest_warning_message, may_have_user_namespace_sandbox_failure, pod_infra_condition,
@@ -620,13 +620,13 @@ impl Executor for K8sExecutor {
                     }
                     // Without a turn, do not wait for one here: the caller
                     // drives other Steps meanwhile and polls this one again.
-                    let _turn = match Self::save_owed(&pod).then(|| self.saves.try_acquire()) {
+                    let _turn = match self.save_owed(&pod).then(|| self.saves.try_acquire()) {
                         Some(Err(_)) => return Ok(waiting_for_a_turn(&pod, now)),
                         Some(Ok(turn)) => Some(turn),
                         None => None,
                     };
-                    match self.drive_workspace(&pods, &pod).await {
-                        Ok(()) => {}
+                    let released = match self.drive_workspace(&pods, &pod).await {
+                        Ok(released) => released,
                         // Permanent and author-fixable (ADR-0007): the step ran and
                         // exited 0, but did not honor its declared `outputs:`
                         // contract. Retrying the identical spec cannot fix it, so
@@ -741,7 +741,7 @@ impl Executor for K8sExecutor {
                             );
                             return Err(ExecError::Other(format!("workspace: {e}")));
                         }
-                    }
+                    };
                     // The settle (workspace snapshot + artifact harvest) runs in
                     // the egress NATIVE sidecar and patches the durable Pod
                     // annotations that output()/artifacts() read. A native
@@ -765,6 +765,20 @@ impl Executor for K8sExecutor {
                         Some(pod) => pod,
                         None => return Ok(ExecState::Lost),
                     };
+                    // Still running and not told to stop: no verdict yet, not
+                    // even a phase that ended, or no later poll tells it.
+                    if !released && init_container_running(&pod, WORKSPACE_EGRESS_CONTAINER) {
+                        let now = unix_now_secs();
+                        let state = settling_hint(ExecState::Running, &pod, now);
+                        if state != (ExecState::Settling { soon: true }) {
+                            tracing::warn!(
+                                pod = %handle.0,
+                                "the workspace sidecar still runs and cannot be told to stop; \
+                                 the step's result waits for it until the Pod's grace period ends"
+                            );
+                        }
+                        return Ok(state);
+                    }
                     // A verdict withheld right after the step exited is
                     // seconds away: `Settling` gets it polled again soon
                     // (GH 287) instead of after the claim window.
