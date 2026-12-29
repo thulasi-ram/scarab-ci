@@ -1,6 +1,6 @@
 # 0107. A cloud identity can be usable before approval
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0078](0078-the-environment-adds-its-approval-gate.md) (the Environment approval gate),
