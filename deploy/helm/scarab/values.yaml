@@ -1383,6 +1383,14 @@ retention:
   # in days (SCARAB_RETENTION_SIGN_IN_DAYS). The server refuses to start
   # under 1.
   signInDays: 400
+  # Once a day the server logs how many Runs ended longer ago than this many days
+  # (SCARAB_RETENTION_RUN_DAYS), how many of them could go and why the others would
+  # stay. No Run is deleted. The server refuses to start under 1.
+  runDays: 400
+  # Whether it does so (SCARAB_RUN_EXPIRY): `report` or `off`. Empty uses the
+  # server's default, `report`. Any other word fails the render, `on` too: this
+  # version cannot delete Runs.
+  runExpiry: ""
   # What happens to stored step outputs in the Data Depot once their Run is
   # past its retention (SCARAB_DEPOT_EXPIRY): `on` deletes those that no newer
   # record needs, `report` deletes nothing and logs once an hour how many could

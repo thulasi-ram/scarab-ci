@@ -13,7 +13,7 @@ use scarab_org_settings::{Comparison, OrgSettings};
 use scarab_storage::ObjectStore;
 
 use crate::api::org_environments::new_environment_id;
-use crate::config::{Config, ExecutorKind, StepUpMode};
+use crate::config::{Config, ExecutorKind, RunExpiry, StepUpMode};
 use crate::forge::router::RegistryForge;
 use crate::serve::relay::EventRelay;
 use crate::AppState;
@@ -45,9 +45,9 @@ pub fn spawn_event_relay(
     Ok(Some(relay.spawn_until(stop)))
 }
 
-/// The retention sweeper (ADR-0050) and the Depot's committed-fence expiry,
-/// on a replica that drives Runs. `depot_index` is the sweeper's Depot
-/// durable-index probe; `None` without a Depot.
+/// The retention sweeper (ADR-0050), the Depot's committed-fence expiry and the
+/// daily report on old Runs, on a replica that drives Runs. `depot_index` is the
+/// sweeper's Depot durable-index probe; `None` without a Depot.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_retention(
     config: &Config,
@@ -161,6 +161,22 @@ pub async fn spawn_retention(
     );
 
     spawn_depot_expiry(config, database_url)?;
+    crate::retention::spawn_run_expiry(
+        pg.clone(),
+        clock.clone(),
+        config.run_expiry,
+        config.retention_run_days,
+    );
+    match config.run_expiry {
+        RunExpiry::Report => tracing::info!(
+            "run expiry: report (once a day the Runs that ended more than {}d ago are counted; none \
+             is deleted; SCARAB_RUN_EXPIRY)",
+            config.retention_run_days,
+        ),
+        RunExpiry::Off => tracing::info!(
+            "run expiry: off (old Runs are not counted, and none is deleted; SCARAB_RUN_EXPIRY)"
+        ),
+    }
     Ok(())
 }
 

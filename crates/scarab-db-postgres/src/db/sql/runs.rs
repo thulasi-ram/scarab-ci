@@ -3,14 +3,6 @@
 //! (0181), or one that is in it, so Postgres reads that index and not every
 //! Run ever made.
 
-/// The statuses of a Run that ended: the predicate of both indexes, word for
-/// word.
-macro_rules! ended {
-    () => {
-        "('succeeded', 'failed', 'cancelled', 'dead_lettered')"
-    };
-}
-
 /// `active_runs`'s statement. Priority order (higher first, then oldest) so
 /// the admission pass hands scarce capacity to higher-priority work before
 /// lower (ADR-0011, 0032).

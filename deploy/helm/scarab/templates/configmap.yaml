@@ -154,6 +154,14 @@ data:
          start check to refuse. */}}
   SCARAB_RETENTION_SIGN_IN_DAYS: {{ .Values.retention.signInDays | quote }}
   {{- end }}
+  {{- if not (kindIs "invalid" .Values.retention.runDays) }}
+  {{- /* When a Run counts as old in the daily report. 0 renders too, for the
+         server's start check to refuse. */}}
+  SCARAB_RETENTION_RUN_DAYS: {{ .Values.retention.runDays | quote }}
+  {{- end }}
+  {{- with include "scarab.runExpiry" . }}
+  SCARAB_RUN_EXPIRY: {{ . | quote }}
+  {{- end }}
   {{- with include "scarab.depotExpiry" . }}
   {{- /* git-bug d34026b: whether stored outputs past their retention are
          deleted, only counted, or left. */}}

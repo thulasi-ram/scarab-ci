@@ -1,7 +1,7 @@
 //! The statements that look for pending outbox messages by their kind or
 //! count them. Each repeats the predicate of `outbox_pending_kind_idx`
 //! (migration 0169), so Postgres reads that index and never the messages
-//! dispatched or dead-lettered long ago.
+//! dispatched or dead-lettered long ago. Last, [`PRUNE_SENT`] deletes sent ones.
 
 /// Neither dispatched nor dead-lettered: the predicate of
 /// `outbox_pending_kind_idx`, word for word.
@@ -69,3 +69,34 @@ pub const RUN_HAS_PENDING: &str = concat!(
 
 /// How many messages are pending.
 pub const COUNT_PENDING: &str = concat!("SELECT count(*) AS n FROM outbox WHERE ", pending!());
+
+/// `prune_sent_outbox`'s statement: `$1` the message to go on after, `$2` the
+/// time on the server's clock, `$3` how long a message is kept, `$4` how many
+/// to look at. It walks the table by `id`, because by Run it would ask at every
+/// pass, for each Run that ever ended, whether it still has messages.
+///
+/// A message is written before its Run ends or soon after, so a window of messages
+/// that are all too young is the last one. `created_at` is not a condition of `seen`: to
+/// find `$4` old messages Postgres would read all the young ones. A message dated
+/// after Postgres's clock was written by a server whose clock was ahead. Its date
+/// says nothing about those behind it, so the walk goes on.
+pub const PRUNE_SENT: &str = concat!(
+    "WITH clock AS (SELECT (extract(epoch FROM now()) * 1000)::bigint AS at),
+     cut AS (SELECT LEAST($2, at) - $3 AS until FROM clock),
+     seen AS MATERIALIZED (
+         SELECT id, run_id, kind, created_at, dispatched_at, dead_lettered_at
+         FROM outbox WHERE id > $1 ORDER BY id LIMIT $4),
+     gone AS (
+         DELETE FROM outbox o USING seen s JOIN runs r ON r.id = s.run_id
+         WHERE o.id = s.id
+           AND s.dispatched_at IS NOT NULL AND s.dead_lettered_at IS NULL
+           AND s.kind <> 'refusal_status'
+           AND r.status IN ",
+    ended!(),
+    "      AND r.updated_at <= (SELECT until FROM cut)
+         RETURNING o.id)
+     SELECT (SELECT count(*) FROM gone) AS deleted, max(seen.id) AS last,
+            count(*) = $4 AND bool_or(seen.created_at <= (SELECT until FROM cut)
+                                      OR seen.created_at > (SELECT at FROM clock)) AS more
+     FROM seen"
+);

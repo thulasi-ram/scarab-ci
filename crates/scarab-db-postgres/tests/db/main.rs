@@ -9,6 +9,7 @@ mod event_fence;
 mod gates;
 mod identity;
 mod migrations;
+mod run_expiry;
 mod scheduler;
 mod services;
 mod stores;

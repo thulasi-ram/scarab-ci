@@ -75,6 +75,8 @@
 //! | `SCARAB_DEPOT_EXPIRY` | env | what happens to Depot packs past their retention: `on` deletes those no record needs, `report` deletes nothing and logs once an hour what could go, `off` does neither (git-bug d34026b); the default is `DepotExpiry`'s, and another word refuses boot |
 //! | `SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS` | env | how long a webhook delivery and the outcomes it recorded are kept, in days (ADR-0083 §8); default 30, at least 7 (GitHub redelivers up to 3 days back, and a redelivery of a pruned delivery creates its Runs again) |
 //! | `SCARAB_RETENTION_SIGN_IN_DAYS` | env | how long a record of a sign-in, a sign-out or a refused sign-in is kept, in days; default 400, at least 1 |
+//! | `SCARAB_RETENTION_RUN_DAYS` | env | how long after it ended a Run counts as old in the daily report on old Runs, in days; default 400, at least 1. No Run is deleted |
+//! | `SCARAB_RUN_EXPIRY` | env | `report` (default) counts the old Runs once a day and logs how many could go and why the others stay; `off` counts nothing. `on` and any other word refuse boot: this version cannot delete a Run |
 //! | `SCARAB_EVENTS_WEBHOOK_URL` | env | the one address events are sent to; unset = nothing is sent. `https`, or `http` to a Kubernetes Service (`.svc`) or this machine |
 //! | `SCARAB_EVENTS_WEBHOOK_SECRET` | env | the key that signs them (`whsec_` and 24 to 64 bytes in base64), or `<new>,<old>` while it changes; required with the address |
 //! | `SCARAB_EVENTS_WEBHOOK_NAME` | env | what the receiver's place in the logs is kept under; default `webhook`. A new name starts again |
@@ -147,8 +149,8 @@ pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
-    BlobAuthzMode, DepotExpiry, ResultsEgressConfig, S3Config, StoreConfig, WorkspaceServiceConfig,
-    DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
+    BlobAuthzMode, DepotExpiry, ResultsEgressConfig, RunExpiry, S3Config, StoreConfig,
+    WorkspaceServiceConfig, DEFAULT_RUN_RETENTION_DAYS, DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
 };
 
 use base64::Engine;
@@ -403,6 +405,11 @@ pub struct Config {
     /// How long a sign-in record is kept, in days (default
     /// [`DEFAULT_SIGN_IN_RETENTION_DAYS`], at least 1).
     pub retention_sign_in_days: u32,
+    /// How long after it ended a Run counts as old, in days (default
+    /// [`DEFAULT_RUN_RETENTION_DAYS`], at least 1). No Run is deleted.
+    pub retention_run_days: u32,
+    /// Whether the old Runs are counted once a day.
+    pub run_expiry: RunExpiry,
     /// Path to the operator **retention config** file (ADR-0065 s2): the named
     /// RetentionProfile registry (TTL-only), YAML/JSON, gitops-managed — the
     /// `placement_config_file` shape exactly. `None` = no profiles; every run
@@ -1077,6 +1084,8 @@ impl Config {
                     .ok_or(ConfigError::InvalidSignInRetention)?,
                 None => DEFAULT_SIGN_IN_RETENTION_DAYS,
             },
+            retention_run_days: stores::run_retention_days(&env)?,
+            run_expiry: RunExpiry::from_env(&env)?,
             retention_config_file: env("SCARAB_RETENTION_CONFIG_FILE").filter(|v| !v.is_empty()),
             cas_concurrency,
             connections,

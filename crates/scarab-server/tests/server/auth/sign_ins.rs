@@ -493,8 +493,9 @@ async fn stored(pool: &sqlx::PgPool) -> (i64, i64) {
     sqlx::query_as(count).fetch_one(pool).await.unwrap()
 }
 
-/// The task the server starts, on Postgres. Kills: a sweep of sessions or of
-/// API tokens that nothing calls.
+/// The task the server starts, on Postgres. It also deletes the sent messages of
+/// old Runs. Kills: a sweep of sessions, of API tokens or of sent messages that
+/// nothing calls.
 #[tokio::test]
 async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
     let Some((tdb, db)) = fresh_pg().await else {
@@ -506,6 +507,22 @@ async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
     let old = token("amy", now - ENDED_TOKEN_KEPT_MS);
     db.put(&old, "hash").await.unwrap();
     assert_eq!(stored(&tdb.pool).await, (1, 1));
+    sqlx::raw_sql(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at)
+         VALUES ('old', 'succeeded', 1, 1, 1, 1);
+         INSERT INTO outbox (run_id, kind, payload, idempotency_key, created_at, dispatched_at)
+         VALUES ('old', 'launch_step', '{}', 'k', 1, 1)",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let messages = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(messages().await, 1);
 
     let dir = tempfile::tempdir().unwrap();
     let storage = scarab_storage_s3::S3Storage::local(dir.path().to_str().unwrap()).unwrap();
@@ -548,12 +565,13 @@ async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
     }
     .spawn(Duration::from_secs(3_600));
     let gone = async {
-        while stored(&tdb.pool).await != (0, 0) {
+        while stored(&tdb.pool).await != (0, 0) || messages().await != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     let gone = tokio::time::timeout(Duration::from_secs(30), gone).await;
-    assert!(gone.is_ok(), "left: {:?}", stored(&tdb.pool).await);
+    let left = (stored(&tdb.pool).await, messages().await);
+    assert!(gone.is_ok(), "left: {left:?}");
     task.abort();
     let _ = task.await;
     tdb.cleanup().await;

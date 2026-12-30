@@ -696,6 +696,39 @@ A session and a token stop working the moment they end; the deletion only remove
 not revoked is never deleted. The security event log keeps who minted and who revoked a token. A gate approval
 made with a deleted token still has the token's id, and no longer its name.
 
+### How long Runs are kept
+
+A Run is kept for good, with its Steps and its events. Its logs, artifacts and step outputs are deleted after
+their own periods. The database grows with every Run.
+
+The same retention pass deletes one thing of an old Run: the messages with which one part of the server asked
+another to launch a Step or to post a status, 90 days after the Run ended. Three kinds stay: a message that was not
+sent, one that the server gave up on, and the failed status of a Run that was refused. These 90 days are not a setting.
+
+Once a day one replica logs how many Runs are old, in two lines:
+
+```
+run expiry (report): 1412 Runs ended more than 400 days ago. 1160 could go. 232 would stay: 180 Deploy Runs, 40 with a Gate that somebody approved, 4 of a fork that somebody approved, 8 pinned. 20 wait until their files are deleted: 0 for logs, 20 for artifacts, 0 for stored outputs. Nothing was deleted.
+run expiry (report): 38104 Runs ended so far, the first on 2026-10-17. Tables with rows of Runs: events 712 MB, step_runs 655 MB, policy_decisions 630 MB, outbox 210 MB, attempts 180 MB, log_streams 95 MB, runs 90 MB, log_chunks 61 MB, 25 others 48 MB.
+```
+
+- **could go**: nothing holds the Run. The report deletes nothing, and this version has no setting that
+  deletes Runs.
+- **would stay**: a Deploy Run, a Run in which somebody approved a Gate, a Run of a fork that somebody approved, and
+  a Run with pinned snapshots. A Run with more than one reason is counted under the first.
+- **wait until their files are deleted**: the Run still has logs, artifacts or step outputs.
+
+While no Run is old enough, the first line gives the day on which the first one will be. To see the split sooner, set
+`retention.runDays` (`SCARAB_RETENTION_RUN_DAYS`, default 400) to a lower number, such as 30. The next report comes
+when the server starts. Set it back to 400 after that. `retention.runExpiry: off` (`SCARAB_RUN_EXPIRY`)
+stops the reports.
+
+The server gives up a count of old Runs that takes longer than a minute. The first line then says that they could not
+be counted, the second is still there, and the next try is a day later. The replica that made the
+report has its numbers as metrics until it restarts: `scarab_run_expiry_past_ttl_runs`,
+`scarab_run_expiry_ready_runs`, `scarab_run_expiry_kept_runs`, `scarab_run_expiry_waiting_runs` and
+`scarab_run_expiry_table_bytes`. `scarab_run_expiry_mode` names the mode in its `mode` label.
+
 ### Appearance
 
 Settings › Appearance picks the palette, **Mono** (greys, the default) or **Emerald**, and light or dark mode.

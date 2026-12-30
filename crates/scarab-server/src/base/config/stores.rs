@@ -218,6 +218,58 @@ pub(super) fn depot_expiry_batch(
     }
 }
 
+/// The default of `SCARAB_RETENTION_RUN_DAYS`: a year, and the time an audit of
+/// that year takes to start.
+pub const DEFAULT_RUN_RETENTION_DAYS: u32 = 400;
+
+/// What the server does about Runs that ended a while ago
+/// (`SCARAB_RUN_EXPIRY`, chart `retention.runExpiry`). It deletes none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunExpiry {
+    /// Count them once a day and log what the count says.
+    #[default]
+    Report,
+    /// Count nothing.
+    Off,
+}
+
+impl RunExpiry {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Report => "report",
+            Self::Off => "off",
+        }
+    }
+
+    /// Unset or blank is the default. `on` has a message of its own: who sets it
+    /// expects a deletion.
+    pub(crate) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let raw = env("SCARAB_RUN_EXPIRY").unwrap_or_default();
+        match raw.trim() {
+            "" => Ok(Self::default()),
+            "report" => Ok(Self::Report),
+            "off" => Ok(Self::Off),
+            "on" => Err(ConfigError::RunExpiryCannotDelete),
+            other => Err(ConfigError::InvalidRunExpiry(other.to_string())),
+        }
+    }
+}
+
+/// `SCARAB_RETENTION_RUN_DAYS`; unset or blank is the default.
+pub(super) fn run_retention_days(
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<u32, ConfigError> {
+    let raw = env("SCARAB_RETENTION_RUN_DAYS").unwrap_or_default();
+    match raw.trim() {
+        "" => Ok(DEFAULT_RUN_RETENTION_DAYS),
+        days => days
+            .parse()
+            .ok()
+            .filter(|d| *d >= 1)
+            .ok_or_else(|| ConfigError::InvalidRunRetention(days.to_string())),
+    }
+}
+
 /// The Depot cache home (git-bug 12e2f6b): the replica count and the
 /// per-replica URL template the chart renders. Unset count = 1. A template
 /// without `{ordinal}` refuses the boot: it would send every Cache to one

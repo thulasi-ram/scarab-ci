@@ -1,9 +1,12 @@
 //! `impl RetentionStore for PostgresDb`: the retention sweeps' work lists
 //! and deletes, and snapshot pins.
 
+use scarab_engine::ports::OutboxPrune;
 use scarab_engine::stores::RetentionStore;
 
 use crate::*;
+
+pub mod run_expiry;
 
 #[async_trait]
 impl RetentionStore for PostgresDb {
@@ -13,6 +16,28 @@ impl RetentionStore for PostgresDb {
         limit: u32,
     ) -> Result<u64, DbError> {
         delivery::prune_webhook_deliveries(self.pool(), before, limit).await
+    }
+
+    async fn prune_sent_outbox(
+        &self,
+        after: OutboxId,
+        now: Timestamp,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<OutboxPrune, DbError> {
+        let row = sqlx::query(sql::outbox::PRUNE_SENT)
+            .bind(after.0)
+            .bind(now.0)
+            .bind(kept_ms)
+            .bind(i64::from(limit))
+            .fetch_one(self.pool())
+            .await
+            .map_err(db_err)?;
+        let last: Option<i64> = row.get("last");
+        Ok(OutboxPrune {
+            deleted: row.get::<i64, _>("deleted") as u64,
+            next: last.filter(|_| row.get("more")).map(OutboxId),
+        })
     }
 
     async fn prunable_artifact_runs(

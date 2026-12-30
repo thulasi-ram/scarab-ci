@@ -239,6 +239,29 @@ async fn migrate_builds_the_indexes_by_whether_a_run_ended_again_when_they_are_i
     }
 }
 
+/// 0184's `events_gate_approved_idx`, the approvals of Gates by Run.
+#[tokio::test]
+async fn migrate_builds_events_gate_approved_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "events_gate_approved_idx",
+        "events",
+        "run_id",
+        184,
+        |db| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO events (run_id, version, at, payload)
+                     VALUES ('r', 1, 7, '{}'), ('r', 1, 7, '{}')",
+                )
+                .execute(db.pool_for_tests())
+                .await
+                .unwrap();
+            })
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
     rebuilds_an_invalid_concurrent_index(

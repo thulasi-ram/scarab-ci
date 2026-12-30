@@ -198,6 +198,24 @@ pub enum ConfigError {
     )]
     InvalidSignInRetention,
 
+    #[error(
+        "SCARAB_RETENTION_RUN_DAYS={0:?} is invalid — want an integer number of days, at least 1 \
+         (how long after it ended the daily report counts a Run as old, default 400)."
+    )]
+    InvalidRunRetention(String),
+
+    #[error(
+        "SCARAB_RUN_EXPIRY=on is refused: this version of Scarab cannot delete Runs. Set it to \
+         `report` (count once a day which Runs are old, and delete none) or `off`."
+    )]
+    RunExpiryCannotDelete,
+
+    #[error(
+        "SCARAB_RUN_EXPIRY={0:?} is not a mode of the report on old Runs — want `report` (count \
+         once a day which Runs are old, and delete none) or `off`."
+    )]
+    InvalidRunExpiry(String),
+
     /// Where events are sent, or the key that signs them, is wrong. The text
     /// names the setting and never its value.
     #[error("the event webhook cannot be used: {0}")]

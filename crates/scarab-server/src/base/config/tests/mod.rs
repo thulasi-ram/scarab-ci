@@ -88,6 +88,32 @@ fn a_wrong_expiry_word_stops_the_start() {
     }
 }
 
+/// The report on old Runs is on by default with 400 days. `on` is refused in
+/// words of its own, and 0 days too, which would count every Run that ended.
+/// Kills: `on` accepted, or taken for `report`, by a server that deletes no Run.
+#[test]
+fn the_report_on_old_runs_has_two_modes_and_no_on() {
+    let read = |vars: &'static [(&'static str, &'static str)]| {
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+            .map(|c| (c.run_expiry, c.retention_run_days))
+    };
+    assert_eq!(read(&[]).unwrap(), (RunExpiry::Report, 400));
+    let set = &[
+        ("SCARAB_RUN_EXPIRY", "off"),
+        ("SCARAB_RETENTION_RUN_DAYS", "30"),
+    ];
+    assert_eq!(read(set).unwrap(), (RunExpiry::Off, 30));
+    let on = read(&[("SCARAB_RUN_EXPIRY", "on")]).unwrap_err();
+    assert!(on.to_string().contains("cannot delete Runs"), "{on}");
+    let typo = read(&[("SCARAB_RUN_EXPIRY", "of")]).unwrap_err();
+    assert!(matches!(typo, ConfigError::InvalidRunExpiry(_)), "{typo}");
+    let zero = read(&[("SCARAB_RETENTION_RUN_DAYS", "0")]).unwrap_err();
+    assert!(
+        matches!(zero, ConfigError::InvalidRunRetention(_)),
+        "{zero}"
+    );
+}
+
 /// `SCARAB_DEPOT_EXPIRY_BATCH`: 100 when it is unset or blank, 1 to 1000, and
 /// anything else refuses to start. 0 would read as "no limit" to some.
 #[test]

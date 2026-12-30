@@ -255,6 +255,25 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* SCARAB_RUN_EXPIRY: retention.runExpiry as written, with an unquoted `on` or
+     `off` read as in scarab.depotExpiry. `on` and any other word fail the
+     render: the server would refuse to start with them. */}}
+{{- define "scarab.runExpiry" -}}
+{{- $mode := .Values.retention.runExpiry -}}
+{{- if kindIs "bool" $mode -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $mode) -}}
+{{- if eq (toString $mode) "on" -}}
+{{- fail "retention.runExpiry is on: this version of Scarab cannot delete Runs. It takes report or off, or empty for the server's default" -}}
+{{- end -}}
+{{- if not (has (toString $mode) (list "" "report" "off")) -}}
+{{- fail (printf "retention.runExpiry is %q: it takes report or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
 {{/* SCARAB_DEPOT_EXPIRY_BATCH: retention.depotExpiryBatch; empty when it is not
      set. The server refuses to start with another number. */}}
 {{- define "scarab.depotExpiryBatch" -}}

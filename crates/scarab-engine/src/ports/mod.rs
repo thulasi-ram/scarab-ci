@@ -87,6 +87,16 @@ pub struct RunSettlement {
     pub settled_at: Timestamp,
 }
 
+/// What one window of [`RetentionStore::prune_sent_outbox`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutboxPrune {
+    pub deleted: u64,
+    /// The last message of the window, to go on after; `None` when no message
+    /// after it can be old enough, by when they were written. A message dated
+    /// after the store's own clock does not count for that.
+    pub next: Option<OutboxId>,
+}
+
 /// Whether the **immutable Workspace Snapshot** a DAG edge names can still be
 /// materialised (ADR-0061 s5).
 ///
@@ -1688,6 +1698,27 @@ pub trait RetentionStore: Send + Sync {
     /// Returns how many deliveries were deleted.
     async fn prune_webhook_deliveries(&self, before: Timestamp, limit: u32)
         -> Result<u64, DbError>;
+
+    /// Look at the `limit` oldest outbox messages after `after`, and delete
+    /// those that were sent and whose Run ended `kept_ms` or longer before
+    /// `now`, or before the store's own clock when that says less. What stays,
+    /// whatever its age: an unsent message, a dead letter, a
+    /// [`REFUSAL_STATUS`](crate::REFUSAL_STATUS), and one whose Run does not
+    /// exist.
+    ///
+    /// A message whose row is gone is not sent a second time. A Rerun or a Retry
+    /// gives the Run another generation, another intervention count and other
+    /// Attempt numbers, so its messages have other idempotency keys. One key can
+    /// come back: that of a Check lane's verdict, when a status message that
+    /// waited 90 days is sent at last. The forge then gets the standing status
+    /// once more.
+    async fn prune_sent_outbox(
+        &self,
+        after: OutboxId,
+        now: Timestamp,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<OutboxPrune, DbError>;
 
     /// Runs that still hold log chunks, are TERMINAL, and settled before
     /// `cutoff` — the retention sweeper's work list (ADR-0050). Lifecycle-keyed
