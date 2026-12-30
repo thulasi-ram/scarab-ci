@@ -465,7 +465,7 @@ and an org admin chooses which one it gets
 Scarab gives to that step alone, with no ServiceAccount and no placement profile. It needs Scarab
 0.26.0 on every server, the [AWS plugin](/scarab-ci/usage/cloud-identities/#aws), and version 0.4.0
 or later of the build library, whose permissions list asks for a cloud identity `registry`. An
-earlier version needs the profile above. We have not run this push against AWS.
+earlier version needs the profile above.
 
 The push step asks ECR for a login with the identity before its first registry write, and fails
 with ECR's answer in its log when it gets none. It does not fall back to `REGISTRY_AUTH`. The

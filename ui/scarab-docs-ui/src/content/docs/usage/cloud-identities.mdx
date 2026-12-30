@@ -490,7 +490,7 @@ And the role for `apply`:
 ```
 
 Keep the `aws:SourceArn` condition beside both. Compare with "equals": the pattern `*<Environment id>` matches both forms, and so
-does a rule that only asks for something other than `none`. We have not tried the `before-approval-` form on AWS or GCP.
+does a rule that only asks for something other than `none`. The `before-approval-` form works on AWS. We have not tried it on GCP.
 
 On GCP, give the marked identity a provider of its own, because the condition of the usual one refuses its token:
 
@@ -930,10 +930,11 @@ cannot hand one step a credential it got for another identity.
 ## AWS
 
 AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
-[AWS plugin](https://github.com/scarab-ci/plugin-aws), whose README has the setup on both sides. It
-has not been tried against AWS yet: read its "Not checked yet" before you give it a role that can
-change something. Until it is installed, this server gives no credential for a `certificate`
-identity, and the Run page says so on the step.
+[AWS plugin](https://github.com/scarab-ci/plugin-aws), whose README has the setup on both sides. These work
+against AWS: a step's role from its certificate, one identity with a target per account, a plan before the
+approval, and a push to ECR. The README's "Not checked yet" lists what we have not tried. Until it is
+installed, this server gives no credential for a `certificate` identity, and the Run page says so on the
+step.
 
 On EKS, a step with an identity has neither the IAM role of the ServiceAccount that other steps share
 ([above](#the-serviceaccount-a-step-does-not-get)) nor the role of the node, which the chart closes to
@@ -946,7 +947,6 @@ of the library, which needs Scarab 0.26.0, asks for one under the entry `registr
 identity with a role that may push, and choose it on the library's page. The library takes the region
 from the registry's host, so nothing sets `AWS_REGION` for it. See
 [A cloud identity instead of the profile](/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile).
-We have not run this push against AWS.
 
 ## For plugin authors: serving certificate identities
 

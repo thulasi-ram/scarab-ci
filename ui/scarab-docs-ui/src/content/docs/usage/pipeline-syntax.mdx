@@ -733,7 +733,7 @@ request's push step exit 0 before this check.
   the ECR FIPS hosts included, uses the registry credential above. With none chosen, ECR does too,
   and the Run page says that the step runs without the identity. With `push: false` the step does
   not ask for it. A push step that has the identity may not name a placement profile that sets a
-  ServiceAccount: the Run is refused. We have not run this push against AWS.
+  ServiceAccount: the Run is refused.
 - **No registry cache.** The library offers no `cache: registry`: writing a cache to a registry
   needs the push credential in a build step. The S3 cache is reached with the build Pod's own
   identity, such as a ServiceAccount a placement profile sets; Scarab passes no credential.
