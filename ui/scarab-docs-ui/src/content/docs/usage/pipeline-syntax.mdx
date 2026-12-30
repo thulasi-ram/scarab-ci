@@ -71,6 +71,10 @@ steps:
     command: ["cargo", "check"]
 ```
 
+A top-level `retention_profile:` names one of the operator's
+[retention profiles](/scarab-ci/get-started/deploy-helm/#retention-profiles), which say how long the logs, artifacts
+and step outputs of the pipeline's runs are kept.
+
 The rest of this page goes through each part: triggers and inputs, the step shape, wiring and
 reuse, deploys, and the operational settings.
 
@@ -453,6 +457,9 @@ A step names the secrets it needs with `secrets: [KEY, ...]`; each one is a file
 `/scarab/secrets/KEY`, and the pipeline must name an `environment:` (resolution, scoping and the
 env form are covered under
 [Environments & gates](#environments--gates)).
+
+The list of a step's artifacts has to fit in 256 KiB, the most Kubernetes keeps on a Pod. That is about a thousand files,
+fewer when their names are long. Publish more than that as one archive.
 
 ```yaml
 - id: check

@@ -16,6 +16,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use scarab_engine::ports::RetentionPeriods;
 use scarab_identity::{
     ApiTokenStore, FoldedPasskey, IdentityStore, LoginKind, Placeholder, Principal, PrincipalToken,
     PrincipalTokenKind, ProviderIdentity, Role, Scope, SignInLog, SignInRecord, SignInRefusal,
@@ -534,8 +535,8 @@ async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
         clock: Arc::new(FakeClock::new(now)),
         owner: "server-1".into(),
         cfg: RetentionConfig {
-            log_ttl_ms: HOUR,
-            artifact_ttl_ms: HOUR,
+            logs: RetentionPeriods::flat(HOUR),
+            artifacts: RetentionPeriods::flat(HOUR),
             webhook_delivery_ttl_ms: HOUR,
         },
         gc: GcConfig {

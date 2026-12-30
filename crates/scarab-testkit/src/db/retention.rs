@@ -2,7 +2,7 @@
 //! and deletes, and snapshot pins.
 
 use async_trait::async_trait;
-use scarab_engine::ports::OutboxPrune;
+use scarab_engine::ports::{DueFiles, OutboxPrune, RetentionPeriods};
 use scarab_engine::stores::RetentionStore;
 use scarab_engine::{
     AttemptId, DbError, EventKind, OutboxId, RunId, StepId, Timestamp, REFUSAL_STATUS,
@@ -69,53 +69,64 @@ impl InMemoryState {
         }
     }
 
-    fn prunable_artifact_runs(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
+    /// The files of `run`, with no keys yet, when it has ended and its period of
+    /// `periods` is over at `clock`, counted from when it was created here.
+    fn files_due(&self, run: &RunId, clock: i64, periods: &RetentionPeriods) -> Option<DueFiles> {
+        self.runs.get(run).filter(|status| status.is_terminal())?;
+        let ended_at = self.run_created.get(run).map_or(0, |at| at.0);
+        let ir = self.run_ir.get(run);
+        let profile = ir.and_then(|ir| ir["retention_profile"].as_str());
+        periods.files_due(profile.map(str::to_string), ended_at, clock)
+    }
+
+    /// The Runs of which `holds` is true and that [`Self::files_due`] finds due.
+    fn runs_due(
+        &self,
+        clock: i64,
+        periods: &RetentionPeriods,
+        limit: u32,
+        holds: impl Fn(&RunId) -> bool,
+    ) -> Vec<RunId> {
         let mut out: Vec<RunId> = self
             .runs
-            .iter()
-            .filter(|(run, status)| {
-                status.is_terminal()
-                    && self
-                        .run_created
-                        .get(*run)
-                        .copied()
-                        .unwrap_or(Timestamp(0))
-                        .0
-                        < cutoff.0
-                    && self.artifacts.keys().any(|(r, _, _, _)| r == *run)
-            })
-            .map(|(run, _)| run.clone())
+            .keys()
+            .filter(|&run| holds(run) && self.files_due(run, clock, periods).is_some())
+            .cloned()
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out.truncate(limit as usize);
-        Ok(out)
+        out
     }
 
-    fn delete_artifacts_of_run(&mut self, run: &RunId) -> Result<(), DbError> {
-        self.artifacts.retain(|(r, _, _, _), _| r != run);
-        Ok(())
+    fn artifact_runs_due(&self, clock: i64, periods: &RetentionPeriods, limit: u32) -> Vec<RunId> {
+        self.runs_due(clock, periods, limit, |run| {
+            self.artifacts.keys().any(|(r, _, _, _)| r == run)
+        })
     }
 
-    fn prunable_log_runs(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
-        let mut out: Vec<RunId> = self
-            .runs
-            .iter()
-            .filter(|(run, status)| {
-                status.is_terminal()
-                    && self
-                        .run_created
-                        .get(*run)
-                        .copied()
-                        .unwrap_or(Timestamp(0))
-                        .0
-                        < cutoff.0
-                    && self.logs.keys().any(|(r, _, _)| r == *run)
-            })
-            .map(|(run, _)| run.clone())
-            .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        out.truncate(limit as usize);
-        Ok(out)
+    fn log_runs_due(&self, clock: i64, periods: &RetentionPeriods, limit: u32) -> Vec<RunId> {
+        self.runs_due(clock, periods, limit, |run| {
+            self.logs.keys().any(|(r, _, _)| r == run)
+        })
+    }
+
+    fn artifacts_due(
+        &self,
+        run: &RunId,
+        clock: i64,
+        periods: &RetentionPeriods,
+    ) -> Option<DueFiles> {
+        let mut files = self.files_due(run, clock, periods)?;
+        let of_run = self.artifacts.iter().filter(|((r, _, _, _), _)| r == run);
+        files.object_keys = of_run.map(|(_, a)| a.meta.object_key.clone()).collect();
+        files.object_keys.sort();
+        files.object_keys.dedup();
+        Some(files)
+    }
+
+    fn delete_artifacts_of_run(&mut self, run: &RunId, object_keys: &[String]) {
+        self.artifacts
+            .retain(|(r, _, _, _), a| r != run || !object_keys.contains(&a.meta.object_key));
     }
 
     fn run_settlements(
@@ -137,7 +148,18 @@ impl InMemoryState {
             .collect())
     }
 
-    fn prune_log_run(&mut self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
+    fn prune_log_run(
+        &mut self,
+        run: &RunId,
+        now: Timestamp,
+        clock: i64,
+        periods: &RetentionPeriods,
+    ) -> Option<DueFiles> {
+        let mut files = self.files_due(run, clock, periods)?;
+        let rows = self.logs.iter().filter(|((r, _, _), _)| r == run);
+        files.object_keys = rows
+            .flat_map(|(_, rows)| rows.iter().filter_map(|row| row.object_key.clone()))
+            .collect();
         let keys: Vec<(RunId, StepId, AttemptId)> = self
             .logs
             .keys()
@@ -158,7 +180,7 @@ impl InMemoryState {
         self.log_legacy_units.retain(|(r, _, _)| r != run);
         self.logs.retain(|(r, _, _), _| r != run);
         self.log_prune_pending.insert(run.clone(), now);
-        Ok(())
+        Some(files)
     }
 
     fn log_runs_to_redelete(&self, before: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
@@ -318,22 +340,41 @@ impl RetentionStore for InMemoryDb {
 
     async fn prunable_artifact_runs(
         &self,
-        cutoff: Timestamp,
+        now: Timestamp,
+        periods: &RetentionPeriods,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError> {
-        self.state().prunable_artifact_runs(cutoff, limit)
+        let clock = now.0.min(self.store_now());
+        Ok(self.state().artifact_runs_due(clock, periods, limit))
     }
 
-    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError> {
-        self.state().delete_artifacts_of_run(run)
+    async fn artifacts_due(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError> {
+        let clock = now.0.min(self.store_now());
+        Ok(self.state().artifacts_due(run, clock, periods))
+    }
+
+    async fn delete_artifacts_of_run(
+        &self,
+        run: &RunId,
+        object_keys: &[String],
+    ) -> Result<(), DbError> {
+        self.state().delete_artifacts_of_run(run, object_keys);
+        Ok(())
     }
 
     async fn prunable_log_runs(
         &self,
-        cutoff: Timestamp,
+        now: Timestamp,
+        periods: &RetentionPeriods,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError> {
-        self.state().prunable_log_runs(cutoff, limit)
+        let clock = now.0.min(self.store_now());
+        Ok(self.state().log_runs_due(clock, periods, limit))
     }
 
     async fn run_settlements(
@@ -343,8 +384,14 @@ impl RetentionStore for InMemoryDb {
         self.state().run_settlements(runs)
     }
 
-    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
-        self.state().prune_log_run(run, now)
+    async fn prune_log_run(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError> {
+        let clock = now.0.min(self.store_now());
+        Ok(self.state().prune_log_run(run, now, clock, periods))
     }
 
     async fn log_runs_to_redelete(

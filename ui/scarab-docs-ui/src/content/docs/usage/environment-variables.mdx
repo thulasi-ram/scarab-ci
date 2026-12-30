@@ -85,8 +85,9 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 
 | Variable | Purpose |
 |---|---|
-| `SCARAB_RETENTION_LOG_DAYS` | Terminal runs' log TTL in days (default 30); metadata retained regardless. |
-| `SCARAB_RETENTION_ARTIFACT_DAYS` | Terminal runs' artifact TTL in days (default 90). |
+| `SCARAB_RETENTION_LOG_DAYS` | Terminal runs' log TTL in days (default 30), unless the Run's retention profile sets `log_ttl_days`; metadata retained regardless. |
+| `SCARAB_RETENTION_ARTIFACT_DAYS` | Terminal runs' artifact TTL in days (default 90), unless the Run's retention profile sets `artifact_ttl_days`. |
+| `SCARAB_RETENTION_CONFIG_FILE` | Path to the file with the retention profiles that a Pipeline can name. The server reads it when it starts, and does not start with one it cannot use. See [Retention profiles](/scarab-ci/get-started/deploy-helm/#retention-profiles). |
 | `SCARAB_RETENTION_WORKSPACE_DAYS` | Terminal runs' workspace-CAS reachability TTL in days (default 14); non-terminal runs always reachable. |
 | `SCARAB_RETENTION_PACK_DAYS` | Days the Data Depot keeps the packs that hold a terminal Run's step outputs (default: the workspace TTL, and at least that). |
 | `SCARAB_DEPOT_EXPIRY` | What happens to those packs after that: `on` (default) deletes the ones no newer record needs, `report` deletes nothing and logs once an hour how many could go, `off` does neither (chart `retention.depotExpiry`). The server refuses to start on any other word; one older than 0.28.1 ignores the setting and deletes. See [What the Data Depot keeps](/scarab-ci/get-started/deploy-helm/#what-the-data-depot-keeps). |

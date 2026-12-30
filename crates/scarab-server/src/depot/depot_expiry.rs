@@ -69,6 +69,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use scarab_engine::ports::RetentionPeriods;
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 
@@ -136,7 +137,8 @@ pub struct RetentionConfigFile {
 /// which is the point. Resolution: named profile; unknown name → warn + the
 /// `default`-flagged profile; no name → the `default` profile; no default →
 /// the flat env TTLs. A profile field left unset falls back per-class to the
-/// flat value.
+/// flat value. Logs and artifacts go by it too: the retention sweep gets their
+/// periods from [`Self::log_periods`] and [`Self::artifact_periods`].
 #[derive(Debug, Clone)]
 pub struct RetentionRegistry {
     profiles: Vec<scarab_pipeline::RetentionProfile>,
@@ -177,8 +179,9 @@ impl RetentionRegistry {
 
     /// A validated registry: unique non-empty names, at most one `default`
     /// (the shared [`scarab_pipeline::validate_profile_registry`] machinery),
-    /// and per profile the same floor the env knobs obey — resolved pack TTL
-    /// ≥ resolved workspace TTL, because packs back Workspace Snapshots.
+    /// and per profile what the env knobs obey — resolved pack TTL ≥ resolved
+    /// workspace TTL, because packs back Workspace Snapshots, and at least one
+    /// day for logs and artifacts, as a log is still stored after its Run ends.
     pub fn new(
         profiles: Vec<scarab_pipeline::RetentionProfile>,
         flat: ExpiryTtls,
@@ -186,6 +189,18 @@ impl RetentionRegistry {
         scarab_pipeline::validate_profile_registry(&profiles, "retention")?;
         let registry = Self { profiles, flat };
         for p in &registry.profiles {
+            for (field, days) in [
+                ("log_ttl_days", p.log_ttl_days),
+                ("artifact_ttl_days", p.artifact_ttl_days),
+            ] {
+                if days == Some(0) {
+                    return Err(format!(
+                        "retention profile `{}` has `{field}: 0`; it must be at least 1. Without \
+                         the field the server's own period applies",
+                        p.name
+                    ));
+                }
+            }
             let ttls = registry.ttls_of_profile(Some(p));
             if ttls.pack_ttl_secs < ttls.workspace_ttl_secs {
                 return Err(format!(
@@ -197,6 +212,75 @@ impl RetentionRegistry {
             }
         }
         Ok(registry)
+    }
+
+    /// How long each Run keeps its logs. `server_days` is for a profile that
+    /// does not say.
+    pub fn log_periods(&self, server_days: u32) -> RetentionPeriods {
+        self.periods(server_days, |p| p.log_ttl_days)
+    }
+
+    /// How long each Run keeps its artifacts, as [`Self::log_periods`].
+    pub fn artifact_periods(&self, server_days: u32) -> RetentionPeriods {
+        self.periods(server_days, |p| p.artifact_ttl_days)
+    }
+
+    fn periods(
+        &self,
+        server_days: u32,
+        days: impl Fn(&scarab_pipeline::RetentionProfile) -> Option<u32>,
+    ) -> RetentionPeriods {
+        let ms = |p: Option<&scarab_pipeline::RetentionProfile>| {
+            days_secs(p.and_then(&days).unwrap_or(server_days)) * 1000
+        };
+        RetentionPeriods {
+            default_ms: ms(scarab_pipeline::default_profile(&self.profiles)),
+            by_profile: self
+                .profiles
+                .iter()
+                .map(|p| (p.name.clone(), ms(Some(p))))
+                .collect(),
+        }
+    }
+
+    /// One line for the log at start per profile that deletes logs or
+    /// artifacts sooner than the server's own periods do.
+    pub fn sooner_than_the_server(&self, log_days: u32, artifact_days: u32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for p in &self.profiles {
+            let sooner: Vec<String> = [
+                ("logs", "log_ttl_days", p.log_ttl_days, log_days),
+                (
+                    "artifacts",
+                    "artifact_ttl_days",
+                    p.artifact_ttl_days,
+                    artifact_days,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(files, field, days, server)| {
+                let days = days.filter(|days| *days < server)?;
+                Some(format!(
+                    "{files} {days}d after the Run ended instead of {server}d ({field})"
+                ))
+            })
+            .collect();
+            if sooner.is_empty() {
+                continue;
+            }
+            let default = if p.default {
+                ", and all that name no profile or one that is not in the file"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "retention profile `{}` deletes sooner than the server's own period: {}. This \
+                 applies to all Runs that name it{default}, old ones too.",
+                p.name,
+                sooner.join(", ")
+            ));
+        }
+        lines
     }
 
     /// The TTLs one run ages under, from its (possibly absent) profile name.
@@ -1231,6 +1315,7 @@ async fn expire_one_fence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scarab_pipeline::RetentionProfile;
 
     fn profile(
         name: &str,
@@ -1325,6 +1410,85 @@ mod tests {
         let bare = RetentionRegistry::flat(flat());
         assert_eq!(bare.pack_ttl_secs(Some("anything")), days_secs(14));
         assert_eq!(bare.pack_ttl_secs(None), days_secs(14));
+    }
+
+    fn with_days(name: &str, logs: Option<u32>, artifacts: Option<u32>) -> RetentionProfile {
+        RetentionProfile {
+            log_ttl_days: logs,
+            artifact_ttl_days: artifacts,
+            ..profile(name, false, None, None)
+        }
+    }
+
+    /// Logs and artifacts have the period of their own field. Without it, the
+    /// server's applies, also for the default profile.
+    /// Kills: the two fields exchanged; the default profile's days for a profile that
+    /// does not say.
+    #[test]
+    fn logs_and_artifacts_go_by_their_own_field() {
+        let default = RetentionProfile {
+            default: true,
+            ..with_days("keep", Some(60), None)
+        };
+        let audit = with_days("audit", None, Some(200));
+        let reg = RetentionRegistry::new(vec![default, audit], flat()).unwrap();
+        let days = |n: i64| n * 24 * 60 * 60 * 1000;
+        let (logs, artifacts) = (reg.log_periods(30), reg.artifact_periods(90));
+        for (name, log_days, artifact_days) in [
+            (Some("keep"), 60, 90),
+            (Some("audit"), 30, 200),
+            (Some("gone"), 60, 90),
+            (None, 60, 90),
+        ] {
+            assert_eq!(logs.of(name), days(log_days), "{name:?}");
+            assert_eq!(artifacts.of(name), days(artifact_days), "{name:?}");
+        }
+    }
+
+    /// A value that the server cannot use names the profile and the field.
+    /// Kills: 0 days taken, which deletes a log while its last lines are stored.
+    #[test]
+    fn a_period_of_zero_days_or_less_is_refused() {
+        for (bad, field) in [
+            (with_days("ci", Some(0), None), "log_ttl_days"),
+            (with_days("ci", None, Some(0)), "artifact_ttl_days"),
+        ] {
+            let err = RetentionRegistry::new(vec![bad], flat()).unwrap_err();
+            assert!(err.contains("`ci`") && err.contains(field), "{err}");
+        }
+        let text = "profiles:\n  - name: ci\n    log_ttl_days: -1\n";
+        let err = scarab_yaml::from_str::<RetentionConfigFile>(text).unwrap_err();
+        assert!(
+            err.to_string().contains("profiles[0].log_ttl_days"),
+            "{err}"
+        );
+    }
+
+    /// The log at start names each profile that deletes sooner than the server,
+    /// and only those.
+    /// Kills: a line for a longer or an equal period; one that does not say that
+    /// the default profile applies to Runs that name none.
+    #[test]
+    fn a_profile_that_deletes_sooner_is_in_the_log_at_start() {
+        let ci = RetentionProfile {
+            default: true,
+            ..with_days("ci", Some(7), Some(14))
+        };
+        let same = with_days("same", Some(30), Some(365));
+        let short = with_days("short", None, Some(1));
+        let reg = RetentionRegistry::new(vec![ci, same, short], flat()).unwrap();
+        assert_eq!(
+            reg.sooner_than_the_server(30, 90),
+            [
+                "retention profile `ci` deletes sooner than the server's own period: logs 7d after \
+                 the Run ended instead of 30d (log_ttl_days), artifacts 14d after the Run ended \
+                 instead of 90d (artifact_ttl_days). This applies to all Runs that name it, and \
+                 all that name no profile or one that is not in the file, old ones too.",
+                "retention profile `short` deletes sooner than the server's own period: artifacts \
+                 1d after the Run ended instead of 90d (artifact_ttl_days). This applies to all \
+                 Runs that name it, old ones too.",
+            ]
+        );
     }
 
     /// [`TERMINAL_RUN_STATUSES_SQL`] and [`is_terminal_status`] against the

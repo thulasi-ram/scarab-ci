@@ -12,12 +12,14 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, fresh_pg};
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::stores::*;
 use scarab_engine::{
     AttemptId, Clock, Db, EventKind, RunId, RunStatus, StepId, StepStatus, Timestamp,
 };
+use scarab_server::depot_expiry::{ExpiryTtls, RetentionRegistry};
 use scarab_server::retention::{sweep_retention, RetentionConfig};
 use scarab_storage::ObjectStore;
 use scarab_testkit::{FakeClock, InMemoryObjectStore};
@@ -146,19 +148,14 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
     let db: Arc<dyn Db> = Arc::new(db);
     let store_dyn: Arc<dyn ObjectStore> = store.clone();
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(40 * DAY_MS));
-    let pruned = sweep_retention(
-        db.as_ref(),
-        &store_dyn,
-        &clock,
-        "sweeper-1",
-        RetentionConfig {
-            log_ttl_ms: 30 * DAY_MS,
-            artifact_ttl_ms: 20 * DAY_MS,
-            webhook_delivery_ttl_ms: 30 * DAY_MS,
-        },
-    )
-    .await
-    .unwrap();
+    let cfg = RetentionConfig {
+        logs: RetentionPeriods::flat(30 * DAY_MS),
+        artifacts: RetentionPeriods::flat(20 * DAY_MS),
+        webhook_delivery_ttl_ms: 30 * DAY_MS,
+    };
+    let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)
+        .await
+        .unwrap();
     assert_eq!(
         pruned, 2,
         "the old terminal run's logs AND artifacts classes"
@@ -230,38 +227,247 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
     );
 
     // Idempotent: a second sweep finds nothing.
-    let pruned = sweep_retention(
-        db.as_ref(),
-        &store_dyn,
-        &clock,
-        "sweeper-1",
-        RetentionConfig {
-            log_ttl_ms: 30 * DAY_MS,
-            artifact_ttl_ms: 20 * DAY_MS,
-            webhook_delivery_ttl_ms: 30 * DAY_MS,
-        },
-    )
-    .await
-    .unwrap();
+    let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)
+        .await
+        .unwrap();
     assert_eq!(pruned, 0);
 
     // A NON-leader replica sweeps nothing while the lease is held.
-    let pruned = sweep_retention(
-        db.as_ref(),
-        &store_dyn,
-        &clock,
-        "sweeper-2",
-        RetentionConfig {
-            log_ttl_ms: 30 * DAY_MS,
-            artifact_ttl_ms: 20 * DAY_MS,
-            webhook_delivery_ttl_ms: 30 * DAY_MS,
-        },
-    )
-    .await
-    .unwrap();
+    let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-2", &cfg)
+        .await
+        .unwrap();
     assert_eq!(pruned, 0, "leader-gated");
 
     tdb.cleanup().await;
+}
+
+/// A Run of two Steps, both with a log and one with an artifact. Its profile keeps
+/// logs longer than the server does and artifacts less long. The artifact goes first,
+/// and the daily report says that the Run waits for its logs. The logs of both
+/// Steps go in one sweep.
+/// Kills: the server's periods for a Run with a profile; the period of the logs used
+/// for artifacts, or the other way round; a report that counts by the server's period
+/// and calls a Run free that still has logs.
+#[tokio::test]
+async fn logs_and_artifacts_go_by_the_runs_profile() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let store = Arc::new(InMemoryObjectStore::new());
+    let ended = [
+        (RunStatus::Pending, RunStatus::Running),
+        (RunStatus::Running, RunStatus::Succeeded),
+    ];
+    seed_run_with_log(&db, &store, "r", &ended, Timestamp(0)).await;
+    let (run, attempt) = (RunId("r".into()), AttemptId("a1".into()));
+    let (logs, artifact) = (["logs/r/s1/a1/0", "logs/r/s2/a1/0"], "artifacts/r/report");
+    for key in [logs[1], artifact] {
+        store.put(key, b"bytes".to_vec()).await.unwrap();
+    }
+    scarab_testkit::seed_log_row(&db, &run, &StepId("s2".into()), &attempt, logs[1], 5).await;
+    let report = scarab_engine::ArtifactMeta {
+        name: "report".into(),
+        size: 5,
+        content_type: "text/plain".into(),
+        object_key: artifact.into(),
+    };
+    db.put_artifacts(
+        &run,
+        &StepId("s1".into()),
+        &attempt,
+        true,
+        &[report],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    db.store_run_ir(&run, &serde_json::json!({ "retention_profile": "audit" }))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE runs SET updated_at = 0")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let audit = scarab_pipeline::RetentionProfile {
+        name: "audit".into(),
+        log_ttl_days: Some(60),
+        artifact_ttl_days: Some(20),
+        ..Default::default()
+    };
+    let server = ExpiryTtls {
+        pack_ttl_secs: 1,
+        workspace_ttl_secs: 1,
+    };
+    let profiles = RetentionRegistry::new(vec![audit], server).unwrap();
+    let cfg = RetentionConfig {
+        logs: profiles.log_periods(30),
+        artifacts: profiles.artifact_periods(90),
+        webhook_delivery_ttl_ms: DAY_MS,
+    };
+    let store_dyn: Arc<dyn ObjectStore> = store.clone();
+    let sweep = async |day: i64| {
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(day * DAY_MS));
+        sweep_retention(&db, &store_dyn, &clock, "sweeper-1", &cfg)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(sweep(40).await, 1);
+    assert!(store.get(artifact).await.is_err());
+    for log in logs {
+        assert!(store.get(log).await.is_ok(), "{log}");
+    }
+    let day_40 = Timestamp(40 * DAY_MS);
+    let old = db.run_expiry_report(day_40, 35 * DAY_MS).await.unwrap().old;
+    let old = old.unwrap();
+    assert_eq!((old.past, old.logs, old.artifacts), (1, 1, 0));
+
+    assert_eq!(sweep(61).await, 1);
+    for log in logs {
+        assert!(store.get(log).await.is_err(), "{log}");
+    }
+    tdb.cleanup().await;
+}
+
+/// Objects of two Runs, `r1` and `r2`. The first delete reopens the Run that the
+/// sweep has not come to. That commits once another session waits for it, or after
+/// 2 seconds when none does.
+struct ReopensTheOtherRun {
+    objects: InMemoryObjectStore,
+    pool: sqlx::PgPool,
+    reopened: std::sync::OnceLock<&'static str>,
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for ReopensTheOtherRun {
+    async fn get(&self, key: &str) -> Result<Vec<u8>, scarab_storage::StorageError> {
+        self.objects.get(key).await
+    }
+    async fn put(&self, key: &str, data: Vec<u8>) -> Result<(), scarab_storage::StorageError> {
+        self.objects.put(key, data).await
+    }
+    async fn list_objects(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<scarab_storage::StoredObject>, scarab_storage::StorageError> {
+        self.objects.list_objects(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), scarab_storage::StorageError> {
+        let other = if key.contains("/r1/") { "r2" } else { "r1" };
+        if self.reopened.set(other).is_ok() {
+            let mut rerun = self.pool.begin().await.unwrap();
+            sqlx::query("UPDATE runs SET status = 'running' WHERE id = $1")
+                .bind(other)
+                .execute(&mut *rerun)
+                .await
+                .unwrap();
+            let pool = self.pool.clone();
+            tokio::spawn(async move {
+                for _ in 0..200 {
+                    let waits: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                          WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waits {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                rerun.commit().await.unwrap();
+            });
+        }
+        self.objects.delete(key).await
+    }
+}
+
+/// One sweep over two Runs that are due, each with a log and an artifact, in which
+/// the second is reopened after the first has gone. Returns how many log rows,
+/// artifact rows and objects the reopened Run has left.
+async fn left_of_a_reopened_run(log_days: i64, artifact_days: i64) -> Option<[usize; 3]> {
+    let (tdb, db) = fresh_pg().await?;
+    let store = Arc::new(ReopensTheOtherRun {
+        objects: InMemoryObjectStore::new(),
+        pool: tdb.pool.clone(),
+        reopened: Default::default(),
+    });
+    let ended = [
+        (RunStatus::Pending, RunStatus::Running),
+        (RunStatus::Running, RunStatus::Succeeded),
+    ];
+    let (step, attempt) = (StepId("s1".into()), AttemptId("a1".into()));
+    for id in ["r1", "r2"] {
+        seed_run_with_log(&db, &store.objects, id, &ended, Timestamp(0)).await;
+        let report = scarab_engine::ArtifactMeta {
+            name: "report".into(),
+            size: 1,
+            content_type: "text/plain".into(),
+            object_key: format!("artifacts/{id}/report"),
+        };
+        store.put(&report.object_key, b"r".to_vec()).await.unwrap();
+        db.put_artifacts(
+            &RunId(id.into()),
+            &step,
+            &attempt,
+            true,
+            &[report],
+            Timestamp(0),
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE runs SET updated_at = 0")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let store_dyn: Arc<dyn ObjectStore> = store.clone();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(40 * DAY_MS));
+    let cfg = RetentionConfig {
+        logs: RetentionPeriods::flat(log_days * DAY_MS),
+        artifacts: RetentionPeriods::flat(artifact_days * DAY_MS),
+        webhook_delivery_ttl_ms: DAY_MS,
+    };
+    let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)
+        .await
+        .unwrap();
+    assert_eq!(pruned, 1, "the Run that nobody reopened");
+
+    let run = RunId((*store.reopened.get().expect("a delete")).into());
+    let mut objects = 0;
+    for files in ["logs", "artifacts"] {
+        let prefix = format!("{files}/{}/", run.0);
+        objects += store.list_objects(&prefix).await.unwrap().len();
+    }
+    let logs = db.log_chunks(&run, &step, &attempt).await.unwrap().len();
+    let artifacts = db.artifacts_of_run(&run).await.unwrap().len();
+    tdb.cleanup().await;
+    Some([logs, artifacts, objects])
+}
+
+/// Kills: the logs deleted of each Run that was listed, without another look at it;
+/// that look without a lock, which does not see a Rerun about to commit.
+#[tokio::test]
+async fn a_run_reopened_during_the_sweep_keeps_its_logs() {
+    let Some(left) = left_of_a_reopened_run(30, 90).await else {
+        return;
+    };
+    assert_eq!(left, [1, 1, 2]);
+}
+
+/// Kills: the same two for artifacts.
+#[tokio::test]
+async fn a_run_reopened_during_the_sweep_keeps_its_artifacts() {
+    let Some(left) = left_of_a_reopened_run(90, 30).await else {
+        return;
+    };
+    assert_eq!(left, [1, 1, 2]);
 }
 
 // ---------------------------------------------------------------------------

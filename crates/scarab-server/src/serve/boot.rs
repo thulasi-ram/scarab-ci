@@ -14,6 +14,7 @@ use scarab_storage::ObjectStore;
 
 use crate::api::org_environments::new_environment_id;
 use crate::config::{Config, ExecutorKind, RunExpiry, StepUpMode};
+use crate::depot_expiry::RetentionRegistry;
 use crate::forge::router::RegistryForge;
 use crate::serve::relay::EventRelay;
 use crate::AppState;
@@ -45,8 +46,26 @@ pub fn spawn_event_relay(
     Ok(Some(relay.spawn_until(stop)))
 }
 
+/// How long the retention sweeper keeps each kind of file: `profiles` over the days
+/// of `config`.
+pub(crate) fn retention_config(
+    config: &Config,
+    profiles: &RetentionRegistry,
+) -> crate::retention::RetentionConfig {
+    crate::retention::RetentionConfig {
+        logs: profiles.log_periods(config.retention_log_days),
+        artifacts: profiles.artifact_periods(config.retention_artifact_days),
+        webhook_delivery_ttl_ms: i64::from(config.retention_webhook_delivery_days)
+            * 24
+            * 60
+            * 60
+            * 1000,
+    }
+}
+
 /// The retention sweeper (ADR-0050), the Depot's committed-fence expiry and the
-/// daily report on old Runs, on a replica that drives Runs. `depot_index` is the
+/// daily report on old Runs, on a replica that drives Runs. An error when the file
+/// with the retention profiles cannot be used. `depot_index` is the
 /// sweeper's Depot durable-index probe; `None` without a Depot.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_retention(
@@ -62,6 +81,12 @@ pub async fn spawn_retention(
     secrets: &Arc<dyn scarab_secrets::SecretProvider>,
     depot_index: Option<Arc<dyn crate::retention::DepotDurableIndex>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Read before anything starts: a file that is wrong deletes nothing.
+    let profiles = RetentionRegistry::from_config(config)?;
+    let (log_days, artifact_days) = (config.retention_log_days, config.retention_artifact_days);
+    for line in profiles.sooner_than_the_server(log_days, artifact_days) {
+        tracing::warn!("{line}");
+    }
     // The step Pod sweep (git-bug 986542a) needs the step namespace: a
     // kube client of its own, like the debug shell's below. Any other
     // executor leaves no Pods, so the sweep does not run; no reachable
@@ -92,15 +117,7 @@ pub async fn spawn_retention(
         store: Arc::clone(store),
         clock: clock.clone(),
         owner: replica_id.to_string(),
-        cfg: crate::retention::RetentionConfig {
-            log_ttl_ms: (config.retention_log_days as i64) * 24 * 60 * 60 * 1000,
-            artifact_ttl_ms: (config.retention_artifact_days as i64) * 24 * 60 * 60 * 1000,
-            webhook_delivery_ttl_ms: (config.retention_webhook_delivery_days as i64)
-                * 24
-                * 60
-                * 60
-                * 1000,
-        },
+        cfg: retention_config(config, &profiles),
         gc: crate::retention::GcConfig {
             workspace_ttl_ms: (config.retention_workspace_days as i64) * 24 * 60 * 60 * 1000,
             // Never sweep objects younger than a day: protects an
@@ -155,12 +172,13 @@ pub async fn spawn_retention(
         );
     }
     tracing::info!(
-        "retention sweeper on (logs {}d, workspace CAS {}d mark-sweep; metadata retained, ADR-0050)",
-        config.retention_log_days,
+        "retention sweeper on (logs {log_days}d and artifacts {artifact_days}d unless the Run's \
+         retention profile says otherwise, workspace CAS {}d mark-sweep; metadata retained, \
+         ADR-0050)",
         config.retention_workspace_days,
     );
 
-    spawn_depot_expiry(config, database_url)?;
+    spawn_depot_expiry(config, profiles, database_url)?;
     crate::retention::spawn_run_expiry(
         pg.clone(),
         clock.clone(),
@@ -190,16 +208,16 @@ pub async fn spawn_retention(
 /// no lease is needed.
 pub fn spawn_depot_expiry(
     config: &Config,
+    profiles: RetentionRegistry,
     database_url: &str,
 ) -> Result<Option<tokio::task::JoinHandle<()>>, Box<dyn std::error::Error>> {
     let expiry_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect_lazy(database_url)
         .map_err(|e| format!("depot expiry pool: {e}"))?;
-    let retention_registry = crate::depot_expiry::RetentionRegistry::from_config(config)?;
     let task = crate::depot_expiry::spawn_expiry(
         expiry_pool,
-        retention_registry,
+        profiles,
         config.depot_expiry,
         config.depot_expiry_batch,
         Duration::from_secs(300),
