@@ -236,8 +236,11 @@ struct InMemoryState {
     deploy_runs: HashMap<RunId, Vec<StepId>>,
     /// Per-(run, step) rows: status, spec, attempts.
     steps: HashMap<(RunId, StepId), StepRec>,
-    /// The transactional outbox.
+    /// The transactional outbox, by id.
     outbox: Vec<OutboxEntry>,
+    /// The id of the message enqueued last. Never given twice: messages are
+    /// deleted.
+    last_outbox_id: i64,
     /// Per-(run, step, attempt) log-chunk index (offsets only, no bodies).
     logs: HashMap<(RunId, StepId, AttemptId), Vec<LogChunkMeta>>,
     /// Per-stream `log_streams` rows.
@@ -1018,9 +1021,9 @@ impl InMemoryState {
         {
             return;
         }
-        let id = OutboxId(self.outbox.len() as i64 + 1);
+        self.last_outbox_id += 1;
         let mut msg = msg.clone();
-        msg.id = id;
+        msg.id = OutboxId(self.last_outbox_id);
         self.outbox.push(OutboxEntry {
             msg,
             claimed_until: None,

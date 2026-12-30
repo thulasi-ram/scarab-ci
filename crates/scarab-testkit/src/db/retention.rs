@@ -2,8 +2,11 @@
 //! and deletes, and snapshot pins.
 
 use async_trait::async_trait;
+use scarab_engine::ports::OutboxPrune;
 use scarab_engine::stores::RetentionStore;
-use scarab_engine::{AttemptId, DbError, EventKind, RunId, StepId, Timestamp};
+use scarab_engine::{
+    AttemptId, DbError, EventKind, OutboxId, RunId, StepId, Timestamp, REFUSAL_STATUS,
+};
 
 use super::{InMemoryDb, InMemoryState};
 
@@ -29,6 +32,41 @@ impl InMemoryState {
                 .retain(|(_, d, _), (f, _)| !(d == id && f == forge));
         }
         Ok(gone.len() as u64)
+    }
+
+    /// A Run ended when it was created here, as for the other sweeps. `clock` is
+    /// the store's own.
+    fn prune_sent_outbox(
+        &mut self,
+        after: OutboxId,
+        until: i64,
+        clock: i64,
+        limit: u32,
+    ) -> OutboxPrune {
+        let window: Vec<(OutboxId, i64)> = self
+            .outbox
+            .iter()
+            .filter(|e| e.msg.id.0 > after.0)
+            .take(limit as usize)
+            .map(|e| (e.msg.id, e.msg.at.0))
+            .collect();
+        let before = self.outbox.len();
+        let (runs, created) = (&self.runs, &self.run_created);
+        self.outbox.retain(|e| {
+            let due = window.iter().any(|(id, _)| *id == e.msg.id)
+                && e.dispatched
+                && !e.dead_lettered
+                && e.msg.kind != REFUSAL_STATUS
+                && runs.get(&e.msg.run).is_some_and(|s| s.is_terminal())
+                && created.get(&e.msg.run).is_some_and(|at| at.0 <= until);
+            !due
+        });
+        let goes_on = window.iter().any(|(_, at)| *at <= until || *at > clock);
+        let more = window.len() == limit as usize && goes_on;
+        OutboxPrune {
+            deleted: (before - self.outbox.len()) as u64,
+            next: window.last().filter(|_| more).map(|(id, _)| *id),
+        }
     }
 
     fn prunable_artifact_runs(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
@@ -264,6 +302,18 @@ impl RetentionStore for InMemoryDb {
     ) -> Result<u64, DbError> {
         let now = self.store_now();
         self.state().prune_webhook_deliveries(before, limit, now)
+    }
+
+    async fn prune_sent_outbox(
+        &self,
+        after: OutboxId,
+        now: Timestamp,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<OutboxPrune, DbError> {
+        let clock = self.store_now();
+        let until = now.0.min(clock) - kept_ms;
+        Ok(self.state().prune_sent_outbox(after, until, clock, limit))
     }
 
     async fn prunable_artifact_runs(

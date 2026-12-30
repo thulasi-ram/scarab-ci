@@ -584,6 +584,8 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         retention_step_pod_minutes: 60,
         retention_webhook_delivery_days: 30,
         retention_sign_in_days: 400,
+        retention_run_days: 400,
+        run_expiry: Default::default(),
         retention_config_file: None,
         cas_concurrency: 4,
         connections: None,

@@ -65,9 +65,11 @@ pub struct ProjectCommit<'a> {
 /// (`repo.owner`, `repo.name`, `sha`), the status name (`context`) and
 /// whether the event was of a fork's code (`fork`). The row stays after it is
 /// posted, and is found again by
-/// [`JournalStore::newest_refusal_statuses`]: a change that purges the outbox
-/// must keep it as long as Runs of the commit can post.
+/// [`JournalStore::newest_refusal_statuses`], so
+/// [`RetentionStore::prune_sent_outbox`] keeps it: Runs of the commit can still
+/// post.
 ///
+/// [`RetentionStore::prune_sent_outbox`]: crate::stores::RetentionStore::prune_sent_outbox
 /// [`JournalStore::newest_refusal_statuses`]: crate::stores::JournalStore::newest_refusal_statuses
 pub const REFUSAL_STATUS: &str = "refusal_status";
 

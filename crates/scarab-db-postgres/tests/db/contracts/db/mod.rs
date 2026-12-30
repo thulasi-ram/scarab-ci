@@ -70,6 +70,7 @@ mod intervention;
 mod logs;
 mod outbox;
 mod run_gate_stop;
+mod sent_outbox;
 mod start_keys;
 mod status_claims;
 

@@ -20,9 +20,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- **To roll back to 0.33**, scale the servers to zero, back up the database and run `rollback/0183_revert.sql`. It
-  deletes who ended a session from the sign-in records, and keeps every `Idempotency-Key`. While servers of both versions
-  run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
+- **The first start builds an index on the `events` table.** The build reads the whole table twice and waits for
+  transactions that were open before it, such as a running `pg_dump`. With `strategy.type: Recreate`, the chart's default, no
+  server runs while it builds. The startup probe allows 30 minutes, then the Pod starts again and the build with it. If
+  your table is large, build the index while 0.33 still runs, and the upgrade finds it:
+  `CREATE INDEX CONCURRENTLY events_gate_approved_idx ON events (run_id) WHERE payload ? 'GateApproved';`
+- **To roll back to 0.33**, scale the servers to zero, back up the database and run `rollback/0184_revert.sql` and
+  `rollback/0183_revert.sql`, in that order. 0183 deletes who ended a session from the sign-in records, and keeps every
+  `Idempotency-Key`. While servers of both versions run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
 
 ### Features
 
@@ -30,12 +35,19 @@ release.yml uses that version's section as the GitHub Release text. See
   administrator signs somebody else out everywhere from their page under Organization settings › Members, with a passkey.
   Each session that ends leaves a sign-in record with who ended it. API tokens keep working until they are revoked. See
   [Ending sessions](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-sessions).
+- **A daily report on old Runs.** Runs are kept for good. Once a day the server now logs how many ended more than
+  400 days ago, how many of them could go, why the others would stay, and how large the tables are. It deletes nothing.
+  `retention.runDays` sets the period and `retention.runExpiry: off` stops the report. See
+  [How long Runs are kept](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#how-long-runs-are-kept).
 
 ### Enhancement
 
 - **Expired sessions and old API tokens are deleted.** A session goes once it has expired, and an API token 30 days after it
   expired or was revoked. Their rows stayed in the database for good. An `Idempotency-Key` mints no
   second token for 400 days, also when its token was deleted. It was good for ever before.
+- **Sent messages of old Runs are deleted.** The server keeps a row for each Step it launches and each status it posts. A
+  row now goes 90 days after its Run ended, if the message was sent. The failed status of a refused Run stays, because
+  the server reads it again. The first pass after the upgrade deletes all that are due.
 
 ### Bug Fixes
 

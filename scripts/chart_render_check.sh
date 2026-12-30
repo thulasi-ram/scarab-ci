@@ -37,10 +37,12 @@
 #      migration before the server listens is not killed by liveness.
 #   7. retention.webhookDeliveryDays reaches the ConfigMap, 30 by default,
 #      and 0 renders as "0" (not dropped for the default), so the server's
-#      start check refuses it. The same for retention.signInDays, 400 by default.
+#      start check refuses it. The same for retention.signInDays and
+#      retention.runDays, 400 by default.
 #      retention.depotExpiry reaches it as written, an unquoted on or off
 #      (a boolean in YAML 1.1) as that word, and an empty one renders nothing,
 #      so the server's default counts. Another word fails the render.
+#      retention.runExpiry the same, and it fails the render with `on` too.
 #      The events.webhook settings reach it and its key only the Secret; an
 #      address without a key, and a key beside existingSecret, fail the render.
 #   8. plugins.tolerations / plugins.nodeSelector reach the ConfigMap as one
@@ -368,13 +370,13 @@ $probe"
 budget=$(yq '.periodSeconds * .failureThreshold' <<<"$probe")
 [ "$budget" -ge 1800 ] || fail "the server's startupProbe allows ${budget}s, want at least 1800s"
 
-# 7. The webhook delivery and sign-in retention: the default, and 0 kept as set.
+# 7. The webhook delivery, sign-in and Run periods: the default, and 0 kept as set.
 retention_days() { # <env> [helm args…]
   key=$1 yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data[strenv(key)]' \
     <<<"$(helm template t "$chart" "${@:2}")"
 }
 for row in 'SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS webhookDeliveryDays 30' \
-  'SCARAB_RETENTION_SIGN_IN_DAYS signInDays 400'; do
+  'SCARAB_RETENTION_SIGN_IN_DAYS signInDays 400' 'SCARAB_RETENTION_RUN_DAYS runDays 400'; do
   read -r env value default <<<"$row"
   got=$(retention_days "$env")
   [ "$got" = "$default" ] || fail "$env is '$got' by default, want $default"
@@ -406,6 +408,18 @@ for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off';
   [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
 done
 refuses "retention.depotExpiry=of" "it takes on, report or off" --set retention.depotExpiry=of
+run_expiry() { # <the YAML value of retention.runExpiry>
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_RUN_EXPIRY' \
+    <<<"$(printf 'retention: {runExpiry: %s}\n' "$1" | helm template t "$chart" -f -)"
+}
+for pair in '""=null' 'null=null' 'report=report' 'off=off' '"off"=off'; do
+  got=$(run_expiry "${pair%=*}")
+  [ "$got" = "${pair#*=}" ] || fail "retention.runExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
+done
+for on in true on; do
+  refuses "retention.runExpiry=$on" "cannot delete Runs" --set "retention.runExpiry=$on"
+done
+refuses "retention.runExpiry=of" "it takes report or off" --set retention.runExpiry=of
 expiry_batch() { # <the YAML value of retention.depotExpiryBatch>
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY_BATCH' \
     <<<"$(printf 'retention: {depotExpiryBatch: %s}\n' "$1" | helm template t "$chart" -f -)"

@@ -81,7 +81,7 @@ mod plugins;
 mod policies;
 mod schedules;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
-pub use db::sql;
+pub use db::{run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
@@ -173,6 +173,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "runs_finished_idx",
         "CREATE INDEX CONCURRENTLY runs_finished_idx ON runs (updated_at) INCLUDE (status) \
          WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')",
+    ),
+    (
+        "events_gate_approved_idx",
+        "CREATE INDEX CONCURRENTLY events_gate_approved_idx ON events (run_id) \
+         WHERE payload ? 'GateApproved'",
     ),
 ];
 

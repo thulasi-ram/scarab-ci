@@ -17,6 +17,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use scarab_db_postgres::run_expiry::RunExpiryReport;
+
 /// Commit-status posts the forge rejected (any `ForgePort::set_status` error).
 static FORGE_STATUS_FAILURES: AtomicU64 = AtomicU64::new(0);
 
@@ -143,6 +145,28 @@ static DEPOT_EXPIRY_MODE: Mutex<&'static str> = Mutex::new("");
 /// What the last `report` pass counted: stored outputs past their retention, and
 /// those of them that could go now. `None` in the other modes.
 static DEPOT_EXPIRY_REPORT: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+
+/// What `SCARAB_RUN_EXPIRY` says, as the `mode` label; empty before the server
+/// has read it, and always in the Depot.
+static RUN_EXPIRY_MODE: Mutex<&'static str> = Mutex::new("");
+
+/// What this replica's last report on old Runs counted.
+static RUN_EXPIRY_REPORT: Mutex<Option<RunExpiryReport>> = Mutex::new(None);
+
+/// Record the mode of the report on old Runs.
+pub fn set_run_expiry_mode(mode: &'static str) {
+    *RUN_EXPIRY_MODE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = mode;
+}
+
+/// Record what a report on old Runs counted; `None` when it could not be made, so
+/// that the numbers of an earlier one are not taken for new.
+pub fn set_run_expiry_report(report: Option<RunExpiryReport>) {
+    *RUN_EXPIRY_REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = report;
+}
 
 /// Record the mode of depot expiry.
 pub fn set_depot_expiry_mode(mode: &'static str) {
@@ -395,6 +419,7 @@ scarab_depot_expiry_ready_records {ready}
 "
         ));
     }
+    render_run_expiry(out);
     out.push_str(&format!(
         "# HELP scarab_secrets_rows_under_nonactive_key Secrets rows and log value-ledger generations still sealed under a non-active master key as of this replica's boot (0 = rotation drained, old key safe to drop).
 # TYPE scarab_secrets_rows_under_nonactive_key gauge
@@ -433,9 +458,108 @@ scarab_workspace_warm_read_failed_total {}
     );
 }
 
+/// The mode of the report on old Runs, and the numbers of the last one on the
+/// replica that made it.
+fn render_run_expiry(out: &mut String) {
+    let mode = *RUN_EXPIRY_MODE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !mode.is_empty() {
+        out.push_str(&format!(
+            "# HELP scarab_run_expiry_mode What SCARAB_RUN_EXPIRY is set to, as the mode label.
+# TYPE scarab_run_expiry_mode gauge
+scarab_run_expiry_mode{{mode=\"{mode}\"}} 1
+"
+        ));
+    }
+    let last = RUN_EXPIRY_REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(report) = last.as_ref() else {
+        return;
+    };
+    if let Some(old) = &report.old {
+        out.push_str(&format!(
+            "# HELP scarab_run_expiry_past_ttl_runs Runs that ended longer ago than SCARAB_RETENTION_RUN_DAYS, as of this replica's last daily report. None is deleted.
+# TYPE scarab_run_expiry_past_ttl_runs gauge
+scarab_run_expiry_past_ttl_runs {}
+# HELP scarab_run_expiry_ready_runs Those of them that nothing holds.
+# TYPE scarab_run_expiry_ready_runs gauge
+scarab_run_expiry_ready_runs {}
+# HELP scarab_run_expiry_kept_runs Those of them that would stay, by reason.
+# TYPE scarab_run_expiry_kept_runs gauge
+scarab_run_expiry_kept_runs{{reason=\"deploy\"}} {}
+scarab_run_expiry_kept_runs{{reason=\"approved\"}} {}
+scarab_run_expiry_kept_runs{{reason=\"fork_approved\"}} {}
+scarab_run_expiry_kept_runs{{reason=\"pinned\"}} {}
+# HELP scarab_run_expiry_waiting_runs Those of them whose files are not deleted yet.
+# TYPE scarab_run_expiry_waiting_runs gauge
+scarab_run_expiry_waiting_runs{{for=\"logs\"}} {}
+scarab_run_expiry_waiting_runs{{for=\"artifacts\"}} {}
+scarab_run_expiry_waiting_runs{{for=\"outputs\"}} {}
+",
+            old.past,
+            old.free,
+            old.deploy,
+            old.approved,
+            old.fork_approved,
+            old.pinned,
+            old.logs,
+            old.artifacts,
+            old.outputs,
+        ));
+    }
+    out.push_str(
+        "# HELP scarab_run_expiry_table_bytes The size of each table with rows of Runs, with its indexes.
+# TYPE scarab_run_expiry_table_bytes gauge
+",
+    );
+    for (table, bytes) in &report.table_bytes {
+        out.push_str(&format!(
+            "scarab_run_expiry_table_bytes{{table=\"{table}\"}} {bytes}\n"
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use scarab_db_postgres::run_expiry::OldRuns;
+
     use super::*;
+
+    /// Kills: the counts of an earlier report shown after a later one could not
+    /// count, or could not be made.
+    #[test]
+    fn a_failed_count_of_old_runs_takes_the_earlier_one_away() {
+        let shown = |report| {
+            set_run_expiry_report(report);
+            let mut out = String::new();
+            render_run_expiry(&mut out);
+            out
+        };
+        let counted = RunExpiryReport {
+            table_bytes: vec![("runs".into(), 8192)],
+            old: Some(OldRuns {
+                past: 7,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let failed = RunExpiryReport {
+            old: None,
+            ..counted.clone()
+        };
+        let (runs, size) = (
+            "scarab_run_expiry_past_ttl_runs 7\n",
+            "scarab_run_expiry_table_bytes{table=\"runs\"} 8192\n",
+        );
+        let all = shown(Some(counted));
+        assert!(all.contains(runs) && all.contains(size), "{all}");
+        let sizes = shown(Some(failed));
+        assert!(sizes.contains(size), "{sizes}");
+        assert!(!sizes.contains("_runs"), "{sizes}");
+        assert_eq!(shown(None), "");
+    }
 
     /// Kills: an alert that fires on an install without a webhook, or on a
     /// replica that no longer sends; a gauge that stands still with the relay.

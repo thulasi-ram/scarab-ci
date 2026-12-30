@@ -24,6 +24,10 @@ use depot_wait::wait_for_depot;
 mod gc_key;
 use gc_key::GcKey;
 pub mod ledger_sweep;
+mod run_expiry;
+pub use run_expiry::{report_run_expiry, spawn_run_expiry};
+mod sent_outbox;
+pub use sent_outbox::{sweep_sent_outbox, SENT_OUTBOX_BATCH, SENT_OUTBOX_KEPT_MS};
 mod uploads;
 pub use uploads::{sweep_uploads, UPLOAD_SWEEP_BATCH};
 
@@ -1274,6 +1278,11 @@ impl Sweeper {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(uploads = n, "retention: deleted expired uploads"),
                     Err(e) => tracing::warn!(error = %e, "upload sweep failed"),
+                }
+                match sweep_sent_outbox(db.as_ref(), &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(messages = n, "retention: deleted sent messages"),
+                    Err(e) => tracing::warn!(error = %e, "sent message sweep failed"),
                 }
                 match sweep_delegated_calls(db.as_ref(), delegated_calls.as_ref(), &clock, &owner)
                     .await
