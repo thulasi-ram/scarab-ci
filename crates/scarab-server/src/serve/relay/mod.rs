@@ -591,6 +591,7 @@ impl EventRelay {
                 runs.insert(id.clone());
             }
             people.extend(draft.person.clone());
+            people.extend(draft.ended_by.clone());
         }
         let runs: Vec<String> = runs.into_iter().collect();
         let people: Vec<String> = people.into_iter().collect();

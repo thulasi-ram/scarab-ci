@@ -65,8 +65,21 @@ pub(super) struct Draft {
     kind: String,
     /// A person as the row names them: an id, or a handle in older rows.
     pub person: Option<String>,
+    /// Who ended that person's session, as `person` is named.
+    pub ended_by: Option<String>,
     pub about: About,
     data: Map<String, Value>,
+}
+
+impl Draft {
+    /// The people its data names, by field: each is `null` there until it is
+    /// looked up.
+    fn people(&self) -> [(&'static str, Option<&str>); 2] {
+        [
+            ("person", self.person.as_deref()),
+            ("ended_by", self.ended_by.as_deref()),
+        ]
+    }
 }
 
 pub(super) enum About {
@@ -136,11 +149,13 @@ impl Envelope {
                 data.insert(field.to_string(), value);
             }
         }
-        if whole.contains_key("person") {
-            // Not the reference as the row has it: that can be a handle.
-            let known = draft.person.as_ref().and_then(|p| names.people.get(p));
-            let person = known.map(|known| json!({ "id": known.id }));
-            data.insert("person".into(), json!(person));
+        for (field, reference) in draft.people() {
+            if whole.contains_key(field) {
+                // Not the reference as the row has it: that can be a handle.
+                let known = reference.and_then(|p| names.people.get(p));
+                let person = known.map(|known| json!({ "id": known.id }));
+                data.insert(field.into(), json!(person));
+            }
         }
         data.insert("content_refused".into(), true.into());
         data.insert("refused_status".into(), json!(status));
@@ -215,8 +230,10 @@ fn contents(draft: &Draft, names: &Names) -> (Option<String>, Map<String, Value>
         }
     };
     data.extend(draft.data.clone());
-    if data.contains_key("person") {
-        data.insert("person".into(), person(draft.person.as_deref(), names));
+    for (field, reference) in draft.people() {
+        if data.contains_key(field) {
+            data.insert(field.into(), person(reference, names));
+        }
     }
     (subject, data)
 }
@@ -324,6 +341,7 @@ pub(super) fn choose(log: EventLog, row: LogRow) -> Choice {
         kind,
         about,
         person,
+        ended_by,
         data,
     }) = chosen
     else {
@@ -337,17 +355,19 @@ pub(super) fn choose(log: EventLog, row: LogRow) -> Choice {
         log,
         kind,
         person,
+        ended_by,
         about,
         data,
     })
 }
 
-/// What a kind that is sent says. `data` with a `person` gets the one looked
-/// up.
+/// What a kind that is sent says. `data` with a `person` or an `ended_by` gets
+/// the one looked up.
 struct Sent {
     kind: String,
     about: About,
     person: Option<String>,
+    ended_by: Option<String>,
     data: Value,
 }
 
@@ -379,6 +399,7 @@ fn run_entry(run: String, payload: EventPayload) -> Option<Sent> {
                 kind: kind.to_string(),
                 about: about(false),
                 person: by,
+                ended_by: None,
                 data,
             })
         };
@@ -389,6 +410,7 @@ fn run_entry(run: String, payload: EventPayload) -> Option<Sent> {
             kind: "scarab.run.created".into(),
             about: about(true),
             person: None,
+            ended_by: None,
             data: json!({}),
         }),
         EventPayload::RunTransitioned { to, .. } => {
@@ -403,6 +425,7 @@ fn run_entry(run: String, payload: EventPayload) -> Option<Sent> {
                 kind: "scarab.run.finished".into(),
                 about: about(true),
                 person: None,
+                ended_by: None,
                 data: json!({ "status": status }),
             })
         }
@@ -477,6 +500,7 @@ fn credentials_given(about: impl Fn(bool) -> About, given: StepCredentials) -> S
         kind: "scarab.step.credentials_given".into(),
         about: about(false),
         person: None,
+        ended_by: None,
         data: json!({
             "step": given.step,
             "attempt": given.attempt,
@@ -558,6 +582,7 @@ fn security_event(event: SecurityEvent) -> Sent {
         kind: format!("scarab.security.{}", event.kind),
         about: About::Named(target.clone()),
         person: Some(event.subject),
+        ended_by: None,
         data: json!({
             "org": event.org,
             "op": event.op,
@@ -572,23 +597,30 @@ fn security_event(event: SecurityEvent) -> Sent {
 /// Without the session's hash, which ties the rows of one session together and
 /// is of use only beside the other logs.
 fn sign_in(kind: SignInKind, record: SignInRecord) -> Sent {
+    let mut data = json!({
+        "person": null,
+        "provider": record.provider,
+        "login_kind": record.login_kind,
+        "reason": record.reason,
+        "count": record.count,
+    });
+    if kind == SignInKind::Ended {
+        data["ended_by"] = Value::Null;
+    }
     Sent {
         kind: format!("scarab.sign_in.{}", kind.as_str()),
         about: About::Named(None),
         person: record.principal_id,
-        data: json!({
-            "person": null,
-            "provider": record.provider,
-            "login_kind": record.login_kind,
-            "reason": record.reason,
-            "count": record.count,
-        }),
+        ended_by: record.ended_by,
+        data,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use scarab_identity::LoginKind;
 
     const RUN: &str = "8d1f6c1e-52b7-4c56-9a0e-3f3d1f0a7c11";
     const AT: i64 = 1_798_535_643_120;
@@ -785,6 +817,7 @@ mod tests {
             reason: None,
             count: 1,
             session_hash: Some("5e55104".into()),
+            ended_by: None,
         });
         // This person's handle is an email address.
         assert_eq!(
@@ -798,6 +831,16 @@ mod tests {
                     "login_kind": "browser", "reason": null, "count": 1
                 })
             )
+        );
+        let ended = SignInRecord::ended("5e55104", "p_77aa01", LoginKind::Browser, "p_4be0c2", AT);
+        let ended = sent(EventLog::SignIns, LogRecord::SignIn(ended)).unwrap();
+        assert_eq!(ended["type"], "scarab.sign_in.ended");
+        assert_eq!(
+            ended["data"],
+            json!({
+                "person": { "id": "p_77aa01" }, "ended_by": alice, "provider": null,
+                "login_kind": "browser", "reason": null, "count": 1
+            })
         );
     }
 

@@ -150,7 +150,8 @@ gave each person a bare id such as `alice`. To move sign-in to an IdP:
    passkeys, one of those passkeys confirms the merge.
 
 Switching does not end what was issued before. A browser session signed in through GitHub keeps
-working until it expires, 24 hours after the sign-in. API tokens keep working until they expire
+working until it expires, 24 hours after the sign-in, unless a global administrator
+[ends it](/scarab-ci/get-started/deploy-helm/#ending-sessions). API tokens keep working until they expire
 or are revoked; an org admin revokes them under Organization settings › API tokens.
 
 ## A Policy

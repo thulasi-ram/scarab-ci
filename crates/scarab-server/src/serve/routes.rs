@@ -394,6 +394,17 @@ fn route_list(routes: Routes) -> Routes {
             &ops::TOKEN_REVOKE_OWN,
             revoke_own_api_token,
         )
+        // Login sessions: one's own others, and all of one person's.
+        .delete(
+            "/v1/me/sessions/others",
+            &ops::SESSIONS_END_OWN,
+            crate::api::auth::end_sessions::end_my_other_sessions,
+        )
+        .delete(
+            "/v1/principals/{id}/sessions",
+            &ops::SESSIONS_END,
+            crate::api::auth::end_sessions::end_sessions_of_person,
+        )
         .get(
             "/v1/sign-ins",
             &ops::SECURITY_READ,

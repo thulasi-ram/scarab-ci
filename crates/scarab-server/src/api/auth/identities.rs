@@ -152,6 +152,9 @@ pub(crate) async fn link_callback(
             ApiError::Unauthorized
         })?;
     let identity = proven.identity();
+    // Again: somebody may have ended this session while the provider answered,
+    // and an account linked now would be a way back in.
+    let (_, principal) = link_session(st, headers, Action::Read).await?;
     let now = st.clock.now().await.0;
     let linked = store
         .link(

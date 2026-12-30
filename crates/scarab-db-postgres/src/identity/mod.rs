@@ -2,6 +2,8 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// Deletes the sessions and the API tokens that ended, and old mint keys.
+mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
 /// protection rules, and what ends it.
 pub(crate) mod environment_maintainers;
@@ -25,8 +27,8 @@ mod plugin_endpoint_addresses;
 /// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
 /// page in a frame with.
 mod plugin_frame_sessions;
-/// `SignInLog`, and the two statements that start and end a session with its
-/// row in it.
+/// `SignInLog`, and the writes that start and end a session with its row in
+/// it.
 mod sign_ins;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore` and
 /// `StepUpStore`.
@@ -106,6 +108,22 @@ impl scarab_identity::SessionStore for PostgresDb {
 
     async fn delete(&self, id: &str, now_ms: i64) -> Result<(), scarab_identity::IdentityError> {
         sign_ins::end_session(self.pool(), id, now_ms).await
+    }
+
+    async fn end_sessions(
+        &self,
+        end: &scarab_identity::EndSessions,
+        now_ms: i64,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        sign_ins::end_sessions(self.pool(), end, now_ms).await
+    }
+
+    async fn delete_expired_sessions(
+        &self,
+        now_ms: i64,
+        limit: u32,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        ended::delete_expired_sessions(self.pool(), now_ms, limit).await
     }
 }
 
@@ -1705,8 +1723,8 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         key: &scarab_identity::MintKey,
     ) -> Result<bool, scarab_identity::IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        // The token first: the key's row references it. A second request with
-        // the key waits at the key's row for this transaction to end.
+        // A second request with the key waits at the key's row for this
+        // transaction to end.
         insert_api_token(&mut *tx, token, hash).await?;
         let claimed = sqlx::query(
             "INSERT INTO api_token_mint_keys (mint_key, mint_request, token_id)
@@ -1731,10 +1749,10 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
     async fn by_mint_key(
         &self,
         key: &str,
-    ) -> Result<Option<scarab_identity::KeyedToken>, scarab_identity::IdentityError> {
+    ) -> Result<Option<scarab_identity::UsedMintKey>, scarab_identity::IdentityError> {
         let row = sqlx::query(&format!(
             "SELECT {API_TOKEN_COLS}, token_hash, mint_request
-               FROM api_token_mint_keys JOIN api_tokens ON id = token_id
+               FROM api_token_mint_keys LEFT JOIN api_tokens ON id = token_id
               WHERE mint_key = $1"
         ))
         .bind(key)
@@ -1744,6 +1762,14 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         let Some(row) = row else {
             return Ok(None);
         };
+        let request = row.get("mint_request");
+        // The key outlives its token (migration 0183).
+        let Some(stored_hash) = row.get::<Option<String>, _>("token_hash") else {
+            return Ok(Some(scarab_identity::UsedMintKey {
+                request,
+                token: None,
+            }));
+        };
         // The key is taken, so a token this binary cannot read is an error
         // here, where a lookup by its hash finds nothing.
         let token = api_token_from_row(&row).ok_or_else(|| {
@@ -1752,10 +1778,9 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
                     .into(),
             )
         })?;
-        Ok(Some(scarab_identity::KeyedToken {
-            token,
-            request: row.get("mint_request"),
-            stored_hash: row.get("token_hash"),
+        Ok(Some(scarab_identity::UsedMintKey {
+            request,
+            token: Some(scarab_identity::KeyedToken { token, stored_hash }),
         }))
     }
 
@@ -1897,5 +1922,23 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         .await
         .map_err(identity_err)?;
         Ok(())
+    }
+
+    async fn delete_ended_tokens(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        ended::delete_ended_tokens(self.pool(), now_ms, kept_ms, limit).await
+    }
+
+    async fn delete_old_mint_keys(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        ended::delete_old_mint_keys(self.pool(), now_ms, kept_ms, limit).await
     }
 }

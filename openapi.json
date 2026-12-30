@@ -1890,6 +1890,47 @@
         ]
       }
     },
+    "/v1/me/sessions/others": {
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "End your other sessions",
+        "operationId": "end_my_other_sessions",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsEndedDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "the caller is an API token"
+          },
+          "404": {
+            "description": "this server has no sign-in"
+          },
+          "503": {
+            "description": "the sessions could not be read or written; none was ended"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/me/step-up": {
       "post": {
         "tags": [
@@ -11486,6 +11527,74 @@
         ]
       }
     },
+    "/v1/principals/{id}/sessions": {
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "End every session of a person",
+        "operationId": "end_sessions_of_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsEndedDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a handle that names more than one person"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "`step_up_required`; not a global administrator, or an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such person, or this server has no sign-in"
+          },
+          "409": {
+            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "the people or the sessions could not be read or written; no session was ended"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/repos": {
       "get": {
         "tags": [
@@ -14816,7 +14925,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "`signed_in`, `signed_out` or `refused`",
+            "description": "`signed_in`, `signed_out`, `refused` or `ended`",
             "required": false,
             "schema": {
               "type": "string"
@@ -26088,6 +26197,21 @@
           }
         }
       },
+      "SessionsEndedDto": {
+        "type": "object",
+        "description": "What ending sessions did.",
+        "required": [
+          "ended"
+        ],
+        "properties": {
+          "ended": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many sessions ended. One that had expired already does not count.",
+            "minimum": 0
+          }
+        }
+      },
       "SetConnectionGithubAppRequest": {
         "type": "object",
         "description": "`PUT /v1/connections/{id}/github-app` body.",
@@ -26148,9 +26272,20 @@
             "format": "int32",
             "description": "How many sign-ins the row stands for: more than 1 when refusals were\ncounted together."
           },
+          "ended_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonDto",
+                "description": "Who ended the session; only in an `ended` record."
+              }
+            ]
+          },
           "kind": {
             "type": "string",
-            "description": "`signed_in`, `signed_out` or `refused`."
+            "description": "`signed_in`, `signed_out`, `refused`, or `ended`: somebody else ended the\nsession, or the person did from another one."
           },
           "login_kind": {
             "type": [
@@ -26175,7 +26310,7 @@
               "string",
               "null"
             ],
-            "description": "The login provider's id. Absent on a sign-out: its sign-in has it,\nunder the same `session_hash`."
+            "description": "The login provider's id. Absent when a session ends: its sign-in has\nit, under the same `session_hash`."
           },
           "reason": {
             "type": [

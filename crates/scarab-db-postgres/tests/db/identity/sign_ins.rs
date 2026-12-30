@@ -1,5 +1,6 @@
 //! The sign-in log (`sign_ins`) on real Postgres: written with the session it
-//! is about, never in the session's way, read newest first, and pruned.
+//! is about, in the way of only the session that somebody else ends, read newest
+//! first, and pruned.
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::time::Duration;
@@ -7,8 +8,8 @@ use std::time::Duration;
 use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
-    session_id_hash, LoginKind, Principal, Session, SessionStore, SignInFilter, SignInKind,
-    SignInLog, SignInRecord, SignInRefusal,
+    session_id_hash, EndSessions, LoginKind, Principal, Session, SessionStore, SignInFilter,
+    SignInKind, SignInLog, SignInRecord, SignInRefusal,
 };
 
 async fn world() -> Option<(TestDb, PostgresDb)> {
@@ -89,6 +90,7 @@ async fn a_session_leaves_a_row_when_it_starts_and_when_it_ends() {
         reason: None,
         count: 1,
         session_hash: Some(session_id_hash(sid)),
+        ended_by: None,
     };
     let bob = row(5_000, SignInKind::SignedIn, "bob", "sid-2");
     let out = row(2_000, SignInKind::SignedOut, "amy", "sid-1");
@@ -190,5 +192,96 @@ async fn the_sweep_deletes_only_old_rows_among_the_oldest() {
     assert_eq!(db.delete_sign_ins_before(200, 2).await.unwrap(), 1);
     let left: Vec<i64> = all(&db).await.iter().map(|r| r.at).collect();
     assert_eq!(left, [150, 200]);
+    tdb.cleanup().await;
+}
+
+/// Every session of a person, and of the account linked into theirs, except the
+/// one to keep.
+fn all_but(keep: Option<&str>) -> EndSessions {
+    EndSessions {
+        of: vec!["amy".into(), "amy-before-a-link".into()],
+        keep: keep.map(session_id_hash),
+        by: "root".into(),
+    }
+}
+
+/// The ids of `ids` that still have a session.
+async fn still_there(db: &PostgresDb, ids: &[&str]) -> Vec<String> {
+    let mut there = Vec::new();
+    for id in ids {
+        if db.get(id).await.unwrap().is_some() {
+            there.push(id.to_string());
+        }
+    }
+    there
+}
+
+/// Kills: a session of somebody else ended, or the one to keep; the linked
+/// account's session left; a row that does not say whose session it was or who
+/// ended it; a row for a session that expired at that very moment, or for one
+/// that another call ended; a second call that fails or counts them again.
+#[tokio::test]
+async fn ending_sessions_leaves_a_row_for_each_one_that_was_live() {
+    let Some((tdb, db)) = world().await else {
+        return;
+    };
+    let ids = ["here", "phone", "linked", "expired", "bob"];
+    for (id, subject, created_at) in [
+        ("here", "amy", 1_000),
+        ("phone", "amy", 1_000),
+        ("linked", "amy-before-a-link", 1_000),
+        ("expired", "amy", -5_000),
+        ("bob", "bob", 1_000),
+    ] {
+        db.put(&session(id, subject, created_at), None)
+            .await
+            .unwrap();
+    }
+    let before = all(&db).await.len();
+    // Two at once: each session ends once, in one of them.
+    let end = all_but(Some("here"));
+    let (a, b) = tokio::join!(db.end_sessions(&end, 5_000), db.end_sessions(&end, 5_000));
+    assert_eq!(a.unwrap() + b.unwrap(), 2);
+    assert_eq!(still_there(&db, &ids).await, ["here", "expired", "bob"]);
+    let rows = all(&db).await;
+    let mut ended = rows[..rows.len() - before].to_vec();
+    ended.sort_by(|a, b| a.principal_id.cmp(&b.principal_id));
+    let row = |id: &str, who: &str| {
+        let hash = session_id_hash(id);
+        SignInRecord::ended(&hash, who, LoginKind::Browser, "root", 5_000)
+    };
+    assert_eq!(
+        ended,
+        [row("phone", "amy"), row("linked", "amy-before-a-link")]
+    );
+
+    assert_eq!(db.end_sessions(&all_but(None), 5_001).await.unwrap(), 1);
+    assert_eq!(db.end_sessions(&all_but(None), 5_002).await.unwrap(), 0);
+    assert_eq!(all(&db).await.len(), before + 3);
+    tdb.cleanup().await;
+}
+
+/// Kills: a session ended with no record of who did it, because the row was
+/// written after the deletion or its failure was only logged.
+#[tokio::test]
+async fn no_session_ends_when_its_record_cannot_be_written() {
+    let Some((tdb, db)) = world().await else {
+        return;
+    };
+    for id in ["one", "two"] {
+        db.put(&session(id, "amy", 1_000), None).await.unwrap();
+    }
+    let mut holder = tdb.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sign_ins IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let end = all_but(None);
+    let ended = tokio::time::timeout(Duration::from_secs(30), db.end_sessions(&end, 2_000))
+        .await
+        .expect("it answers while the log is held");
+    assert!(ended.is_err(), "{ended:?}");
+    holder.rollback().await.unwrap();
+    assert_eq!(still_there(&db, &["one", "two"]).await, ["one", "two"]);
     tdb.cleanup().await;
 }

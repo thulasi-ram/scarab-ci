@@ -31,6 +31,15 @@ export const me = {
   ],
 };
 
+/** Who has no session left but, for the caller, the one in use. */
+const signedOut = new Set<string>();
+/** Ends the sessions of the person `id`: two, the first time. */
+export function mockEndSessions(id: string): components["schemas"]["SessionsEndedDto"] {
+  const ended = signedOut.has(id) ? 0 : 2;
+  signedOut.add(id);
+  return { ended };
+}
+
 // ── identity links ─────────────────────────────────────────────
 // Three providers so the login page shows the multi-provider choice and the
 // Account page has one left to link. Forgejo is link-only: the login page

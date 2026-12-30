@@ -8,7 +8,9 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, KeyedToken, MintKey, Role, Scope};
+use scarab_identity::{
+    api_token_hash, ApiToken, ApiTokenStore, KeyedToken, MintKey, Role, Scope, UsedMintKey,
+};
 
 fn token(id: &str, scope: Scope, created_at: i64) -> ApiToken {
     ApiToken {
@@ -367,10 +369,12 @@ async fn one_token_holds_a_mint_key_and_only_an_unused_value_is_replaced() {
     assert_eq!(db.list("acme").await.unwrap(), vec![first.clone()]);
     assert_eq!(
         db.by_mint_key("k1").await.unwrap(),
-        Some(KeyedToken {
-            token: first.clone(),
+        Some(UsedMintKey {
             request: "asked with k1".into(),
-            stored_hash: "h1".into(),
+            token: Some(KeyedToken {
+                token: first.clone(),
+                stored_hash: "h1".into(),
+            }),
         })
     );
 
@@ -414,5 +418,99 @@ async fn requests_at_once_with_one_mint_key_write_one_token() {
     let (a, b, c) = tokio::join!(write(1), write(2), write(3));
     assert_eq!([a, b, c].iter().filter(|w| **w).count(), 1);
     assert_eq!(db.list("acme").await.unwrap().len(), 1);
+    tdb.cleanup().await;
+}
+
+/// Kills: a live token deleted, or one that never expires; a token kept
+/// because it was revoked long before its expiry, or because it was revoked
+/// after it; a cutoff that misses the token at it or takes the one after it; a
+/// batch over its limit; a server whose clock jumped ahead that deletes what
+/// ended a moment ago; an Idempotency key that goes with its token, so that the
+/// same request mints a second one; and one that stays for good, or that goes
+/// while its token is there.
+#[tokio::test]
+async fn only_tokens_that_ended_by_the_cutoff_go_and_their_mint_keys_stay_used() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    const CUTOFF: i64 = 50_000;
+    const KEPT: i64 = 24 * 60 * 60 * 1000;
+    const NOW: i64 = CUTOFF + KEPT;
+    let real_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let an_hour_ago = real_now.unwrap().as_millis() as i64 - 60 * 60 * 1000;
+    for (id, expires_at, revoked_at) in [
+        ("expired", CUTOFF, None),
+        ("expired-later", CUTOFF + 1, None),
+        ("revoked", 90_000, Some(CUTOFF)),
+        ("revoked-later", 90_000, Some(CUTOFF + 1)),
+        ("expired-then-revoked", CUTOFF, Some(CUTOFF + 1)),
+        ("live", 90_000, None),
+        ("never-expires", i64::MAX, None),
+        ("an-hour-ago", an_hour_ago, None),
+    ] {
+        let token = ApiToken {
+            expires_at,
+            ..token(id, Scope::Org("acme".into()), 1_000)
+        };
+        let key = MintKey {
+            key: format!("key of {id}"),
+            request: "q".into(),
+        };
+        assert!(db.put_keyed(&token, id, &key).await.unwrap());
+        if let Some(at) = revoked_at {
+            assert!(db.revoke(id, at, None).await.unwrap());
+        }
+    }
+
+    let left = || async {
+        let left = db.list("acme").await.unwrap().into_iter();
+        let mut left: Vec<String> = left.map(|t| t.id).collect();
+        left.sort();
+        left.join(" ")
+    };
+    for deleted in [2, 1, 0] {
+        let n = db.delete_ended_tokens(NOW, KEPT, 2).await.unwrap();
+        assert_eq!(n, deleted);
+    }
+    assert_eq!(
+        left().await,
+        "an-hour-ago expired-later live never-expires revoked-later"
+    );
+    // The clock of this server is far ahead; Postgres has the time.
+    let n = db.delete_ended_tokens(i64::MAX, KEPT, 10).await.unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(left().await, "an-hour-ago never-expires");
+
+    let held = db.by_mint_key("key of expired").await.unwrap();
+    let used = UsedMintKey {
+        request: "q".into(),
+        token: None,
+    };
+    assert_eq!(held, Some(used));
+    let again = MintKey {
+        key: "key of expired".into(),
+        request: "q".into(),
+    };
+    let second = token("second", Scope::Org("acme".into()), 60_000);
+    let n = db.delete_old_mint_keys(i64::MAX, KEPT, 10).await.unwrap();
+    assert_eq!(n, 0, "each was used just now");
+    assert!(!db.put_keyed(&second, "h", &again).await.unwrap());
+    assert_eq!(db.by_id("second").await.unwrap(), None);
+
+    sqlx::query("UPDATE api_token_mint_keys SET first_used_at = $1")
+        .bind(CUTOFF)
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    for (now, deleted) in [(NOW - 1, 0), (NOW, 4), (NOW, 2), (NOW, 0)] {
+        let n = db.delete_old_mint_keys(now, KEPT, 4).await.unwrap();
+        assert_eq!(n, deleted);
+    }
+    let live = db.by_mint_key("key of never-expires").await.unwrap();
+    assert!(live.unwrap().token.is_some());
+    assert!(db.put_keyed(&second, "h", &again).await.unwrap());
     tdb.cleanup().await;
 }

@@ -528,7 +528,8 @@ mod tests {
     /// minting for a token (git-bug ff7a014), the
     /// personal token revoke (its handler refuses a token), and assigning a
     /// connection's org, which only a global admin may do and a token never
-    /// is (git-bug 19b0a45), and handing Scarab a GitHub App's private key
+    /// is (git-bug 19b0a45), as is ending a person's sessions, ending one's own
+    /// other sessions (a token has none to keep), and handing Scarab a GitHub App's private key
     /// (git-bug 0765b19).
     #[test]
     fn only_the_browser_flows_token_minting_and_org_assignment_refuse_a_machine() {
@@ -580,6 +581,8 @@ mod tests {
                 "github_app.register",
                 "github_app.replace_key",
                 "oauth.grant.revoke_own",
+                "session.end",
+                "session.end_own",
                 "token.mint",
                 "token.mint_own",
                 "token.revoke_own"

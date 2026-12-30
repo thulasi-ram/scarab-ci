@@ -65,6 +65,7 @@ import {
   me,
   meSecurity,
   mintMockToken,
+  mockEndSessions,
   mockForkRunApproval,
   mockGrant,
   mockLeakChecks,
@@ -193,6 +194,10 @@ export function route(pathname: string, search: string, method: string, body = "
   if (/^\/v1\/orgs\/[^/]+\/security\/leak-checks$/.test(p)) return mockLeakChecks(method, body);
   if (/^\/v1\/orgs\/[^/]+\/security\/fork-run-approval$/.test(p)) return mockForkRunApproval(method, body);
   if (/^\/v1\/orgs\/[^/]+\/security\/events$/.test(p)) return orgEventsPage(search);
+  if (p === "/v1/me/sessions/others" && method === "DELETE") return json(mockEndSessions(me.id));
+  // The mock ends another person's sessions with no step-up.
+  const endOf = method === "DELETE" ? p.match(/^\/v1\/principals\/([^/]+)\/sessions$/) : null;
+  if (endOf) return json(mockEndSessions(decodeURIComponent(endOf[1]!)));
   // An owner resets a member's passkeys. The mock lets it through with no
   // step-up; an admin left with none joins the summary's list.
   const reset = method === "POST" ? p.match(/^\/v1\/orgs\/[^/]+\/members\/([^/]+)\/passkeys\/reset$/) : null;

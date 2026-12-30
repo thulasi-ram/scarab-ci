@@ -16,16 +16,20 @@ pub enum SignInKind {
     SignedIn,
     SignedOut,
     Refused,
+    /// Somebody ended the session from outside it: an administrator, or the
+    /// person from another of their sessions.
+    Ended,
 }
 
 impl SignInKind {
-    pub const ALL: [SignInKind; 3] = [Self::SignedIn, Self::SignedOut, Self::Refused];
+    pub const ALL: [SignInKind; 4] = [Self::SignedIn, Self::SignedOut, Self::Refused, Self::Ended];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::SignedIn => "signed_in",
             Self::SignedOut => "signed_out",
             Self::Refused => "refused",
+            Self::Ended => "ended",
         }
     }
 
@@ -93,7 +97,7 @@ pub struct SignInRecord {
     /// The Principal's id; `None` when refused, since nobody is known then.
     pub principal_id: Option<String>,
     /// The configured login provider's id. `None` without one, and on a
-    /// sign-out: its sign-in has it, under the same `session_hash`.
+    /// session's end: its sign-in has it, under the same `session_hash`.
     pub provider: Option<String>,
     /// A [`LoginKind`]; `None` for a session from before it was recorded.
     pub login_kind: Option<String>,
@@ -105,6 +109,8 @@ pub struct SignInRecord {
     /// [`session_id_hash`] of the session, as the security event log holds
     /// it. `None` when refused.
     pub session_hash: Option<String>,
+    /// The id of the Principal who ended it; only in a [`SignInKind::Ended`].
+    pub ended_by: Option<String>,
 }
 
 /// `kind` as a row holds it.
@@ -125,6 +131,7 @@ impl SignInRecord {
             reason: None,
             count: 1,
             session_hash: Some(session_id_hash(&session.id)),
+            ended_by: None,
         }
     }
 
@@ -145,6 +152,30 @@ impl SignInRecord {
             reason: None,
             count: 1,
             session_hash: Some(session_id_hash(id)),
+            ended_by: None,
+        }
+    }
+
+    /// `ended_by` ended the session of `principal_id` whose id hashes to
+    /// `session_hash`, at `at`.
+    pub fn ended(
+        session_hash: &str,
+        principal_id: &str,
+        login_kind: LoginKind,
+        ended_by: &str,
+        at: i64,
+    ) -> Self {
+        Self {
+            seq: 0,
+            at,
+            kind: SignInKind::Ended.as_str().to_string(),
+            principal_id: Some(principal_id.to_string()),
+            provider: None,
+            login_kind: stored_login_kind(login_kind),
+            reason: None,
+            count: 1,
+            session_hash: Some(session_hash.to_string()),
+            ended_by: Some(ended_by.to_string()),
         }
     }
 
@@ -166,6 +197,7 @@ impl SignInRecord {
             reason: Some(reason.as_str().to_string()),
             count,
             session_hash: None,
+            ended_by: None,
         }
     }
 }

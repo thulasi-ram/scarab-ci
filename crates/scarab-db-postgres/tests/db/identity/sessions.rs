@@ -24,6 +24,11 @@ fn session(id: &str, subject: &str, expires_at: i64) -> Session {
     }
 }
 
+fn now_ms() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_millis() as i64
+}
+
 #[tokio::test]
 async fn session_lifecycle_put_get_refresh_delete() {
     let Some(tdb) = fresh_db().await else {
@@ -67,6 +72,38 @@ async fn session_lifecycle_put_get_refresh_delete() {
     assert_eq!(db.get("sid-1").await.unwrap(), None);
     db.delete("sid-1", 2_000).await.unwrap();
 
+    tdb.cleanup().await;
+}
+
+/// Kills: a sweep that signs out somebody whose session is live, whatever the
+/// server's clock says, that keeps the one which expired at that very moment, or
+/// that goes over its batch.
+#[tokio::test]
+async fn the_sweep_deletes_the_expired_sessions_a_batch_at_a_time() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for (id, expires_at) in [("old", 4_000), ("now", 5_000), ("live", 5_001)] {
+        db.put(&session(id, "alice", expires_at), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(db.delete_expired_sessions(5_000, 1).await.unwrap(), 1);
+    assert_eq!(db.get("old").await.unwrap(), None, "the oldest first");
+    assert_eq!(db.delete_expired_sessions(5_000, 10).await.unwrap(), 1);
+    assert_eq!(db.get("now").await.unwrap(), None);
+    assert!(db.get("live").await.unwrap().is_some());
+
+    // A server whose clock jumped ahead: Postgres has the time.
+    let tomorrow = now_ms() + 24 * 60 * 60 * 1000;
+    db.put(&session("tomorrow", "alice", tomorrow), None)
+        .await
+        .unwrap();
+    assert_eq!(db.delete_expired_sessions(i64::MAX, 10).await.unwrap(), 1);
+    assert!(db.get("tomorrow").await.unwrap().is_some());
     tdb.cleanup().await;
 }
 

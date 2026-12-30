@@ -127,6 +127,29 @@ export async function revokeMyApiToken(id: string): Promise<void> {
   }
 }
 
+/** End every session of yours except this one
+ * (`DELETE /v1/me/sessions/others`). Answers how many ended. */
+export async function endMyOtherSessions(): Promise<number> {
+  const { data, error, response } = await api.DELETE("/v1/me/sessions/others");
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not end your other sessions (${response.status})`);
+  }
+  return data.ended;
+}
+
+/** Sign a person out everywhere, as a global administrator
+ * (`DELETE /v1/principals/{id}/sessions`, by Principal id); asks for a
+ * passkey. Answers how many sessions ended. */
+export async function endSessionsOf(id: string): Promise<number> {
+  const { data, error, response } = await api.DELETE("/v1/principals/{id}/sessions", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not end their sessions (${response.status})`);
+  }
+  return data.ended;
+}
+
 /**
  * Revoke any token issued in an org, as its admin
  * (`DELETE /v1/orgs/{org}/tokens/{id}`) — permanent, and

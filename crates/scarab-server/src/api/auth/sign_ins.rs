@@ -38,12 +38,13 @@ pub struct SignInDto {
     pub seq: i64,
     /// Unix ms. Of the last one, in a row that counts several.
     pub at: i64,
-    /// `signed_in`, `signed_out` or `refused`.
+    /// `signed_in`, `signed_out`, `refused`, or `ended`: somebody else ended the
+    /// session, or the person did from another one.
     pub kind: String,
     /// Absent when refused: nobody is known then.
     pub person: Option<PersonDto>,
-    /// The login provider's id. Absent on a sign-out: its sign-in has it,
-    /// under the same `session_hash`.
+    /// The login provider's id. Absent when a session ends: its sign-in has
+    /// it, under the same `session_hash`.
     pub provider: Option<String>,
     /// `browser`, or `api` (`POST /v1/auth/login`).
     pub login_kind: Option<String>,
@@ -56,6 +57,8 @@ pub struct SignInDto {
     pub count: i32,
     /// SHA-256 of the session id, as in the security event log.
     pub session_hash: Option<String>,
+    /// Who ended the session; only in an `ended` record.
+    pub ended_by: Option<PersonDto>,
 }
 
 /// A page of the log, newest first.
@@ -72,7 +75,7 @@ pub struct SignInsResponse {
     path = "/v1/sign-ins",
     params(
         ("person" = Option<String>, Query, description = "only this person's, by handle or id; accounts linked into theirs count"),
-        ("kind" = Option<String>, Query, description = "`signed_in`, `signed_out` or `refused`"),
+        ("kind" = Option<String>, Query, description = "`signed_in`, `signed_out`, `refused` or `ended`"),
         ("before" = Option<i64>, Query, description = "only rows with seq below this (paging)"),
         ("limit" = Option<u32>, Query, description = "page size (default 50, max 200)")
     ),
@@ -101,7 +104,7 @@ pub(crate) async fn sign_ins(
     }
     let kind = match q.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
         Some(k) => Some(SignInKind::parse(k).ok_or_else(|| {
-            ApiError::BadRequest("`kind` is signed_in, signed_out or refused".into())
+            ApiError::BadRequest("`kind` is signed_in, signed_out, refused or ended".into())
         })?),
         None => None,
     };
@@ -140,11 +143,12 @@ pub(crate) async fn sign_ins(
     };
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
-    let people = People::lookup(
-        identities,
-        rows.iter().filter_map(|r| r.principal_id.as_deref()),
-    )
-    .await;
+    let named: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| r.principal_id.iter().chain(&r.ended_by))
+        .map(String::as_str)
+        .collect();
+    let people = People::lookup(identities, named).await;
     Ok(Json(SignInsResponse {
         next_before: rows.last().filter(|_| more).map(|r| r.seq),
         sign_ins: rows
@@ -159,6 +163,7 @@ pub(crate) async fn sign_ins(
                 reason: r.reason,
                 count: r.count,
                 session_hash: r.session_hash,
+                ended_by: r.ended_by.as_deref().map(|id| people.person(id)),
             })
             .collect(),
     }))

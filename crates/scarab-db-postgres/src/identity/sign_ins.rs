@@ -1,28 +1,36 @@
 //! The sign-in log (`sign_ins`, migration 0178), and the writes that start
-//! and end a session with their row in it. The session does not wait on the
-//! log: a row that cannot be written undoes only itself.
+//! and end a session with their row in it. A sign-in and a sign-out do not
+//! wait on the log: a row that cannot be written undoes only itself. Ending
+//! somebody's sessions does: without its rows, no session ends.
 
 use async_trait::async_trait;
 use sqlx::postgres::PgRow;
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use scarab_identity::{
-    session_id_hash, IdentityError, LoginKind, Session, SignInFilter, SignInLog, SignInRecord,
+    session_id_hash, EndSessions, IdentityError, LoginKind, Session, SignInFilter, SignInLog,
+    SignInRecord,
 };
 
 use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
 use crate::{identity_err, PostgresDb};
 
-/// How long an append or the sweep may wait for a lock on the log. Each one
+/// How long an append or a sweep may wait for a lock on the log. Each one
 /// that waits holds a connection, and the pool has few.
-const LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '2s'";
+pub(super) const LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '2s'";
 
 async fn insert(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Result<(), sqlx::Error> {
     sqlx::query(LOCK_TIMEOUT).execute(&mut **tx).await?;
+    append(tx, row).await
+}
+
+/// [`insert`], in a transaction whose lock timeout is set.
+async fn append(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sign_ins
-             (at, kind, principal_id, provider, login_kind, reason, count, session_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             (at, kind, principal_id, provider, login_kind, reason, count, session_hash,
+              ended_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(row.at)
     .bind(&row.kind)
@@ -32,6 +40,7 @@ async fn insert(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Resul
     .bind(&row.reason)
     .bind(row.count)
     .bind(&row.session_hash)
+    .bind(&row.ended_by)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -117,6 +126,48 @@ pub(super) async fn end_session(pool: &PgPool, id: &str, now_ms: i64) -> Result<
             .map_err(identity_err)?;
     }
     tx.commit().await.map_err(identity_err)
+}
+
+/// Delete the live sessions `end` names, and append a row for each, in one
+/// transaction. An expired session is left to the sweep: it ended then, not
+/// now.
+pub(super) async fn end_sessions(
+    pool: &PgPool,
+    end: &EndSessions,
+    now_ms: i64,
+) -> Result<u64, IdentityError> {
+    let mut tx = pool.begin().await.map_err(identity_err)?;
+    sqlx::query(LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+    // Locked in one order, so that two of these at once do not wait for each
+    // other. The second finds the rows gone, and writes none about them.
+    let held = sqlx::query(
+        "SELECT id, principal->>'subject' AS principal_id, login_kind FROM sessions
+          WHERE principal->>'subject' = ANY($1) AND id IS DISTINCT FROM $2 AND expires_at > $3
+          ORDER BY id FOR UPDATE",
+    )
+    .bind(&end.of)
+    .bind(&end.keep)
+    .bind(now_ms)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(identity_err)?;
+    let ids: Vec<String> = held.iter().map(|row| row.get("id")).collect();
+    sqlx::query("DELETE FROM sessions WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+    for row in &held {
+        let login_kind = LoginKind::from_stored(&row.get::<String, _>("login_kind"));
+        let (id, who): (String, String) = (row.get("id"), row.get("principal_id"));
+        let ended = SignInRecord::ended(&id, &who, login_kind, &end.by, now_ms);
+        append(&mut tx, &ended).await.map_err(identity_err)?;
+    }
+    tx.commit().await.map_err(identity_err)?;
+    Ok(held.len() as u64)
 }
 
 #[async_trait]

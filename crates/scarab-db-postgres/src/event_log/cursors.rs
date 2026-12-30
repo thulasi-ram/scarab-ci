@@ -326,7 +326,7 @@ impl EventCursors {
 }
 
 pub(crate) const SIGN_IN_COLUMNS: &str =
-    "seq, at, kind, principal_id, provider, login_kind, reason, count, session_hash";
+    "seq, at, kind, principal_id, provider, login_kind, reason, count, session_hash, ended_by";
 
 pub(crate) fn sign_in_from_row(r: &PgRow) -> SignInRecord {
     SignInRecord {
@@ -339,5 +339,6 @@ pub(crate) fn sign_in_from_row(r: &PgRow) -> SignInRecord {
         reason: r.get("reason"),
         count: r.get("count"),
         session_hash: r.get("session_hash"),
+        ended_by: r.get("ended_by"),
     }
 }
