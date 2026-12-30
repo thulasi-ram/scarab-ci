@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-30
+
 ### Breaking changes
 
 - **`log_ttl_days` and `artifact_ttl_days` of a retention profile now delete logs and artifacts, those of old Runs too.** The
@@ -36,7 +38,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `CREATE INDEX CONCURRENTLY events_gate_approved_idx ON events (run_id) WHERE payload ? 'GateApproved';`
 - **To roll back to 0.33**, scale the servers to zero, back up the database and run `rollback/0184_revert.sql` and
   `rollback/0183_revert.sql`, in that order. 0183 deletes who ended a session from the sign-in records, and keeps every
-  `Idempotency-Key`. While servers of both versions run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
+  `Idempotency-Key`. When a client sends one again whose token 0.34 has deleted, 0.33 answers `idempotency_key_in_progress` each
+  time: use a new key. While servers of both versions run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
   0.33 ignores `log_ttl_days` and `artifact_ttl_days` of a retention profile. If a profile keeps logs or artifacts longer than the
   server's own periods, 0.33 deletes them for good within seconds of its start. So first set `SCARAB_RETENTION_LOG_DAYS` and
   `SCARAB_RETENTION_ARTIFACT_DAYS` to the longest period that any profile has, under `scarab.extraEnv` in the chart.
@@ -56,7 +59,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Expired sessions and old API tokens are deleted.** A session goes once it has expired, and an API token 30 days after it
   expired or was revoked. Their rows stayed in the database for good. An `Idempotency-Key` mints no
-  second token for 400 days, also when its token was deleted. It was good for ever before.
+  second token for 400 days, also when its token was deleted. It was good for ever before. A Run or a Gate decision made
+  with a token now keeps the token's name. One from before the upgrade shows only the id once its token is deleted.
 - **Sent messages of old Runs are deleted.** The server keeps a row for each Step it launches and each status it posts. A
   row now goes 90 days after its Run ended, if the message was sent. The failed status of a refused Run stays, because
   the server reads it again. The first pass after the upgrade deletes all that are due.
@@ -6454,7 +6458,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...v0.32.0

@@ -5286,7 +5286,10 @@ export interface components {
             token_id: string;
             /** @description `issued` (an API token) or `oauth` (a token granted to an app). */
             token_kind: string;
-            /** @description The token's name, while the token is on record. */
+            /**
+             * @description The token's name. A write made before 0.34 did not record it: there it is
+             *     absent once the token is deleted, 30 days after it ended.
+             */
             token_name?: string | null;
         };
         /** @description One Diagnosis, with what the forge says of it now when it is open. */

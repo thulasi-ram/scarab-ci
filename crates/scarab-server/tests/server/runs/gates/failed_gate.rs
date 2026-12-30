@@ -56,6 +56,7 @@ async fn the_runs_list_and_the_run_page_name_the_gate_that_stopped_a_run() {
     let by_agent = at_gate(&w, "acme", "web", "plain", "bump deps").await;
     let trail = DelegationTrail {
         token_id: "tok-oauth".into(),
+        token_name: None,
         token_kind: "oauth".into(),
         oauth_client: Some("claude.ai".into()),
         plugin_installation: Some("inst-gone".into()),

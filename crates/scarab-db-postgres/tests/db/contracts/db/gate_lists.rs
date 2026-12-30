@@ -229,6 +229,7 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     // untenanted Run.
     let trail = DelegationTrail {
         token_id: "tok-1".into(),
+        token_name: None,
         token_kind: "oauth".into(),
         oauth_client: Some("claude.ai".into()),
         plugin_installation: Some("inst-1".into()),

@@ -216,6 +216,7 @@ async fn confirm(h: &Harness, s: &Sess, soft: &mut SoftPasskey, id: &str) -> (St
 fn trail(id: &str) -> Option<DelegationTrail> {
     Some(DelegationTrail {
         token_id: id.into(),
+        token_name: Some(format!("ci-{id}")),
         token_kind: "issued".into(),
         oauth_client: None,
         plugin_installation: None,

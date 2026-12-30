@@ -178,6 +178,7 @@ impl Caller {
             .as_ref()
             .map(|token| scarab_engine::DelegationTrail {
                 token_id: token.id.clone(),
+                token_name: Some(token.name.clone()),
                 token_kind: token.kind.as_str().to_string(),
                 oauth_client: token.oauth_client.clone(),
                 plugin_installation: self.plugin_installation.clone(),

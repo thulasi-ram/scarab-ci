@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.33.0"
+    "version": "0.34.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -17261,7 +17261,7 @@
               "string",
               "null"
             ],
-            "description": "The token's name, while the token is on record."
+            "description": "The token's name. A write made before 0.34 did not record it: there it is\nabsent once the token is deleted, 30 days after it ended."
           }
         }
       },

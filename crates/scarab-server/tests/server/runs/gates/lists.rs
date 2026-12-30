@@ -444,6 +444,7 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
             reason: "the docs build is red",
             via: Some(DelegationTrail {
                 token_id: "tok-oauth".into(),
+                token_name: None,
                 token_kind: "oauth".into(),
                 oauth_client: Some("claude.ai".into()),
                 plugin_installation: Some("inst-removed".into()),
@@ -584,6 +585,14 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(resolution["passed"], false, "{resolution}");
     assert_eq!(resolution["by"], "amy", "{resolution}");
     assert_eq!(resolution["via"]["token_name"], "ci-bot", "{resolution}");
+
+    // The record keeps the name when the sweep has deleted the expired token.
+    let later = w.h.now().await + 31 * DAY;
+    let deleted = w.h.tokens.delete_ended_tokens(later, 0, 10).await;
+    assert_eq!(deleted.unwrap(), 1);
+    let (_, page) = w.h.cookie("GET", "/v1/gates/failed", None, &bob).await;
+    let g = row(&page, &deploy);
+    assert_eq!(g["via"]["token_name"], "ci-bot", "{g}");
 }
 
 /// A gate nobody released within its `gate.expires_after` is listed with

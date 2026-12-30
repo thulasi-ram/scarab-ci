@@ -544,6 +544,7 @@ async fn a_delegated_call_acts_as_its_caller_and_is_journaled() {
     assert_eq!(by.as_deref(), Some("amy"));
     let via = via.as_ref().expect("a delegated write records its trail");
     assert_eq!(via.token_id, "t-amy");
+    assert_eq!(via.token_name.as_ref(), Some(&token.name));
     assert_eq!(via.token_kind, "oauth");
     assert_eq!(via.plugin_installation.as_deref(), Some(w.mcp.id.as_str()));
     assert_eq!(via.oauth_client, token.oauth_client);

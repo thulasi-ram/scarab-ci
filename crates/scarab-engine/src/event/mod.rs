@@ -40,6 +40,10 @@ pub struct EventKind {
 pub struct DelegationTrail {
     /// The PrincipalToken's row id. Never the secret.
     pub token_id: String,
+    /// The PrincipalToken's name when it was used. Its row is deleted 30 days after
+    /// it ended, and this record stays. Absent on events from before 0.34.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_name: Option<String>,
     /// The PrincipalToken's kind: `issued` or `oauth`. Text, so a binary that
     /// predates a kind still reads the event.
     pub token_kind: String,
@@ -760,7 +764,7 @@ mod tests {
                 #[serde(default)]
                 by: Option<String>,
                 #[serde(default)]
-                via: Option<DelegationTrail>,
+                via: Option<Box<DelegationTrail>>,
             },
             Raw(serde_json::Value),
         }
