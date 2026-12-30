@@ -699,7 +699,7 @@ made with a deleted token still has the token's id, and no longer its name.
 ### How long Runs are kept
 
 A Run is kept for good, with its Steps and its events. Its logs, artifacts and step outputs are deleted after
-their own periods. The database grows with every Run.
+their own periods, which a [retention profile](#retention-profiles) can change. The database grows with every Run.
 
 The same retention pass deletes one thing of an old Run: the messages with which one part of the server asked
 another to launch a Step or to post a status, 90 days after the Run ended. Three kinds stay: a message that was not
@@ -716,7 +716,8 @@ run expiry (report): 38104 Runs ended so far, the first on 2026-10-17. Tables wi
   deletes Runs.
 - **would stay**: a Deploy Run, a Run in which somebody approved a Gate, a Run of a fork that somebody approved, and
   a Run with pinned snapshots. A Run with more than one reason is counted under the first.
-- **wait until their files are deleted**: the Run still has logs, artifacts or step outputs.
+- **wait until their files are deleted**: the Run still has logs, artifacts or step outputs. A Run whose retention
+  profile keeps its logs or artifacts for longer than `retention.runDays` is counted here until they are gone.
 
 While no Run is old enough, the first line gives the day on which the first one will be. To see the split sooner, set
 `retention.runDays` (`SCARAB_RETENTION_RUN_DAYS`, default 400) to a lower number, such as 30. The next report comes
@@ -728,6 +729,68 @@ be counted, the second is still there, and the next try is a day later. The repl
 report has its numbers as metrics until it restarts: `scarab_run_expiry_past_ttl_runs`,
 `scarab_run_expiry_ready_runs`, `scarab_run_expiry_kept_runs`, `scarab_run_expiry_waiting_runs` and
 `scarab_run_expiry_table_bytes`. `scarab_run_expiry_mode` names the mode in its `mode` label.
+
+### Retention profiles
+
+The logs of a Run are deleted 30 days after it ended and its artifacts after 90, unless
+`SCARAB_RETENTION_LOG_DAYS` or `SCARAB_RETENTION_ARTIFACT_DAYS` says otherwise. For other periods in some
+Pipelines, define named profiles in a file:
+
+```yaml
+profiles:
+  - name: ci
+    default: true
+    log_ttl_days: 14
+  - name: audit
+    log_ttl_days: 365
+    artifact_ttl_days: 365
+```
+
+A Pipeline names one at the top of its file, and it applies to the whole Run:
+
+```yaml
+retention_profile: audit
+```
+
+| Field | Days that a Run keeps | Without it |
+|---|---|---|
+| `log_ttl_days` | its logs | `SCARAB_RETENTION_LOG_DAYS` |
+| `artifact_ttl_days` | its artifacts | `SCARAB_RETENTION_ARTIFACT_DAYS` |
+| `pack_ttl_days` | its [step outputs](#what-the-data-depot-keeps) | `SCARAB_RETENTION_PACK_DAYS` |
+| `workspace_ttl_days` | not a period of its own: `pack_ttl_days` cannot be lower | `SCARAB_RETENTION_WORKSPACE_DAYS` |
+
+A Run that names no profile gets the one with `default: true`. So does a Run whose profile is no longer in the
+file. Without a default profile the server's own periods apply to both. The days count from the end of the Run, and a
+Rerun starts them again for the files that the Run still has. **A Rerun of a Run whose logs were deleted stores no logs.**
+The server's log has a line for each Run whose logs or artifacts it deletes, with the profile that the Run names and the
+days that applied, so a misspelled name shows there.
+
+The chart has no value for the file. Put it in a ConfigMap, mount that, and name the path:
+
+```yaml
+extraVolumes:
+  - name: retention
+    configMap: { name: scarab-retention }
+extraVolumeMounts:
+  - name: retention
+    mountPath: /etc/scarab-retention
+    readOnly: true
+scarab:
+  extraEnv:
+    SCARAB_RETENTION_CONFIG_FILE: /etc/scarab-retention/retention.yaml
+```
+
+The server reads the file when it starts, so restart it after a change. It does not start with a file that it
+cannot use, such as one with `log_ttl_days: 0`, and names the field.
+
+**A change applies to old Runs too.** When you shorten a period, or remove a profile that had a longer one, the logs
+or artifacts that are now too old are deleted from the next start on: those of up to 100 Runs at once, and of up to
+100 more in each later pass, 5 minutes or longer apart. This cannot be undone, and pinned snapshots do not hold
+logs or artifacts. For each profile that deletes sooner than the server's own periods, the server logs a warning at start:
+
+```
+retention profile `ci` deletes sooner than the server's own period: logs 14d after the Run ended instead of 30d (log_ttl_days). This applies to all Runs that name it, and all that name no profile or one that is not in the file, old ones too.
+```
 
 ### Appearance
 
@@ -818,7 +881,7 @@ a Run saves them again, and `workspace.blobAuthz` changes its default from `log`
 
 The Depot stores the output of every step in packs in the bucket, with a record in Postgres. Both
 stay for `SCARAB_RETENTION_PACK_DAYS` after the Run ends (14 days by default, or what the Run's
-retention profile says). `retention.depotExpiry` says what the server does after that:
+[retention profile](#retention-profiles) says). `retention.depotExpiry` says what the server does after that:
 
 | Value | What it does |
 |-------|--------------|

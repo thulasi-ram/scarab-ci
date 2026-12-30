@@ -11,6 +11,9 @@ pub use crate::executor::{
 mod concurrency;
 pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 
+mod retention_periods;
+pub use retention_periods::{DueFiles, RetentionPeriods};
+
 mod uploads;
 pub use uploads::{
     Claim, Inserted, RunFileRoot, RunFileStore, SignedInVia, Upload, UploadOwner, UploadStore,
@@ -1720,12 +1723,17 @@ pub trait RetentionStore: Send + Sync {
         limit: u32,
     ) -> Result<OutboxPrune, DbError>;
 
-    /// Runs that still hold log chunks, are TERMINAL, and settled before
-    /// `cutoff` — the retention sweeper's work list (ADR-0050). Lifecycle-keyed
-    /// by contract: a non-terminal run (including one suspended on a gate for
-    /// weeks) is NEVER returned, regardless of age.
-    async fn prunable_log_runs(&self, cutoff: Timestamp, limit: u32)
-        -> Result<Vec<RunId>, DbError>;
+    /// Runs that still hold log chunks and are due: they ended their own period
+    /// of `periods` or longer before `now`, or before the store's own clock when
+    /// that says less. The retention sweeper's work list (ADR-0050). A Run that is
+    /// not due takes no place in `limit`. A Run that has not ended (including one
+    /// suspended on a gate for weeks) is NEVER returned, regardless of age.
+    async fn prunable_log_runs(
+        &self,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError>;
 
     /// The status and last status-change time of each of `runs` that exists
     /// in this database, in no particular order. An id this database does not
@@ -1740,8 +1748,18 @@ pub trait RetentionStore: Send + Sync {
     /// rows), delete its index rows, and note the run for a second delete
     /// of its bodies later. A late fenced append is refused by the
     /// tombstone, and no new stream row is made for the run. The caller
-    /// deletes the bodies by prefix `logs/{run}/` after it.
-    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError>;
+    /// deletes the bodies it returns after it.
+    ///
+    /// `None`, and nothing is written, when the run is no longer due by
+    /// `now` and `periods` as [`prunable_log_runs`](Self::prunable_log_runs)
+    /// has it: a Rerun can reopen a run after it was listed. The run's row is
+    /// locked first, so a Rerun waits for this or this sees the Rerun.
+    async fn prune_log_run(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError>;
 
     /// Runs whose log index was pruned before `before` and whose bodies are
     /// due their second delete by prefix (a writer refused after its PUT
@@ -1755,16 +1773,31 @@ pub trait RetentionStore: Send + Sync {
     /// The second delete of `run`'s bodies is done.
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError>;
 
-    /// Runs that still hold artifacts, are TERMINAL, and settled before
-    /// `cutoff` — the artifact class's sweep list (ADR-0050/0052).
+    /// Runs that still hold artifacts and are due, as for
+    /// [`prunable_log_runs`](Self::prunable_log_runs) (ADR-0050/0052).
     async fn prunable_artifact_runs(
         &self,
-        cutoff: Timestamp,
+        now: Timestamp,
+        periods: &RetentionPeriods,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError>;
 
-    /// Drop a run's artifact metadata (blobs deleted from the store first).
-    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError>;
+    /// The artifacts of `run`, `None` when it is no longer due, checked and
+    /// locked as in [`prune_log_run`](Self::prune_log_run). Deletes nothing.
+    async fn artifacts_due(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError>;
+
+    /// Drop the metadata of `run`'s artifacts at `object_keys`, once the store
+    /// has deleted those. An artifact that a later Attempt published stays.
+    async fn delete_artifacts_of_run(
+        &self,
+        run: &RunId,
+        object_keys: &[String],
+    ) -> Result<(), DbError>;
 
     /// The workspace-CAS **mark set** roots (ADR-0050): the output snapshots
     /// of every step of every non-terminal run, plus terminal runs that

@@ -603,7 +603,7 @@ impl K8sExecutor {
     }
 
     /// Tar `/scarab/artifacts` out of the egress container, filter by the
-    /// step's authored globs, upload each file as `artifacts/{run}/{name}`,
+    /// step's authored globs, upload each file under its [`artifact_key`],
     /// and record the metadata on the Pod (ADR-0052).
     async fn harvest_artifacts(
         &self,
@@ -712,7 +712,7 @@ impl K8sExecutor {
                         continue;
                     }
                 };
-                let key = format!("artifacts/{run}/{rel}");
+                let key = artifact_key(&run, name, &rel);
                 store
                     .put(&key, bytes.clone())
                     .await
@@ -765,6 +765,16 @@ fn declared_artifact_globs(pod: &Pod) -> Option<Vec<String>> {
         .filter(|globs| !globs.is_empty())
 }
 
+/// Where the file `rel` that Pod `pod` of `run` published is stored. The hash that
+/// ends the Pod's name is the Attempt's own ([`pod_name_for`]). Without it an Attempt
+/// would write over the file of the one before, and the retention sweep could delete
+/// what a Rerun has just stored. Not the whole name: the keys of all files go into
+/// one annotation of the Pod, and Kubernetes allows 256 KiB for all of them.
+fn artifact_key(run: &str, pod: &str, rel: &str) -> String {
+    let attempt = pod.rsplit('-').next().unwrap_or(pod);
+    format!("artifacts/{run}/{attempt}/{rel}")
+}
+
 /// A pragmatic content type from the artifact's extension.
 fn content_type_of(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or_default() {
@@ -815,4 +825,22 @@ pub(crate) fn inherited_paths(
                  control-plane/pod skew; draining without it would publish the Run's file input"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kills: an artifact key that two Attempts of a Step, or two Steps, share; and
+    /// one that grows with the Step's name.
+    #[test]
+    fn each_attempt_stores_its_artifacts_under_keys_of_its_own() {
+        let key = |step: &str, attempt: &str| {
+            artifact_key("r", &pod_name_for("r", step, attempt), "report.html")
+        };
+        assert_ne!(key("build", "a1"), key("build", "a2"));
+        assert_ne!(key("build", "a1"), key("test", "a1"));
+        let long = key("a-step-whose-name-is-much-longer-than-most", "a1");
+        assert_eq!(long.len(), "artifacts/r/01234567/report.html".len());
+    }
 }

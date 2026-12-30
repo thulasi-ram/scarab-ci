@@ -20,6 +20,15 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
+- **`log_ttl_days` and `artifact_ttl_days` of a retention profile now delete logs and artifacts, those of old Runs too.** The
+  two fields had no effect before. If a profile sets one of them lower than your `SCARAB_RETENTION_LOG_DAYS` (default 30) or
+  `SCARAB_RETENTION_ARTIFACT_DAYS` (default 90), the new server deletes what is past the lower period. The first
+  pass can come within seconds of its start and deletes the logs of up to 100 Runs and the artifacts of up to 100. Each later
+  pass, 5 minutes or longer after the one before, deletes as many again. **This cannot be undone.** A profile with
+  `default: true` applies also to every Run that names no profile, or one that is not in the file. Before you upgrade, look
+  at both fields of each profile in the file that `SCARAB_RETENTION_CONFIG_FILE` names, and remove those you do not want. A
+  `0` in one of them now stops the server at its start. If you do not set that variable, nothing changes.
+  A Rerun of a Run whose logs were deleted stores no logs, as before.
 - **The first start builds an index on the `events` table.** The build reads the whole table twice and waits for
   transactions that were open before it, such as a running `pg_dump`. With `strategy.type: Recreate`, the chart's default, no
   server runs while it builds. The startup probe allows 30 minutes, then the Pod starts again and the build with it. If
@@ -28,6 +37,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **To roll back to 0.33**, scale the servers to zero, back up the database and run `rollback/0184_revert.sql` and
   `rollback/0183_revert.sql`, in that order. 0183 deletes who ended a session from the sign-in records, and keeps every
   `Idempotency-Key`. While servers of both versions run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
+  0.33 ignores `log_ttl_days` and `artifact_ttl_days` of a retention profile. If a profile keeps logs or artifacts longer than the
+  server's own periods, 0.33 deletes them for good within seconds of its start. So first set `SCARAB_RETENTION_LOG_DAYS` and
+  `SCARAB_RETENTION_ARTIFACT_DAYS` to the longest period that any profile has, under `scarab.extraEnv` in the chart.
 
 ### Features
 
@@ -51,6 +63,15 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **The log and artifact periods of a retention profile work.** `log_ttl_days` and `artifact_ttl_days` were read and then
+  ignored, so every Run kept its logs and artifacts for the server's own periods. A longer period now keeps them for longer, and a
+  shorter one deletes them sooner. At start the server warns of each profile that deletes sooner than its own periods. See
+  [Retention profiles](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#retention-profiles).
+- **A Rerun that comes before the retention sweep reaches its Run keeps the Run's logs and artifacts.** The sweep listed up to
+  100 old Runs and then deleted their files one Run after the other. A Run that was reopened in between lost them, those of
+  the new Attempt too. This holds once no 0.33 server runs any more.
+- **An artifact no longer replaces one of the same name** from an earlier Attempt or from another Step of the Run. The Run page
+  listed both, and both downloads gave the newer file. Artifacts stored before the upgrade stay as they are.
 - **The next Step no longer sometimes starts 30 seconds late.** After a Step's files were saved, the server could ask the
   Pod's workspace sidecar to stop a second time, just after it had stopped. The refusal counted as a failed poll, and the
   Step's end was then noticed only 30 seconds later.

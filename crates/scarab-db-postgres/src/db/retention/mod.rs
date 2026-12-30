@@ -1,12 +1,62 @@
 //! `impl RetentionStore for PostgresDb`: the retention sweeps' work lists
 //! and deletes, and snapshot pins.
 
-use scarab_engine::ports::OutboxPrune;
+use scarab_engine::ports::{DueFiles, OutboxPrune, RetentionPeriods};
 use scarab_engine::stores::RetentionStore;
 
 use crate::*;
 
 pub mod run_expiry;
+
+impl PostgresDb {
+    /// The Runs that `statement` of [`sql::retention`] finds.
+    async fn runs_due(
+        &self,
+        statement: &'static str,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        let (profiles, kept_ms): (Vec<&str>, Vec<i64>) = periods
+            .by_profile
+            .iter()
+            .map(|(profile, ms)| (profile.as_str(), *ms))
+            .unzip();
+        let runs: Vec<String> = sqlx::query_scalar(statement)
+            .bind(now.0)
+            .bind(periods.shortest())
+            .bind(periods.longest())
+            .bind(profiles)
+            .bind(kept_ms)
+            .bind(periods.default_ms)
+            .bind(i64::from(limit))
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(runs.into_iter().map(RunId).collect())
+    }
+
+    /// A transaction that holds the row of `run`, and its files with no keys yet,
+    /// when the Run has ended and its period is over. The lock comes first, as an
+    /// intervention takes that row first too.
+    async fn begin_if_due(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<(sqlx::Transaction<'static, sqlx::Postgres>, DueFiles)>, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let ended = sqlx::query(sql::retention::LOCK_ENDED_RUN)
+            .bind(&run.0)
+            .bind(now.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let files = ended
+            .and_then(|r| periods.files_due(r.get("profile"), r.get("ended_at"), r.get("clock")));
+        Ok(files.map(|files| (tx, files)))
+    }
+}
 
 #[async_trait]
 impl RetentionStore for PostgresDb {
@@ -42,30 +92,42 @@ impl RetentionStore for PostgresDb {
 
     async fn prunable_artifact_runs(
         &self,
-        cutoff: Timestamp,
+        now: Timestamp,
+        periods: &RetentionPeriods,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT r.id FROM runs r
-             JOIN artifacts a ON a.run_id = r.id
-             WHERE r.status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
-               AND r.updated_at < $1
-             LIMIT $2",
-        )
-        .bind(cutoff.0)
-        .bind(limit as i64)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| RunId(r.get::<String, _>("id")))
-            .collect())
+        self.runs_due(sql::retention::ARTIFACTS_DUE, now, periods, limit)
+            .await
     }
 
-    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM artifacts WHERE run_id = $1")
+    async fn artifacts_due(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError> {
+        let Some((mut tx, mut files)) = self.begin_if_due(run, now, periods).await? else {
+            return Ok(None);
+        };
+        // Attempts of 0.33 and before share a key when the name is the same.
+        files.object_keys =
+            sqlx::query_scalar("SELECT DISTINCT object_key FROM artifacts WHERE run_id = $1")
+                .bind(&run.0)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(files))
+    }
+
+    async fn delete_artifacts_of_run(
+        &self,
+        run: &RunId,
+        object_keys: &[String],
+    ) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM artifacts WHERE run_id = $1 AND object_key = ANY($2)")
             .bind(&run.0)
+            .bind(object_keys)
             .execute(self.pool())
             .await
             .map_err(db_err)?;
@@ -74,25 +136,12 @@ impl RetentionStore for PostgresDb {
 
     async fn prunable_log_runs(
         &self,
-        cutoff: Timestamp,
+        now: Timestamp,
+        periods: &RetentionPeriods,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT r.id FROM runs r
-             JOIN log_chunks lc ON lc.run_id = r.id
-             WHERE r.status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
-               AND r.updated_at < $1
-             LIMIT $2",
-        )
-        .bind(cutoff.0)
-        .bind(limit as i64)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| RunId(r.get::<String, _>("id")))
-            .collect())
+        self.runs_due(sql::retention::LOGS_DUE, now, periods, limit)
+            .await
     }
 
     async fn run_settlements(
@@ -119,8 +168,15 @@ impl RetentionStore for PostgresDb {
             .collect()
     }
 
-    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
-        let mut tx = self.pool().begin().await.map_err(db_err)?;
+    async fn prune_log_run(
+        &self,
+        run: &RunId,
+        now: Timestamp,
+        periods: &RetentionPeriods,
+    ) -> Result<Option<DueFiles>, DbError> {
+        let Some((mut tx, mut files)) = self.begin_if_due(run, now, periods).await? else {
+            return Ok(None);
+        };
         // Tombstone every stream of the run, including one that has rows but
         // no `log_streams` row yet (stored before 0.7): a late fenced append
         // locks this row and is refused.
@@ -156,11 +212,14 @@ impl RetentionStore for PostgresDb {
                 .await
                 .map_err(db_err)?;
         }
-        sqlx::query("DELETE FROM log_chunks WHERE run_id = $1")
-            .bind(&run.0)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        // A marker's row has no body.
+        let bodies: Vec<Option<String>> =
+            sqlx::query_scalar("DELETE FROM log_chunks WHERE run_id = $1 RETURNING object_key")
+                .bind(&run.0)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        files.object_keys = bodies.into_iter().flatten().collect();
         sqlx::query(
             "INSERT INTO log_prune_pending (run_id, pruned_at) VALUES ($1, $2)
              ON CONFLICT (run_id) DO UPDATE SET pruned_at = $2",
@@ -171,7 +230,7 @@ impl RetentionStore for PostgresDb {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
-        Ok(())
+        Ok(Some(files))
     }
 
     async fn log_runs_to_redelete(

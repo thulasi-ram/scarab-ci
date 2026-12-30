@@ -5,13 +5,19 @@
 //! untouchable regardless of age. Run metadata (state row, event log) is
 //! retained for audit even after its blobs are pruned.
 //!
-//! Deletion order is bodies-then-index (at-least-once): a crash between the
-//! two leaves the index behind, and the next sweep retries. Artifacts join
-//! this sweeper when the artifact store lands (ADR-0052).
+//! A Rerun can reopen a Run after the sweep listed it. So each Run is looked at
+//! again with its row locked, which a Rerun waits for, and only the objects listed
+//! under that lock are deleted. An Attempt of a Rerun right after it writes to
+//! other keys, as the Attempt is part of each.
+//!
+//! Artifacts go before their index (at-least-once): a crash between the two
+//! leaves the index behind, and the next sweep retries. Logs go after theirs, and
+//! once more by prefix on a later pass.
 
 use std::sync::Arc;
 
-use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
+use scarab_engine::ports::RetentionPeriods;
+use scarab_engine::stores::{LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
@@ -32,13 +38,13 @@ mod uploads;
 pub use uploads::{sweep_uploads, UPLOAD_SWEEP_BATCH};
 
 /// The per-class TTLs (ADR-0030 defaults; env-overridable, ADR-0048).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RetentionConfig {
-    /// How long a terminal run's LOGS are kept, in milliseconds.
-    pub log_ttl_ms: i64,
-    /// How long a terminal run's ARTIFACTS are kept, in milliseconds
-    /// (ADR-0052: independent class, ~90d default).
-    pub artifact_ttl_ms: i64,
+    /// How long a terminal run's LOGS are kept.
+    pub logs: RetentionPeriods,
+    /// How long a terminal run's ARTIFACTS are kept (ADR-0052: independent
+    /// class, ~90d default).
+    pub artifacts: RetentionPeriods,
     /// How long a webhook delivery and its recorded outcomes are kept, in
     /// milliseconds (ADR-0083 §8; 30d default, never under 7d).
     pub webhook_delivery_ttl_ms: i64,
@@ -50,14 +56,15 @@ pub const RETENTION_LEASE_TTL_MS: i64 = 5 * 60 * 1000;
 /// Runs pruned per sweep pass — bounds one pass's work; the loop catches up.
 const SWEEP_BATCH: u32 = 100;
 
-/// One sweep pass. Returns the number of runs whose logs were pruned.
+/// One sweep pass. Returns the number of runs whose logs were pruned and of those
+/// whose artifacts were, added up.
 /// A non-leader replica returns 0 without touching anything.
 pub async fn sweep_retention(
-    db: &(impl LeaseStore + RetentionStore + EvidenceStore + ?Sized),
+    db: &(impl LeaseStore + RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     clock: &Arc<dyn scarab_engine::Clock>,
     owner: &str,
-    cfg: RetentionConfig,
+    cfg: &RetentionConfig,
 ) -> Result<u32, String> {
     // Leader gate (like admission): only the lease holder sweeps.
     let lease = db
@@ -69,36 +76,23 @@ pub async fn sweep_retention(
     }
 
     let now = clock.now().await;
-    let cutoff = Timestamp(now.0 - cfg.log_ttl_ms);
     let runs = db
-        .prunable_log_runs(cutoff, SWEEP_BATCH)
+        .prunable_log_runs(now, &cfg.logs, SWEEP_BATCH)
         .await
         .map_err(|e| e.to_string())?;
     let mut pruned = 0u32;
     for run in runs {
-        prune_run_logs(db, store, &run, now).await?;
-        pruned += 1;
+        pruned += u32::from(prune_run_logs(db, store, &run, now, &cfg.logs).await?);
     }
     redelete_pruned_logs(db, store, now).await?;
 
-    // The artifact class (ADR-0052): same lifecycle key, its own TTL.
-    let cutoff = Timestamp(now.0 - cfg.artifact_ttl_ms);
+    // The artifact class (ADR-0052): same lifecycle key, its own periods.
     let runs = db
-        .prunable_artifact_runs(cutoff, SWEEP_BATCH)
+        .prunable_artifact_runs(now, &cfg.artifacts, SWEEP_BATCH)
         .await
         .map_err(|e| e.to_string())?;
     for run in runs {
-        let artifacts = db.artifacts_of_run(&run).await.map_err(|e| e.to_string())?;
-        for a in &artifacts {
-            if let Err(e) = store.delete(&a.meta.object_key).await {
-                return Err(format!("delete {}: {e}", a.meta.object_key));
-            }
-        }
-        db.delete_artifacts_of_run(&run)
-            .await
-            .map_err(|e| e.to_string())?;
-        tracing::info!(run = %run.0, artifacts = artifacts.len(), "retention: pruned run artifacts");
-        pruned += 1;
+        pruned += u32::from(prune_run_artifacts(db, store, &run, now, &cfg.artifacts).await?);
     }
     Ok(pruned)
 }
@@ -472,46 +466,82 @@ pub struct StepUpStores {
 
 /// Prune one run's logs: in one transaction the store tombstones every
 /// stream of the run (a late append is refused), purges its units' value
-/// ledgers and deletes its index; then the bodies are deleted by prefix
-/// `logs/{run}/`. A writer refused after its PUT can leave a body behind
-/// that delete, so the prefix is deleted once more on a later pass
-/// ([`redelete_pruned_logs`]).
+/// ledgers and deletes its index; then the bodies that the index named are
+/// deleted. A writer refused after its PUT can leave a body that no index
+/// names, so the prefix `logs/{run}/` is deleted on a later pass
+/// ([`redelete_pruned_logs`]). `false`, and nothing is deleted, when the run is
+/// no longer due.
 async fn prune_run_logs(
     db: &(impl RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     run: &RunId,
     now: Timestamp,
-) -> Result<(), String> {
-    db.prune_log_run(run, now)
-        .await
-        .map_err(|e| e.to_string())?;
-    let blobs = delete_log_prefix(store, run).await?;
-    tracing::info!(run = %run.0, blobs, "retention: pruned run logs (metadata retained)");
-    Ok(())
+    periods: &RetentionPeriods,
+) -> Result<bool, String> {
+    let files = db.prune_log_run(run, now, periods).await;
+    let Some(files) = files.map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    delete_objects(store, run, &files.object_keys).await?;
+    tracing::info!(
+        run = %run.0,
+        blobs = files.object_keys.len(),
+        profile = files.profile.as_deref(),
+        kept_days = files.kept_days(),
+        "retention: pruned run logs (metadata retained)"
+    );
+    Ok(true)
 }
 
-/// Delete every object under `logs/{run}/`; returns how many.
-async fn delete_log_prefix(store: &Arc<dyn ObjectStore>, run: &RunId) -> Result<usize, String> {
-    let prefix = format!("logs/{}/", run.0);
-    let objects = store
-        .list_objects(&prefix)
+/// Prune one run's artifacts, the objects first. `false`, and nothing is
+/// deleted, when the run is no longer due.
+async fn prune_run_artifacts(
+    db: &(impl RetentionStore + ?Sized),
+    store: &Arc<dyn ObjectStore>,
+    run: &RunId,
+    now: Timestamp,
+    periods: &RetentionPeriods,
+) -> Result<bool, String> {
+    let files = db.artifacts_due(run, now, periods).await;
+    let Some(files) = files.map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    delete_objects(store, run, &files.object_keys).await?;
+    db.delete_artifacts_of_run(run, &files.object_keys)
         .await
-        .map_err(|e| format!("list {prefix}: {e}"))?;
-    for o in &objects {
-        if let Err(e) = store.delete(&o.key).await {
-            tracing::warn!(run = %run.0, key = %o.key, error = %e, "retention: blob delete failed (will re-sweep)");
-            return Err(format!("delete {}: {e}", o.key));
+        .map_err(|e| e.to_string())?;
+    tracing::info!(
+        run = %run.0,
+        artifacts = files.object_keys.len(),
+        profile = files.profile.as_deref(),
+        kept_days = files.kept_days(),
+        "retention: pruned run artifacts"
+    );
+    Ok(true)
+}
+
+async fn delete_objects(
+    store: &Arc<dyn ObjectStore>,
+    run: &RunId,
+    keys: &[String],
+) -> Result<(), String> {
+    for key in keys {
+        if let Err(e) = store.delete(key).await {
+            tracing::warn!(run = %run.0, key = %key, error = %e, "retention: blob delete failed (will re-sweep)");
+            return Err(format!("delete {key}: {e}"));
         }
     }
-    Ok(objects.len())
+    Ok(())
 }
 
 /// How long after a run's log index is pruned its bodies are deleted by
 /// prefix a second time.
 const REDELETE_AFTER_MS: i64 = 10 * 60 * 1000;
 
-/// The second delete by prefix of runs pruned more than
-/// [`REDELETE_AFTER_MS`] ago.
+/// The second delete of the bodies of runs pruned more than
+/// [`REDELETE_AFTER_MS`] ago, everything under `logs/{run}/`. That holds nothing a
+/// Rerun stored meanwhile, only because a run whose log was pruned takes no new
+/// stream. If it ever does, this must be limited to the streams that were pruned.
 async fn redelete_pruned_logs(
     db: &(impl RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
@@ -522,7 +552,11 @@ async fn redelete_pruned_logs(
         .await
         .map_err(|e| e.to_string())?;
     for run in runs {
-        delete_log_prefix(store, &run).await?;
+        let prefix = format!("logs/{}/", run.0);
+        let bodies = store.list_objects(&prefix).await;
+        let bodies = bodies.map_err(|e| format!("list {prefix}: {e}"))?;
+        let keys: Vec<String> = bodies.into_iter().map(|body| body.key).collect();
+        delete_objects(store, &run, &keys).await?;
         db.forget_log_run_redelete(&run)
             .await
             .map_err(|e| e.to_string())?;
@@ -1257,7 +1291,7 @@ impl Sweeper {
             let mut orphans = OrphanedConnectionSecrets::default();
             let mut app_orphans = OrphanedAppSecrets::default();
             loop {
-                match sweep_retention(db.as_ref(), &store, &clock, &owner, cfg).await {
+                match sweep_retention(db.as_ref(), &store, &clock, &owner, &cfg).await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
                     Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),

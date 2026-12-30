@@ -705,6 +705,24 @@ contract_test!(
     an_ended_attempt_with_no_ledger_is_pending
 );
 
+/// The run `lr` ends and its log, one body at `k`, is pruned. Returns when, on a
+/// clock ahead of the store's.
+async fn end_and_prune(db: &dyn Db) -> Timestamp {
+    let run = RunId("lr".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for (from, to) in [
+        (RunStatus::Pending, RunStatus::Running),
+        (RunStatus::Running, RunStatus::Succeeded),
+    ] {
+        db.record_transition(&run, from, to).await.unwrap();
+    }
+    let at = Timestamp(now_ms() + 60_000);
+    let at_once = scarab_engine::ports::RetentionPeriods::flat(0);
+    let pruned = db.prune_log_run(&run, at, &at_once).await.unwrap();
+    assert_eq!(pruned.expect("the run is due").object_keys, ["k"]);
+    at
+}
+
 /// 3.3: retention tombstones every stream of the run and purges its units
 /// in one transaction; a late append is refused. Kills: a tombstone missing
 /// (a late writer recreates the stream).
@@ -718,7 +736,7 @@ async fn retention_tombstones_streams_and_refuses_late_appends(db: &dyn Db) {
     db.append_log_row(&s, &NewLogRow::output(body("k", 3), 1), &w, Timestamp(1))
         .await
         .unwrap();
-    db.prune_log_run(&run, Timestamp(100)).await.unwrap();
+    let pruned_at = end_and_prune(db).await;
     assert!(db
         .log_chunks(&s.run, &s.step, &s.attempt)
         .await
@@ -741,17 +759,19 @@ async fn retention_tombstones_streams_and_refuses_late_appends(db: &dyn Db) {
         Err(LogAppendError::Closed)
     ));
     assert_eq!(
-        db.log_runs_to_redelete(Timestamp(101), 10).await.unwrap(),
+        db.log_runs_to_redelete(Timestamp(pruned_at.0 + 1), 10)
+            .await
+            .unwrap(),
         vec![run.clone()]
     );
     assert!(db
-        .log_runs_to_redelete(Timestamp(100), 10)
+        .log_runs_to_redelete(pruned_at, 10)
         .await
         .unwrap()
         .is_empty());
     db.forget_log_run_redelete(&run).await.unwrap();
     assert!(db
-        .log_runs_to_redelete(Timestamp(1_000), 10)
+        .log_runs_to_redelete(Timestamp(pruned_at.0 + 1_000), 10)
         .await
         .unwrap()
         .is_empty());
@@ -912,7 +932,7 @@ async fn a_marker_for_a_new_stream_of_a_pruned_run_is_refused(db: &dyn Db) {
     db.append_log_row(&s, &NewLogRow::output(body("k", 3), 0), &w, Timestamp(1))
         .await
         .unwrap();
-    db.prune_log_run(&s.run, Timestamp(100)).await.unwrap();
+    end_and_prune(db).await;
     let wl = writer(db, &late, "a", 60_000).await;
     let refused = |r: Result<_, LogAppendError>| matches!(r, Err(LogAppendError::Closed));
     assert!(refused(

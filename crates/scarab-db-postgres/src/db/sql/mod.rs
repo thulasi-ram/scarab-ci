@@ -10,5 +10,6 @@ macro_rules! ended {
 }
 
 pub mod outbox;
+pub mod retention;
 pub mod run_expiry;
 pub mod runs;

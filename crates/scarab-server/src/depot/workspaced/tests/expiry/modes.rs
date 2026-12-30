@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use crate::base::config::{Config, DepotExpiry};
 use crate::base::metrics;
-use crate::depot::depot_expiry::{report_pass, spawn_expiry, ExpiryReport};
+use crate::depot::depot_expiry::{report_pass, spawn_expiry, ExpiryReport, RetentionRegistry};
 use crate::depot::workspaced::tests::expiry::{
     expire_now, expiry_drain, expiry_rows_of, expiry_ttls, seed_run,
 };
 use crate::depot::workspaced::tests::{depot_config, swap_db, DepotHarness};
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
-use crate::serve::boot::spawn_depot_expiry;
+use crate::serve::boot::{retention_config, spawn_depot_expiry};
 
 /// Every row of every table that expiry writes, as one digest.
 async fn digest(db: &sqlx::PgPool) -> Vec<String> {
@@ -202,7 +202,8 @@ async fn the_configured_mode_reaches_the_loop() {
             depot_expiry,
             ..depot_config(h.tmp.path(), h.tmp.path())
         };
-        spawn_depot_expiry(&config, &url).expect("start expiry")
+        let profiles = RetentionRegistry::from_config(&config).unwrap();
+        spawn_depot_expiry(&config, profiles, &url).expect("start expiry")
     };
 
     let report = start(DepotExpiry::Report).expect("report runs a task");
@@ -289,4 +290,31 @@ async fn a_held_pass_lock_is_counted() {
     })
     .await;
     on.expect("on runs a task").abort();
+}
+
+/// The server's days and those of a profile, for logs and for artifacts, are four
+/// different numbers.
+///
+/// Mutations killed: the days for logs and those for artifacts exchanged; a sweeper
+/// that is not given the profiles.
+#[test]
+fn the_sweeper_gets_the_periods_of_logs_and_of_artifacts() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("retention.yaml");
+    let audit = "profiles: [{ name: audit, log_ttl_days: 60, artifact_ttl_days: 20 }]";
+    std::fs::write(&file, audit).expect("write the profiles");
+    let config = Config {
+        retention_config_file: Some(file.to_string_lossy().into_owned()),
+        ..depot_config(dir.path(), dir.path())
+    };
+    let profiles = RetentionRegistry::from_config(&config).expect("the profiles");
+    let sweeper = retention_config(&config, &profiles);
+    let days = |ms: i64| ms / (24 * 60 * 60 * 1000);
+    let of = |profile| {
+        (
+            days(sweeper.logs.of(profile)),
+            days(sweeper.artifacts.of(profile)),
+        )
+    };
+    assert_eq!((of(None), of(Some("audit"))), ((30, 90), (60, 20)));
 }

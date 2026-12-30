@@ -283,8 +283,8 @@ fn names_with_a_value<'de, D: serde::Deserializer<'de>>(
 /// a silent lie. Each TTL is optional: an absent field falls back to the
 /// operator's flat env default for that class (`SCARAB_RETENTION_*_DAYS`).
 /// `pack_ttl_days` and `workspace_ttl_days` drive committed-fence expiry and
-/// its reachability floor today; `log_ttl_days`/`artifact_ttl_days` are the
-/// same classes the retention sweeper prunes, adopted there in a follow-up.
+/// its reachability floor; the retention sweeper prunes logs and artifacts by
+/// `log_ttl_days` and `artifact_ttl_days`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetentionProfile {
