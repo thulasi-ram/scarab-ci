@@ -547,6 +547,7 @@ async fn a_rejected_runs_failure_status_names_who_rejected_it() {
     let db = InMemoryDb::new();
     let via = scarab_engine::DelegationTrail {
         token_id: "tok-1".into(),
+        token_name: None,
         token_kind: "oauth".into(),
         oauth_client: Some("claude.ai".into()),
         plugin_installation: Some("inst-1".into()),

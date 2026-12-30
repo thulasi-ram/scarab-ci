@@ -104,8 +104,8 @@ export function describeEvent(e: RunEvent): string {
 /** Who acted, as an event names them: the person, or, when a token or a
  * plugin installation acted for them (the event's DelegationTrail), "an
  * agent for <person>" and through what, worded as the gates views word it.
- * An event carries the trail's ids, not its names, so the ids stand in for
- * the plugin's and the token's name. */
+ * An event carries the plugin's id and not its name, so the id stands in for
+ * it, as the token's does on events from before its name was recorded. */
 function actorWords(by: unknown, via: unknown): string {
   const who = String(by ?? "");
   if (!via || typeof via !== "object") return who;
@@ -113,7 +113,7 @@ function actorWords(by: unknown, via: unknown): string {
   const trail: DelegationTrailLike = {
     ...t,
     plugin_name: t.plugin_installation,
-    token_name: t.token_id,
+    token_name: t.token_name ?? t.token_id,
   };
   return segmentsText([{ text: "an agent " }, ...agentForSegments(who, trail)]);
 }

@@ -92,6 +92,7 @@ async fn run_summaries_carry_the_gate_that_stopped_the_run(db: &dyn Db) {
 
     let trail = DelegationTrail {
         token_id: "tok-1".into(),
+        token_name: None,
         token_kind: "oauth".into(),
         oauth_client: Some("claude.ai".into()),
         plugin_installation: Some("inst-1".into()),

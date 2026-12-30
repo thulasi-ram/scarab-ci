@@ -26,6 +26,9 @@ pub struct WebhookDelivery {
 pub struct DelegationTrail {
     /// The PrincipalToken's row id. Never the secret.
     pub token_id: String,
+    /// The PrincipalToken's name when it was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_name: Option<String>,
     /// The PrincipalToken's kind: `issued` or `oauth`.
     pub token_kind: String,
     /// The OAuth client an `oauth` token was granted to.

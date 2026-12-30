@@ -116,6 +116,7 @@ fn via(kind: &str) -> DelegationTrail {
     };
     DelegationTrail {
         token_id: "t1".into(),
+        token_name: None,
         token_kind: kind.into(),
         oauth_client: None,
         plugin_installation,
@@ -697,6 +698,7 @@ async fn the_gate_releases_like_a_plain_gate_and_a_rerun_asks_again() {
 fn via_issued(id: &str) -> DelegationTrail {
     DelegationTrail {
         token_id: id.into(),
+        token_name: None,
         token_kind: "issued".into(),
         oauth_client: None,
         plugin_installation: None,

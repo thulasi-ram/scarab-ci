@@ -165,6 +165,7 @@ pub(crate) fn forge_delegation_trail(
 ) -> scarab_forge::DelegationTrail {
     scarab_forge::DelegationTrail {
         token_id: via.token_id.clone(),
+        token_name: via.token_name.clone(),
         token_kind: via.token_kind.clone(),
         oauth_client: via.oauth_client.clone(),
         plugin_installation: via.plugin_installation.clone(),
@@ -175,6 +176,7 @@ pub(crate) fn forge_delegation_trail(
 fn engine_delegation_trail(via: &scarab_forge::DelegationTrail) -> scarab_engine::DelegationTrail {
     scarab_engine::DelegationTrail {
         token_id: via.token_id.clone(),
+        token_name: via.token_name.clone(),
         token_kind: via.token_kind.clone(),
         oauth_client: via.oauth_client.clone(),
         plugin_installation: via.plugin_installation.clone(),

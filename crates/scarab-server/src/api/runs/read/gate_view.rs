@@ -143,7 +143,8 @@ pub struct DelegationTrailDto {
     pub token_kind: String,
     /// The token's id. Never the secret.
     pub token_id: String,
-    /// The token's name, while the token is on record.
+    /// The token's name. A write made before 0.34 did not record it: there it is
+    /// absent once the token is deleted, 30 days after it ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_name: Option<String>,
     /// The app an `oauth` token was granted to.
@@ -167,14 +168,15 @@ pub(crate) struct TrailNames {
 }
 
 impl TrailNames {
-    /// `trail` as the API shows it. A name that cannot be read (no store
-    /// wired, the row gone, a store error) is left out.
+    /// `trail` as the API shows it. The token's name comes from the trail, and is
+    /// looked up for a trail from before 0.34. A name that cannot be read (no
+    /// store wired, the row gone, a store error) is left out.
     pub(crate) async fn dto(
         &mut self,
         st: &AppState,
         trail: &scarab_engine::DelegationTrail,
     ) -> DelegationTrailDto {
-        if !self.tokens.contains_key(&trail.token_id) {
+        if trail.token_name.is_none() && !self.tokens.contains_key(&trail.token_id) {
             let name = match st.api_tokens.as_ref() {
                 Some(store) => store
                     .by_id(&trail.token_id)
@@ -207,7 +209,10 @@ impl TrailNames {
         DelegationTrailDto {
             token_kind: trail.token_kind.clone(),
             token_id: trail.token_id.clone(),
-            token_name: self.tokens.get(&trail.token_id).cloned().flatten(),
+            token_name: trail
+                .token_name
+                .clone()
+                .or_else(|| self.tokens.get(&trail.token_id).cloned().flatten()),
             oauth_client: trail.oauth_client.clone(),
             plugin_installation: trail.plugin_installation.clone(),
             plugin_name,

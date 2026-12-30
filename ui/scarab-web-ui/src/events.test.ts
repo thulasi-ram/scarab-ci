@@ -368,6 +368,7 @@ describe("GateApproved", () => {
       [{ token_kind: "oauth", token_id: "tok_1", oauth_client: "claude.ai" }, "approved by an agent for a.kim through the app claude.ai"],
       [{ token_kind: "oauth", token_id: "tok_1" }, "approved by an agent for a.kim through an app's token"],
       [{ token_kind: "issued", token_id: "tok_90ff31" }, "approved by an agent for a.kim with the API token tok_90ff31"],
+      [{ token_kind: "issued", token_id: "tok_90ff31", token_name: "ci-bot" }, "approved by an agent for a.kim with the API token ci-bot"],
     ];
     for (const [via, text] of cases) {
       expect(eventParts(approved(Object.keys(via).length ? via : undefined))).toEqual({ step: "ship", text });

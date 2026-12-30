@@ -92,6 +92,7 @@ fn id(s: &str) -> StepId {
 fn a_gate_a_person_rejected_stops_the_run_as_rejected() {
     let trail = DelegationTrail {
         token_id: "tok-1".into(),
+        token_name: None,
         token_kind: "oauth".into(),
         oauth_client: None,
         plugin_installation: Some("inst-1".into()),
