@@ -1,5 +1,5 @@
-// Account → Security: your passkeys, adding and removing one, and
-// your own security events.
+// Account → Security: your passkeys, adding and removing one, ending your
+// other sessions, and your own security events.
 //
 // - A FIRST passkey needs a browser login from the last 5 minutes; an older
 //   login gets `403 fresh_login_required`, shown here as "Log in again" (a
@@ -14,15 +14,17 @@ import { useLocation } from "@solidjs/router";
 import {
   FreshLoginRequiredError,
   beginPasskeyRegistration,
+  endMyOtherSessions,
   finishPasskeyRegistration,
   getMySecurity,
+  listAuthProviders,
   listMySecurityEvents,
   removePasskey,
   type Passkey,
   type SecurityEvent,
 } from "../api/client";
 import { absTime, relTime } from "../fmt";
-import { passkeyBadges, passkeyLabel, shouldAutoEnroll, wantsEnroll } from "../security";
+import { passkeyBadges, passkeyLabel, sessionsEnded, shouldAutoEnroll, wantsEnroll } from "../security";
 import { createPasskey, webauthnAvailable, webauthnErrorText } from "../webauthn";
 import BusyButton, { useAction } from "./BusyButton";
 import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
@@ -106,6 +108,15 @@ export default function SecuritySettings() {
     await refetch();
     await loadEvents();
   };
+
+  // None on a server without sign-in, which has no sessions either.
+  const [providers] = createResource(listAuthProviders);
+  // How many sessions the last "End other sessions" ended.
+  const [ended, setEnded] = createSignal<number | null>(null);
+  const ending = useAction(async () => {
+    setEnded(null);
+    setEnded(await endMyOtherSessions());
+  });
 
   onMount(() => {
     void loadEvents();
@@ -229,6 +240,36 @@ export default function SecuritySettings() {
           )}
         </Show>
       </div>
+
+      <Show when={providers.error || (providers() ?? []).length > 0}>
+        <div class="panel">
+          <DetailRows>
+            <DetailRow
+              label="Sessions"
+              note="Your API tokens and connected apps keep working."
+              action={
+                <BusyButton
+                  class="btn btn-ghost btn-sm"
+                  type="button"
+                  busy={ending.busy()}
+                  busyLabel="Ending sessions…"
+                  onClick={() => void ending.run()}
+                >
+                  End other sessions
+                </BusyButton>
+              }
+            >
+              Signs you out everywhere except in this browser.
+              <Show when={ended() !== null}>
+                <p class="notice-ok" role="status">{sessionsEnded(ended()!)}</p>
+              </Show>
+              <Show when={ending.failure()}>
+                <p class="error">{ending.failure()}</p>
+              </Show>
+            </DetailRow>
+          </DetailRows>
+        </div>
+      </Show>
 
       <div class="panel">
         <div class="panel-h">

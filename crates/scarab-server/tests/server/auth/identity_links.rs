@@ -32,12 +32,14 @@ use scarab_testkit::{FakeClock, InMemoryObjectStore, SeedRoles};
 
 /// A stub provider: `good-code` → an access token; `/user` answers whatever
 /// the test currently says the signed-in account is. `token_calls` counts
-/// every request to `/token`, refused or not.
+/// every request to `/token`, refused or not. While `ends_sessions` holds a
+/// database, `/user` first ends every session in it.
 #[derive(Clone)]
 struct Stub {
     base: String,
     user: Arc<Mutex<serde_json::Value>>,
     token_calls: Arc<AtomicUsize>,
+    ends_sessions: Arc<Mutex<Option<sqlx::PgPool>>>,
 }
 
 async fn stub(user: serde_json::Value) -> Stub {
@@ -46,8 +48,10 @@ async fn stub(user: serde_json::Value) -> Stub {
         base: format!("http://{}", listener.local_addr().unwrap()),
         user: Arc::new(Mutex::new(user)),
         token_calls: Arc::new(AtomicUsize::new(0)),
+        ends_sessions: Arc::default(),
     };
     let u = s.user.clone();
+    let ends = s.ends_sessions.clone();
     let calls = s.token_calls.clone();
     let app = axum::Router::new()
         .route(
@@ -77,7 +81,14 @@ async fn stub(user: serde_json::Value) -> Stub {
             "/user",
             get(move || {
                 let u = u.clone();
-                async move { axum::Json(u.lock().unwrap().clone()) }
+                let ends = ends.lock().unwrap().clone();
+                async move {
+                    if let Some(pool) = ends {
+                        let end = sqlx::query("DELETE FROM sessions");
+                        end.execute(&pool).await.unwrap();
+                    }
+                    axum::Json(u.lock().unwrap().clone())
+                }
             }),
         );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -685,5 +696,44 @@ async fn a_link_only_provider_links_accounts_and_signs_nobody_in() {
     let resp = call(&app, &mut ada, "DELETE", "/v1/me/identities/default", None).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     assert_eq!(pg.role_of(&ada_id, &api()).await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// Somebody ends the session while the login provider answers. Kills: a link
+/// that goes through all the same, which gives whoever held the session a way
+/// to sign in again.
+#[tokio::test]
+async fn a_session_that_ended_during_the_exchange_links_nothing() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let github = stub(serde_json::json!({ "id": 1001, "login": "ada-gh" })).await;
+    let okta = stub(serde_json::json!({
+        "sub": "00u-ada", "email": "ada@example.com", "email_verified": true
+    }))
+    .await;
+    let gh = provider(&github, "default", true, &pg);
+    let ok = provider(&okta, "okta", false, &pg);
+    let logs = LogService::new(Arc::new(InMemoryObjectStore::new()), pg.clone());
+    let app = router(
+        AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), Arc::new(logs))
+            .with_public_url("https://scarab.example.com")
+            .with_auth(ok.clone(), pg.clone())
+            .with_oauth_login(gh)
+            .with_oauth_login(ok)
+            .with_rbac(pg.clone())
+            .with_identities(pg.clone()),
+    );
+    let mut ada = browser_sign_in(&app, "okta").await;
+    let state = begin_link(&app, &mut ada, "default").await;
+    *github.ends_sessions.lock().unwrap() = Some(tdb.pool.clone());
+    let callback = format!("/v1/auth/callback?code=good-code&state={state}");
+    let resp = call(&app, &mut ada, "GET", &callback, None).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(github.token_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(pg.pinned("default", "1001").await.unwrap(), None);
     tdb.cleanup().await;
 }

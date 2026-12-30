@@ -49,6 +49,13 @@ export function postureText(s: SummaryLike): string {
   } a passkey`;
 }
 
+/** What ending a person's sessions did. A session that had expired does not
+ *  count, so there may have been none. */
+export function sessionsEnded(n: number): string {
+  if (n === 0) return "There was no session to end.";
+  return `${n} ${n === 1 ? "session" : "sessions"} ended.`;
+}
+
 /** The event kinds the server writes, in the order the filter offers them. */
 export const EVENT_KINDS: readonly string[] = [
   "step_up.confirmed",

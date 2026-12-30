@@ -33,6 +33,9 @@ When you mint a token you choose:
   token with no list may use every operation its role allows, as every token minted before 0.9
   does. See [Operations](#operations).
 
+A token that expired or was revoked stays in the lists for 30 days, then Scarab deletes it.
+[Ending someone's sessions](/scarab-ci/get-started/deploy-helm/#ending-sessions) does not revoke their tokens.
+
 Minting needs a passkey confirmation each time, and a token cannot mint tokens. The plaintext is
 shown once, in the mint response. Scarab stores only its SHA-256, so a lost token is replaced,
 not recovered.
@@ -51,12 +54,13 @@ it sends the same request again with the same key:
 |---|---|
 | 201 | The token is minted. |
 | 200, `replaced: true` | An earlier request minted it and it was never used. It has a new value, in `token`; the one before it no longer works. Its id, creation time and expiry stay as they were. |
-| 409, `token_already_created` | An earlier request minted it, and it was used, revoked or has expired since. Nothing is changed. If it was used and you do not have its value, revoke it. To mint another, use a new key. |
+| 409, `token_already_created` | An earlier request minted it, and it was used, was revoked or has expired since, or was deleted after that. Nothing is changed. If it was used and you do not have its value, revoke it. To mint another, use a new key. |
 | 409, `idempotency_key_reused` | Another request minted a token with this key: another name, scope, role, lifetime or operation list. Nothing is minted. |
 | 409, `idempotency_key_in_progress` | The same request is being handled now. If neither gave you a value, send it again after the seconds in `Retry-After`. |
 | 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
 
-The key is yours alone, counts in every org and on both mint routes, and does not expire. Your role and the passkey
+The key is yours alone, counts in every org and on both mint routes, and holds for 400 days. By then its token has ended and been
+deleted, and the same request sent again mints a new token. Your role and the passkey
 confirmation are checked each time. A value you received but have not used yet is replaced too, so
 do not send the request again once you have the value. Without the header, each request mints a token.
 

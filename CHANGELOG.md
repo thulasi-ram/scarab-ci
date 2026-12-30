@@ -18,11 +18,32 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.33**, scale the servers to zero, back up the database and run `rollback/0183_revert.sql`. It
+  deletes who ended a session from the sign-in records, and keeps every `Idempotency-Key`. While servers of both versions
+  run during an upgrade, one of the old version that sends events leaves `scarab.sign_in.ended` out.
+
+### Features
+
+- **Sessions can be ended.** Account settings › Security signs you out everywhere except in the browser you use. A global
+  administrator signs somebody else out everywhere from their page under Organization settings › Members, with a passkey.
+  Each session that ends leaves a sign-in record with who ended it. API tokens keep working until they are revoked. See
+  [Ending sessions](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-sessions).
+
+### Enhancement
+
+- **Expired sessions and old API tokens are deleted.** A session goes once it has expired, and an API token 30 days after it
+  expired or was revoked. Their rows stayed in the database for good. An `Idempotency-Key` mints no
+  second token for 400 days, also when its token was deleted. It was good for ever before.
+
 ### Bug Fixes
 
 - **The next Step no longer sometimes starts 30 seconds late.** After a Step's files were saved, the server could ask the
   Pod's workspace sidecar to stop a second time, just after it had stopped. The refusal counted as a failed poll, and the
   Step's end was then noticed only 30 seconds later.
+- **A session that is ended while an account is being linked no longer links it.** The session was checked before the login
+  provider answered and not after.
 - **A short log is read again after its container has ended.** Kubernetes sometimes ends a log read early. When the
   container finished within a few seconds of that, the log was stored cut off, or empty, and shown as complete. A log
   under 8 KB is now read a second time if its Pod is still there. A larger log is still read once.

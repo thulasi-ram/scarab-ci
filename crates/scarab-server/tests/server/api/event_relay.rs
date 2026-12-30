@@ -19,7 +19,10 @@ use tokio::sync::{oneshot, Notify};
 
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::Clock;
-use scarab_identity::{OrgSecurityEventLog, SecurityEvent, SignInLog, SignInRecord};
+use scarab_identity::{
+    IdentityStore, OrgSecurityEventLog, Placeholder, ProviderIdentity, SecurityEvent, SignInLog,
+    SignInRecord,
+};
 use scarab_server::config::{Cli, Config, EventWebhook, ExecutorKind, Role};
 use scarab_server::serve::boot::spawn_event_relay;
 use scarab_server::serve::relay::EventRelay;
@@ -322,6 +325,7 @@ async fn a_receiver_down_for_a_week_gets_every_event() {
         reason: Some("code_refused".into()),
         count: 1,
         session_hash: None,
+        ended_by: None,
     };
     w.pg.append_refused(&refused).await.unwrap();
 
@@ -353,6 +357,49 @@ async fn a_receiver_down_for_a_week_gets_every_event() {
 
     drain(&mut relay).await;
     assert_eq!(w.receiver.taken(), ids, "nothing is sent twice");
+    w.tdb.cleanup().await;
+}
+
+/// Kills: the one who ended a session named by id alone, because only the person
+/// whose session it was is looked up.
+#[tokio::test]
+async fn an_ended_session_is_sent_with_the_handle_of_who_ended_it() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let now = w.clock.millis();
+    let mut people = Vec::new();
+    for handle in ["alice", "bob"] {
+        let account = ProviderIdentity {
+            provider: "github".into(),
+            external_id: format!("id-of-{handle}"),
+            handle: handle.into(),
+            email: None,
+            email_verified: false,
+            display_name: None,
+        };
+        let handle = format!("github:{handle}");
+        let person = w.pg.sign_in(&account, &handle, Placeholder::Never, now);
+        people.push(person.await.unwrap().id);
+    }
+    sqlx::query(
+        "INSERT INTO sign_ins (at, kind, principal_id, ended_by)
+         VALUES ($1, 'ended', $2, $3)",
+    )
+    .bind(now)
+    .bind(&people[0])
+    .bind(&people[1])
+    .execute(&w.tdb.pool)
+    .await
+    .unwrap();
+    drain(&mut w.relay("server-1")).await;
+    let seen = w.receiver.seen();
+    let sent = seen.iter().find(|s| !s.is_check()).unwrap();
+    let sent: Value = serde_json::from_str(&sent.body).unwrap();
+    let person = |at: usize, handle: &str| json!({ "id": people[at], "handle": handle });
+    assert_eq!(sent["type"], "scarab.sign_in.ended", "{sent}");
+    assert_eq!(sent["data"]["person"], person(0, "github:alice"));
+    assert_eq!(sent["data"]["ended_by"], person(1, "github:bob"));
     w.tdb.cleanup().await;
 }
 

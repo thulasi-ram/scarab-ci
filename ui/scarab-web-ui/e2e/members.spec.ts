@@ -366,3 +366,30 @@ test("a role reads Writer and is sent as member", async ({ page }) => {
   expect(sent.map((body) => (JSON.parse(body) as { role: string }).role)).toEqual(["member"]);
   expect(errors).toEqual([]);
 });
+
+// Kills: "End sessions" offered to an org's own admin, on your own page or for
+// someone who never signed in; a page that does not say API tokens go on.
+test("a global administrator ends a member's sessions from their page", async ({ page }) => {
+  const errors = collectErrors(page);
+  const manage = async (person: string, query = "") => {
+    await page.goto(`/orgs/acme/settings/members${query}`);
+    const row = page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: person });
+    await row.getByRole("link", { name: "Manage" }).click();
+    await expect(page.getByText("Sign-in", { exact: true })).toBeVisible();
+  };
+  const open = page.getByRole("button", { name: "End sessions" });
+  for (const [person, query] of [["Avery Kim", ""], ["r.okafor", ""], ["Jordan Lee", "?org_role=admin"]] as const) {
+    await manage(person, query);
+    await expect(open).toHaveCount(0);
+  }
+
+  await manage("Jordan Lee");
+  await expect(page.getByText(/Their API tokens and connected apps keep working\.$/)).toBeVisible();
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "End every session of Jordan Lee?" });
+  await dialog.getByRole("button", { name: "End sessions" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("2 sessions ended.")).toBeVisible();
+  await expect(page.getByText(/^Has signed in/)).toBeVisible();
+  expect(errors).toEqual([]);
+});

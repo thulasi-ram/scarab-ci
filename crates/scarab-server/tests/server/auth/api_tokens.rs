@@ -1462,7 +1462,8 @@ async fn a_mint_sent_again_replaces_the_value_nobody_used() {
 }
 
 /// Kills: a token in use whose value a late retry takes away; a token somebody
-/// revoked, or one that expired, brought back.
+/// revoked, or one that expired, brought back; a second token minted by the key
+/// of one that was deleted.
 #[tokio::test]
 async fn a_mint_sent_again_leaves_a_used_a_revoked_and_an_expired_token_alone() {
     let h = harness();
@@ -1499,6 +1500,21 @@ async fn a_mint_sent_again_leaves_a_used_a_revoked_and_an_expired_token_alone() 
     let root = login(&h.app, "root-code").await;
     refused(&root, "expired", "has expired").await;
     assert_eq!(h.tokens.list("acme").await.unwrap().len(), 3);
+
+    // Once the retention sweep has deleted the tokens, the keys mint nothing.
+    let now = scarab_engine::Clock::now(&*h.clock).await.0;
+    assert_eq!(h.tokens.delete_ended_tokens(now, 0, 10).await.unwrap(), 3);
+    let mut other = laptop();
+    other["name"] = serde_json::json!("other");
+    for (body, code) in [
+        (laptop(), "token_already_created"),
+        (other, "idempotency_key_reused"),
+    ] {
+        let (st, v) = call(&h, keyed(&root, "expired", body)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], code, "{v}");
+    }
+    assert!(h.tokens.list("acme").await.unwrap().is_empty());
 }
 
 /// Kills: a key that answers another request with this one's token, or another

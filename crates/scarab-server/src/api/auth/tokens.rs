@@ -363,8 +363,8 @@ async fn mint_personal_token(
     )?;
     let now = st.clock.now().await.0;
     if let Some(key) = &key {
-        if let Some(held) = store.by_mint_key(&key.key).await? {
-            return mint_again(st, store.as_ref(), &caller, key, held, now).await;
+        if let Some(used) = store.by_mint_key(&key.key).await? {
+            return mint_again(st, store.as_ref(), &caller, key, used, now).await;
         }
     }
 
@@ -446,7 +446,7 @@ fn mint_key(
     }))
 }
 
-/// Answer a request whose Idempotency key minted `held`. Its value was in one
+/// Answer a request whose Idempotency key is `used`. The token's value was in one
 /// answer and is stored nowhere, so it cannot be given again: a token never
 /// used gets a new value, and any other is refused, because its value reached
 /// someone or somebody ended it.
@@ -459,21 +459,45 @@ async fn mint_again(
     store: &dyn scarab_identity::ApiTokenStore,
     caller: &Caller,
     key: &scarab_identity::MintKey,
-    held: scarab_identity::KeyedToken,
+    used: scarab_identity::UsedMintKey,
     now: i64,
 ) -> Result<Response, ApiError> {
+    let same_request = used.request == key.request;
+    let conflict = |code: &'static str, message: String| ApiError::Coded {
+        status: StatusCode::CONFLICT,
+        code,
+        message,
+    };
+    // The retention sweep deletes a token a while after it ended, and leaves
+    // the key: a late retry must not mint a second one.
+    let Some(held) = used.token else {
+        return Err(if same_request {
+            conflict(
+                TOKEN_ALREADY_CREATED,
+                "this Idempotency key already created a token, which has ended and was deleted \
+                 since. To create another token, use a new key"
+                    .into(),
+            )
+        } else {
+            conflict(
+                IDEMPOTENCY_KEY_REUSED,
+                "this Idempotency key created a token with another request, so nothing was \
+                 created; use a new key to create another token"
+                    .into(),
+            )
+        });
+    };
     let name = &held.token.name;
     // The key's digest names the person already; a token is handed to nobody
     // else, whatever that digest becomes.
-    if held.request != key.request || held.token.owner_subject != caller.principal.subject {
-        return Err(ApiError::Coded {
-            status: StatusCode::CONFLICT,
-            code: IDEMPOTENCY_KEY_REUSED,
-            message: format!(
+    if !same_request || held.token.owner_subject != caller.principal.subject {
+        return Err(conflict(
+            IDEMPOTENCY_KEY_REUSED,
+            format!(
                 "this Idempotency key created token `{name}` with another request, so nothing \
                  was created; use a new key to create another token"
             ),
-        });
+        ));
     }
     let ended = if held.token.revoked_at.is_some() {
         Some("was revoked since. To create another token, use a new key".to_string())
@@ -488,11 +512,10 @@ async fn mint_again(
         None
     };
     if let Some(ended) = ended {
-        return Err(ApiError::Coded {
-            status: StatusCode::CONFLICT,
-            code: TOKEN_ALREADY_CREATED,
-            message: format!("this Idempotency key already created token `{name}`, which {ended}"),
-        });
+        return Err(conflict(
+            TOKEN_ALREADY_CREATED,
+            format!("this Idempotency key already created token `{name}`, which {ended}"),
+        ));
     }
     let plaintext = new_token_value();
     let hash = held.token.stored_hash(&plaintext);

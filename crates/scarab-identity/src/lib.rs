@@ -520,6 +520,18 @@ impl SessionBinding {
     }
 }
 
+/// Which sessions [`SessionStore::end_sessions`] ends, and who ends them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndSessions {
+    /// The Principals whose sessions end, by id: a person, and the accounts
+    /// linked into theirs.
+    pub of: Vec<String>,
+    /// The [`session_id_hash`] of the one that stays.
+    pub keep: Option<String>,
+    /// The id of the Principal who asked.
+    pub by: String,
+}
+
 /// Durable store of login sessions (ADR-0032). A session id (an opaque,
 /// unguessable token) maps to its [`Session`].
 ///
@@ -548,6 +560,14 @@ pub trait SessionStore: Send + Sync {
     /// and the session ends without it. Deleting an unknown id is a no-op and
     /// leaves no row, nor does a session that had already expired.
     async fn delete(&self, id: &str, now_ms: i64) -> Result<(), IdentityError>;
+    /// End the sessions `end` names that are live at `now_ms`, and write a
+    /// [`SignInKind::Ended`] row for each. All or nothing: when a row cannot
+    /// be written, every session stays. How many ended.
+    async fn end_sessions(&self, end: &EndSessions, now_ms: i64) -> Result<u64, IdentityError>;
+    /// Delete up to `limit` sessions that have expired at `now_ms`, and on the
+    /// store's own clock; how many. Fewer than `limit` means none are left.
+    /// They leave no row in the [`SignInLog`].
+    async fn delete_expired_sessions(&self, now_ms: i64, limit: u32) -> Result<u64, IdentityError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -829,12 +849,22 @@ pub struct MintKey {
     pub request: String,
 }
 
-/// The token a [`MintKey`] minted, and what a repeated request is compared with.
+/// What the store holds for a [`MintKey`] that minted a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedMintKey {
+    /// [`MintKey::request`] of the request that minted the token: what a
+    /// repeated request is compared with.
+    pub request: String,
+    /// `None` once the token was deleted
+    /// ([`ApiTokenStore::delete_ended_tokens`]). The key stays used until
+    /// [`ApiTokenStore::delete_old_mint_keys`] deletes it too.
+    pub token: Option<KeyedToken>,
+}
+
+/// The token a [`MintKey`] minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyedToken {
     pub token: PrincipalToken,
-    /// [`MintKey::request`] of the request that minted it.
-    pub request: String,
     /// The hash of its value now, for [`ApiTokenStore::replace_unused_value`].
     pub stored_hash: String,
 }
@@ -848,16 +878,17 @@ pub trait ApiTokenStore: Send + Sync {
     /// plaintext the caller is about to return once and forget.
     async fn put(&self, token: &PrincipalToken, hash: &str) -> Result<(), IdentityError>;
     /// [`Self::put`], and `key` as the token's Idempotency key, both or neither.
-    /// `false`, with nothing written, when a token already holds the key.
+    /// `false`, with nothing written, when the key minted a token before, a
+    /// deleted one included.
     async fn put_keyed(
         &self,
         token: &PrincipalToken,
         hash: &str,
         key: &MintKey,
     ) -> Result<bool, IdentityError>;
-    /// The token that holds the Idempotency key with digest `key`
-    /// ([`MintKey::key`]), live or not.
-    async fn by_mint_key(&self, key: &str) -> Result<Option<KeyedToken>, IdentityError>;
+    /// What the Idempotency key with digest `key` ([`MintKey::key`]) minted,
+    /// live or not. `None` for a key that minted nothing.
+    async fn by_mint_key(&self, key: &str) -> Result<Option<UsedMintKey>, IdentityError>;
     /// Give token `id` the value `hash` stands for, so that its value until now
     /// authenticates nothing. `false`, with nothing written, when the token was
     /// used or revoked, or its hash is no longer `seen`: another request
@@ -908,6 +939,25 @@ pub trait ApiTokenStore: Send + Sync {
     /// coarsely, and best-effort: a failed write here must never fail the
     /// request it was observing.
     async fn touch(&self, id: &str, now_ms: i64, uses: u64) -> Result<(), IdentityError>;
+    /// Delete up to `limit` tokens that expired or were revoked, whichever came
+    /// first, `kept_ms` or longer before `now_ms`, and on the store's own clock;
+    /// how many. Fewer than `limit` means none are left. The [`MintKey`] of
+    /// each stays used.
+    async fn delete_ended_tokens(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, IdentityError>;
+    /// Delete up to `limit` [`MintKey`]s first used `kept_ms` or longer before
+    /// `now_ms`, on both clocks as above, whose token was deleted; how many. A
+    /// request with such a key mints a token again.
+    async fn delete_old_mint_keys(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, IdentityError>;
 }
 
 // ---------------------------------------------------------------------------

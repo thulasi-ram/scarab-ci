@@ -4,11 +4,13 @@ mod libraries;
 mod policies;
 mod reads;
 mod repairs;
+mod sessions;
 
 pub use libraries::*;
 pub use policies::*;
 pub use reads::*;
 pub use repairs::*;
+pub use sessions::*;
 
 use scarab_identity::Role;
 
@@ -1574,7 +1576,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 142] = [
+pub static ALL: [&Op; 144] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1608,6 +1610,8 @@ pub static ALL: [&Op; 142] = [
     &WEBHOOK_FORGEJO_CONNECTION,
     &TOKEN_REVOKE,
     &TOKEN_REVOKE_OWN,
+    &SESSIONS_END,
+    &SESSIONS_END_OWN,
     &RUN_CANCEL,
     &GATE_REJECT,
     &PRIVILEGE_GRANT_DELETE,

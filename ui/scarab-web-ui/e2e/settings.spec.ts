@@ -135,6 +135,18 @@ test("the old account addresses redirect and keep their query", async ({ page })
   expect(errors).toEqual([]);
 });
 
+test("Security ends your other sessions and says that API tokens keep working", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/settings/security");
+  await expect(page.getByText("Your API tokens and connected apps keep working.")).toBeVisible();
+  const end = page.getByRole("button", { name: "End other sessions" });
+  await end.click();
+  await expect(page.getByText("2 sessions ended.")).toBeVisible();
+  await end.click();
+  await expect(page.getByText("There was no session to end.")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Add passkey sits beside the page title and asks for the name in a dialog", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/settings/security");

@@ -1,13 +1,15 @@
 //! The sign-in log as the server writes and reads it: who signed in and out
-//! through which provider, why a sign-in was refused, how a flood of refusals
-//! is counted, and who may read it at `GET /v1/sign-ins`.
+//! through which provider, who ended whose sessions, why a sign-in was refused,
+//! how a flood of refusals is counted, and who may read it at
+//! `GET /v1/sign-ins`.
 //!
-//! The real router on in-memory stores. Two tests need Postgres and skip when
-//! `SCARAB_TEST_DATABASE_URL` is unset: linked accounts, and the sweep. The
+//! The real router on in-memory stores. Four tests need Postgres and skip when
+//! `SCARAB_TEST_DATABASE_URL` is unset: linked accounts, and the sweeps. The
 //! login provider's token endpoint is a closed port on this host, so an
 //! exchange fails at once.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -20,10 +22,13 @@ use scarab_identity::{
 };
 use scarab_server::config::OAuthConfig;
 use scarab_server::oauth::OAuthAuthenticator;
-use scarab_server::retention::sweep_sign_ins;
+use scarab_server::retention::{
+    sweep_ended_tokens, sweep_expired_sessions, sweep_sign_ins, GcConfig, RetentionConfig,
+    SignInRetention, StepUpStores, Sweeper, CREDENTIAL_SWEEP_BATCH, ENDED_TOKEN_KEPT_MS,
+};
 use scarab_server::{flush_sign_ins, router, AppState, LogService};
 use scarab_testkit::{
-    FakeAuthenticator, FakeClock, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
+    FakeAuthenticator, FakeClock, FakeSecrets, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
     InMemorySessions,
 };
 
@@ -83,7 +88,57 @@ fn principal(subject: &str, role: Role) -> Principal {
     Principal::unpinned(subject, None, vec![role])
 }
 
+/// An Owner's API token, stored in `tokens`.
+async fn api_token(tokens: &InMemoryApiTokens, owner: &str) -> &'static str {
+    let plaintext = "scarab_pat_of_an_owner_0123456789abcdef";
+    let token = token(owner, 100 * HOUR);
+    tokens
+        .put(&token, &token.stored_hash(plaintext))
+        .await
+        .unwrap();
+    plaintext
+}
+
+fn token(owner: &str, expires_at: i64) -> PrincipalToken {
+    PrincipalToken {
+        id: format!("t-{expires_at}"),
+        name: "audit".into(),
+        owner_subject: owner.into(),
+        scope: Scope::Org("acme".into()),
+        role: Role::Owner,
+        expires_at,
+        created_by: owner.into(),
+        created_at: 1,
+        last_used_at: None,
+        use_count: 0,
+        revoked_at: None,
+        kind: PrincipalTokenKind::Issued,
+        operations: None,
+        audience: None,
+        oauth_client: None,
+    }
+}
+
 impl World {
+    async fn call(&self, method: &str, uri: &str, bearer: &str) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {bearer}"));
+        self.send(req.body(Body::empty()).unwrap()).await
+    }
+
+    /// Which of `sessions` still sign their person in.
+    async fn live<'s>(&self, sessions: &[&'s str]) -> Vec<&'s str> {
+        let mut live = Vec::new();
+        for session in sessions {
+            if self.call("GET", "/v1/me", session).await.0 == StatusCode::OK {
+                live.push(*session);
+            }
+        }
+        live
+    }
+
     async fn send(&self, req: Request<Body>) -> (StatusCode, Value) {
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let status = resp.status();
@@ -309,28 +364,7 @@ async fn a_global_administrator_reads_the_log() {
 
     let viewer = w.session("amy-dev").await;
     assert_eq!(w.read(&viewer, "").await.0, StatusCode::FORBIDDEN);
-    let plaintext = "scarab_pat_of_an_owner_0123456789abcdef";
-    let token = PrincipalToken {
-        id: "t1".into(),
-        name: "audit".into(),
-        owner_subject: "root".into(),
-        scope: Scope::Org("acme".into()),
-        role: Role::Owner,
-        expires_at: 100 * HOUR,
-        created_by: "root".into(),
-        created_at: 1,
-        last_used_at: None,
-        use_count: 0,
-        revoked_at: None,
-        kind: PrincipalTokenKind::Issued,
-        operations: None,
-        audience: None,
-        oauth_client: None,
-    };
-    tokens
-        .put(&token, &token.stored_hash(plaintext))
-        .await
-        .unwrap();
+    let plaintext = api_token(&tokens, "root").await;
     assert_eq!(w.read(plaintext, "").await.0, StatusCode::FORBIDDEN);
 
     let kinds = |page: &Value| -> Vec<String> {
@@ -355,6 +389,217 @@ async fn a_global_administrator_reads_the_log() {
     assert_eq!(kinds(&page), ["signed_out"]);
     for wrong in ["?kind=signed-out", "?perso=amy"] {
         assert_eq!(w.read(&root, wrong).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    // A session of the linked account is hers: its others are too, and she is
+    // who ended them.
+    w.session("amy").await;
+    w.session("amy-dev").await;
+    let others = "/v1/me/sessions/others";
+    let (st, body) = w.call("DELETE", others, &viewer).await;
+    assert_eq!((st, body), (StatusCode::OK, json!({ "ended": 3 })));
+    // Ended by handle: the linked account's session goes too.
+    let end = "/v1/principals/github:amy/sessions";
+    let (st, body) = w.call("DELETE", end, &root).await;
+    assert_eq!((st, body), (StatusCode::OK, json!({ "ended": 1 })));
+    assert_eq!(w.read(&viewer, "").await.0, StatusCode::UNAUTHORIZED);
+    let nobody = "/v1/principals/github:nobody/sessions";
+    let (st, _) = w.call("DELETE", nobody, &root).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (_, page) = w.read(&root, "?person=github:amy&kind=ended").await;
+    assert_eq!(kinds(&page), ["ended"; 4]);
+    assert_eq!(page["sign_ins"][0]["ended_by"]["id"], "root", "{page}");
+    assert_eq!(page["sign_ins"][1]["ended_by"]["id"], *amy.id, "{page}");
+    tdb.cleanup().await;
+}
+
+/// A person ends their other sessions, and a global administrator somebody's.
+/// Kills: the session in use ended with the others; one that expired at that
+/// moment counted or recorded; a session of somebody else ended; an API token
+/// that signs its owner out everywhere; a caller who is no administrator; an
+/// answer that says more than how many; and a record that names the wrong
+/// person or leaves out who did it.
+#[tokio::test]
+async fn sessions_end_from_outside_with_a_record_of_who_did_it() {
+    let tokens = Arc::new(InMemoryApiTokens::default());
+    let auth = FakeAuthenticator::new()
+        .with_credential("root", principal("root", Role::Owner))
+        .with_credential("amy", principal("amy", Role::Viewer))
+        .with_credential("bob", principal("bob", Role::Viewer));
+    let w = world(auth, |st| st.with_api_tokens(tokens.clone()));
+    w.session("amy").await;
+    // The session's whole life: it expires now.
+    w.clock.advance(24 * HOUR);
+    let here = w.session("amy").await;
+    let (phone, laptop) = (w.session("amy").await, w.session("amy").await);
+    let (bob, root) = (w.session("bob").await, w.session("root").await);
+    let all = [&*here, &*phone, &*laptop, &*bob, &*root];
+    let before = w.log.sign_ins().len();
+    let ended = |n: u64| (StatusCode::OK, json!({ "ended": n }));
+    let (others, of_amy) = ("/v1/me/sessions/others", "/v1/principals/amy/sessions");
+
+    let token = api_token(&tokens, "root").await;
+    for (uri, caller) in [(others, token), (of_amy, token), (of_amy, &*bob)] {
+        let (st, body) = w.call("DELETE", uri, caller).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {body}");
+    }
+    assert_eq!(w.live(&all).await, all);
+
+    assert_eq!(w.call("DELETE", others, &here).await, ended(2));
+    assert_eq!(w.live(&all).await, [&*here, &*bob, &*root]);
+    assert_eq!(w.call("DELETE", others, &here).await, ended(0));
+    assert_eq!(w.call("DELETE", of_amy, &root).await, ended(1));
+    assert_eq!(w.call("DELETE", of_amy, &root).await, ended(0));
+    // All of one's own includes the one in use.
+    let of_root = "/v1/principals/root/sessions";
+    assert_eq!(w.call("DELETE", of_root, &root).await, ended(1));
+    assert_eq!(w.live(&all).await, [&*bob]);
+
+    let log = w.log.sign_ins();
+    let who = |r: &SignInRecord| (r.kind.clone(), r.principal_id.clone(), r.ended_by.clone());
+    let row = |of: &str, by: &str| {
+        let (of, by) = (Some(of.to_string()), Some(by.to_string()));
+        ("ended".to_string(), of, by)
+    };
+    assert_eq!(
+        log[before..].iter().map(who).collect::<Vec<_>>(),
+        [
+            row("amy", "amy"),
+            row("amy", "amy"),
+            row("amy", "root"),
+            row("root", "root")
+        ]
+    );
+}
+
+/// Store `count` sessions that expired at `at`.
+async fn sessions_until(pool: &sqlx::PgPool, at: i64, count: i64) {
+    sqlx::query(
+        "INSERT INTO sessions (id, principal, csrf, expires_at)
+         SELECT encode(sha256(($1::bigint || '-' || n)::bytea), 'hex'),
+                '{\"subject\":\"amy\"}', '', $1::bigint
+           FROM generate_series(1, $2::bigint) n",
+    )
+    .bind(at)
+    .bind(count)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// How many sessions and API tokens are stored.
+async fn stored(pool: &sqlx::PgPool) -> (i64, i64) {
+    let count = "SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM api_tokens)";
+    sqlx::query_as(count).fetch_one(pool).await.unwrap()
+}
+
+/// The task the server starts, on Postgres. Kills: a sweep of sessions or of
+/// API tokens that nothing calls.
+#[tokio::test]
+async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
+    let Some((tdb, db)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let now = 1_000 * 24 * HOUR;
+    sessions_until(&tdb.pool, now, 1).await;
+    let old = token("amy", now - ENDED_TOKEN_KEPT_MS);
+    db.put(&old, "hash").await.unwrap();
+    assert_eq!(stored(&tdb.pool).await, (1, 1));
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = scarab_storage_s3::S3Storage::local(dir.path().to_str().unwrap()).unwrap();
+    let storage = Arc::new(storage);
+    let task = Sweeper {
+        db: db.clone(),
+        cas: storage.clone(),
+        store: storage,
+        clock: Arc::new(FakeClock::new(now)),
+        owner: "server-1".into(),
+        cfg: RetentionConfig {
+            log_ttl_ms: HOUR,
+            artifact_ttl_ms: HOUR,
+            webhook_delivery_ttl_ms: HOUR,
+        },
+        gc: GcConfig {
+            workspace_ttl_ms: HOUR,
+            grace_ms: HOUR,
+            depot_wait_ms: 0,
+        },
+        depot: None,
+        plugins: db.clone(),
+        delegated_calls: db.clone(),
+        frame_sessions: db.clone(),
+        connection_secrets: Arc::new(FakeSecrets::new()),
+        step_up: StepUpStores {
+            challenges: db.clone(),
+            confirmations: db.clone(),
+            events: db.clone(),
+        },
+        step_pods: None,
+        oauth: None,
+        github_apps: db.clone(),
+        sign_ins: SignInRetention {
+            log: db.clone(),
+            ttl_ms: HOUR,
+        },
+        sessions: db.clone(),
+        api_tokens: db.clone(),
+    }
+    .spawn(Duration::from_secs(3_600));
+    let gone = async {
+        while stored(&tdb.pool).await != (0, 0) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(30), gone).await;
+    assert!(gone.is_ok(), "left: {:?}", stored(&tdb.pool).await);
+    task.abort();
+    let _ = task.await;
+    tdb.cleanup().await;
+}
+
+/// On Postgres, with more expired sessions than one batch. Kills: a sweep that
+/// stops after its first batch or runs without the retention lease, a token
+/// deleted before its 30 days are over, and one kept after them.
+#[tokio::test]
+async fn the_sweeps_delete_expired_sessions_and_tokens_that_ended_30_days_ago() {
+    let Some((tdb, db)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let now = 1_000 * 24 * HOUR;
+    sessions_until(&tdb.pool, now + 1, 1).await;
+    sessions_until(&tdb.pool, now, i64::from(CREDENTIAL_SWEEP_BATCH) + 1).await;
+    let long_ago = now - ENDED_TOKEN_KEPT_MS;
+    for expires_at in [long_ago, long_ago + 1, now + 1, i64::MAX, now + 2, now + 3] {
+        let token = token("amy", expires_at);
+        db.put(&token, &token.id).await.unwrap();
+    }
+    for (expires_at, revoked_at) in [(now + 2, long_ago), (now + 3, long_ago + 1)] {
+        let id = token("amy", expires_at).id;
+        assert!(db.revoke(&id, revoked_at, None).await.unwrap());
+    }
+
+    let clock: Arc<dyn scarab_engine::Clock> = Arc::new(FakeClock::new(now));
+    let swept = sweep_expired_sessions(&*db, &*db, &clock, "server-1").await;
+    assert_eq!(swept, Ok(u64::from(CREDENTIAL_SWEEP_BATCH) + 1));
+    assert_eq!(stored(&tdb.pool).await.0, 1, "the live one");
+    let swept = sweep_ended_tokens(&*db, &*db, &clock, "server-1").await;
+    assert_eq!(swept, Ok(2));
+    let mut left: Vec<i64> = sqlx::query_scalar("SELECT expires_at FROM api_tokens")
+        .fetch_all(&tdb.pool)
+        .await
+        .unwrap();
+    left.sort();
+    assert_eq!(left, [long_ago + 1, now + 1, now + 3, i64::MAX]);
+
+    let later: Arc<dyn scarab_engine::Clock> = Arc::new(FakeClock::new(now + 1));
+    for swept in [
+        sweep_expired_sessions(&*db, &*db, &later, "server-2").await,
+        sweep_ended_tokens(&*db, &*db, &later, "server-2").await,
+    ] {
+        assert_eq!(swept, Ok(0), "server-1 holds the lease");
     }
     tdb.cleanup().await;
 }

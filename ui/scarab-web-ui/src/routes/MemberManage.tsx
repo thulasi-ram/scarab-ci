@@ -8,16 +8,19 @@
 // roles, read-only: each links to that repository's Settings › Access, where
 // it is changed next to the forge re-sync that seeds them. Someone with no
 // role gets the same page, with Grant role. The roles offered go up to the
-// viewer's own; a role above it is shown and cannot be changed here.
+// viewer's own; a role above it is shown and cannot be changed here. A global
+// administrator can also sign the person out everywhere; for oneself that is
+// on Account › Security.
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { getMember, grantRole, revokeRole } from "../api/client";
+import { endSessionsOf, getMember, grantRole, revokeRole } from "../api/client";
 import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, roleName, type MemberRow } from "../identities";
+import { sessionsEnded } from "../security";
 import { me } from "../session";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import BusyButton, { useAction } from "../components/BusyButton";
-import ConfirmDestructive from "../components/ConfirmDestructive";
+import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
 import { DetailRow, DetailRows } from "../components/DetailRows";
 import { Select } from "../components/Field";
 import Pill from "../components/Pill";
@@ -139,6 +142,10 @@ function Member(props: {
   // What the last grant or revoke did, shown in the Org role row.
   const [notice, setNotice] = createSignal<string | null>(null);
   const [revoking, setRevoking] = createSignal(false);
+  const [ending, setEnding] = createSignal(false);
+  // How many sessions the last "End sessions" ended.
+  const [ended, setEnded] = createSignal<number | null>(null);
+  const mayEnd = () => me()?.global_admin === true && me()?.id !== r().id && !r().pending;
 
   const granting = useAction(async () => {
     setError(null);
@@ -164,11 +171,32 @@ function Member(props: {
             note={
               r().pending
                 ? "Imported from the forge. Their roles apply once they sign in with that forge account."
-                : undefined
+                : mayEnd()
+                  ? "Ending their sessions signs them out everywhere. Their API tokens and connected apps keep working."
+                  : undefined
+            }
+            action={
+              mayEnd() ? (
+                <button
+                  class="btn btn-danger btn-sm"
+                  type="button"
+                  onClick={() => {
+                    setEnded(null);
+                    setEnding(true);
+                  }}
+                >
+                  End sessions
+                </button>
+              ) : undefined
             }
           >
-            <Show when={r().pending} fallback="Signed in">
+            <Show when={r().pending} fallback="Has signed in">
               <Pill tone="muted" look="dotted">not signed in yet</Pill>
+            </Show>
+            <Show when={ended() !== null}>
+              <p class="notice-ok" role="status">
+                {sessionsEnded(ended()!)}
+              </p>
             </Show>
           </DetailRow>
           <DetailRow
@@ -240,6 +268,25 @@ function Member(props: {
           </DetailRows>
         </Show>
       </Section>
+
+      <Show when={ending()}>
+        <ConfirmAction
+          title={`End every session of ${r().display}?`}
+          purpose="They are signed out of every browser and command line, and can sign in again."
+          confirmLabel="End sessions"
+          busyLabel="Ending sessions…"
+          danger
+          onConfirm={async () => {
+            setEnded(await endSessionsOf(r().id));
+          }}
+          onClose={() => setEnding(false)}
+        >
+          <p>
+            Their API tokens and connected apps keep working until each expires or is revoked. To keep them
+            from signing in again, block them at the login provider.
+          </p>
+        </ConfirmAction>
+      </Show>
 
       <Show when={revoking()}>
         <ConfirmDestructive

@@ -688,6 +688,8 @@ impl utoipa::Modify for StepUpResponses {
         api::step_up::events::my_security_events,
         api::step_up::events::security_events,
         api::auth::sign_ins::sign_ins,
+        api::auth::end_sessions::end_sessions_of_person,
+        api::auth::end_sessions::end_my_other_sessions,
         api::step_up::events::org_security_events,
         api::step_up::events::org_security_summary,
         api::step_up::admin::reset_member_passkeys
@@ -1014,6 +1016,7 @@ impl utoipa::Modify for StepUpResponses {
         api::step_up::events::SecurityEventsResponse,
         api::auth::sign_ins::SignInDto,
         api::auth::sign_ins::SignInsResponse,
+        api::auth::end_sessions::SessionsEndedDto,
         api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto
     ))

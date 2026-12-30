@@ -829,6 +829,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/sessions/others": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End your other sessions */
+        delete: operations["end_my_other_sessions"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/step-up": {
         parameters: {
             query?: never;
@@ -2825,6 +2842,23 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/principals/{id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End every session of a person */
+        delete: operations["end_sessions_of_person"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10046,6 +10080,14 @@ export interface components {
              */
             take: number;
         };
+        /** @description What ending sessions did. */
+        SessionsEndedDto: {
+            /**
+             * Format: int64
+             * @description How many sessions ended. One that had expired already does not count.
+             */
+            ended: number;
+        };
         /** @description `PUT /v1/connections/{id}/github-app` body. */
         SetConnectionGithubAppRequest: {
             /**
@@ -10080,14 +10122,18 @@ export interface components {
              *     counted together.
              */
             count: number;
-            /** @description `signed_in`, `signed_out` or `refused`. */
+            ended_by?: null | components["schemas"]["PersonDto"];
+            /**
+             * @description `signed_in`, `signed_out`, `refused`, or `ended`: somebody else ended the
+             *     session, or the person did from another one.
+             */
             kind: string;
             /** @description `browser`, or `api` (`POST /v1/auth/login`). */
             login_kind?: string | null;
             person?: null | components["schemas"]["PersonDto"];
             /**
-             * @description The login provider's id. Absent on a sign-out: its sign-in has it,
-             *     under the same `session_hash`.
+             * @description The login provider's id. Absent when a session ends: its sign-in has
+             *     it, under the same `session_hash`.
              */
             provider?: string | null;
             /**
@@ -12531,6 +12577,53 @@ export interface operations {
             };
             /** @description an API token: it never reads its owner's security history */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    end_my_other_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionsEndedDto"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller is an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the sessions could not be read or written; none was ended */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19920,6 +20013,79 @@ export interface operations {
             };
         };
     };
+    end_sessions_of_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionsEndedDto"];
+                };
+            };
+            /** @description a handle that names more than one person */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `step_up_required`; not a global administrator, or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such person, or this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the people or the sessions could not be read or written; no session was ended */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_projects: {
         parameters: {
             query?: never;
@@ -22188,7 +22354,7 @@ export interface operations {
             query?: {
                 /** @description only this person's, by handle or id; accounts linked into theirs count */
                 person?: string;
-                /** @description `signed_in`, `signed_out` or `refused` */
+                /** @description `signed_in`, `signed_out`, `refused` or `ended` */
                 kind?: string;
                 /** @description only rows with seq below this (paging) */
                 before?: number;

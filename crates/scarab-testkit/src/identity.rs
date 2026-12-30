@@ -167,6 +167,41 @@ impl SessionStore for InMemorySessions {
         }
         Ok(())
     }
+
+    async fn end_sessions(
+        &self,
+        end: &scarab_identity::EndSessions,
+        now_ms: i64,
+    ) -> Result<u64, IdentityError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let mut ended: Vec<String> = sessions
+            .iter()
+            .filter(|(_, s)| end.of.contains(&s.principal.subject) && s.is_valid(now_ms))
+            .map(|(id, _)| id.clone())
+            .filter(|id| end.keep.as_ref() != Some(id))
+            .collect();
+        ended.sort();
+        for id in &ended {
+            if let Some(s) = sessions.remove(id) {
+                let who = &s.principal.subject;
+                self.append(SignInRecord::ended(id, who, s.login_kind, &end.by, now_ms));
+            }
+        }
+        Ok(ended.len() as u64)
+    }
+
+    async fn delete_expired_sessions(&self, now_ms: i64, limit: u32) -> Result<u64, IdentityError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let expired = sessions.iter().filter(|(_, s)| !s.is_valid(now_ms));
+        let batch: Vec<String> = expired
+            .take(limit as usize)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &batch {
+            sessions.remove(id);
+        }
+        Ok(batch.len() as u64)
+    }
 }
 
 /// An in-memory [`scarab_identity::ApiTokenStore`] with the same semantics as
@@ -178,9 +213,10 @@ pub struct InMemoryApiTokens {
     /// hash → record. The hash is the key here for the same reason it is the
     /// unique index there: lookup by digest is the whole verification step.
     tokens: Mutex<HashMap<String, scarab_identity::ApiToken>>,
-    /// Idempotency key digest → (request digest, token id). Taken before
-    /// `tokens` where both are.
-    mint_keys: Mutex<HashMap<String, (String, String)>>,
+    /// Idempotency key digest → (request digest, token id, when its token was
+    /// created). Kept when the token is deleted. Taken before `tokens` where
+    /// both are.
+    mint_keys: Mutex<HashMap<String, (String, String, i64)>>,
     after_key_lookup: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
     /// While set, `touch` fails, as it does while the store is away.
     touches_fail: std::sync::atomic::AtomicBool,
@@ -219,15 +255,17 @@ impl InMemoryApiTokens {
         live.map(|t| t.revoked_at = Some(now_ms)).count()
     }
 
-    fn held_by(&self, key: &str) -> Option<scarab_identity::KeyedToken> {
+    fn held_by(&self, key: &str) -> Option<scarab_identity::UsedMintKey> {
         let keys = self.mint_keys.lock().unwrap();
-        let (request, id) = keys.get(key)?;
+        let (request, id, _) = keys.get(key)?;
         let tokens = self.tokens.lock().unwrap();
-        let (hash, token) = tokens.iter().find(|(_, t)| t.id == *id)?;
-        Some(scarab_identity::KeyedToken {
-            token: token.clone(),
+        let minted = tokens.iter().find(|(_, t)| t.id == *id);
+        Some(scarab_identity::UsedMintKey {
             request: request.clone(),
-            stored_hash: hash.clone(),
+            token: minted.map(|(hash, token)| scarab_identity::KeyedToken {
+                token: token.clone(),
+                stored_hash: hash.clone(),
+            }),
         })
     }
 }
@@ -256,7 +294,8 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
         if keys.contains_key(&key.key) {
             return Ok(false);
         }
-        keys.insert(key.key.clone(), (key.request.clone(), token.id.clone()));
+        let used = (key.request.clone(), token.id.clone(), token.created_at);
+        keys.insert(key.key.clone(), used);
         self.tokens
             .lock()
             .unwrap()
@@ -267,7 +306,7 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
     async fn by_mint_key(
         &self,
         key: &str,
-    ) -> Result<Option<scarab_identity::KeyedToken>, IdentityError> {
+    ) -> Result<Option<scarab_identity::UsedMintKey>, IdentityError> {
         let held = self.held_by(key);
         let then = self.after_key_lookup.lock().unwrap().take();
         if let Some(then) = then {
@@ -371,6 +410,49 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
             t.use_count = t.use_count.saturating_add(uses);
         }
         Ok(())
+    }
+
+    async fn delete_ended_tokens(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, IdentityError> {
+        let mut rows = self.tokens.lock().unwrap();
+        let ended = |t: &scarab_identity::ApiToken| {
+            t.revoked_at.unwrap_or(i64::MAX).min(t.expires_at) <= now_ms - kept_ms
+        };
+        let batch: Vec<String> = rows
+            .iter()
+            .filter(|(_, t)| ended(t))
+            .take(limit as usize)
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        for hash in &batch {
+            rows.remove(hash);
+        }
+        Ok(batch.len() as u64)
+    }
+
+    async fn delete_old_mint_keys(
+        &self,
+        now_ms: i64,
+        kept_ms: i64,
+        limit: u32,
+    ) -> Result<u64, IdentityError> {
+        let mut keys = self.mint_keys.lock().unwrap();
+        let tokens = self.tokens.lock().unwrap();
+        let there = |id: &String| tokens.values().any(|t| t.id == *id);
+        let batch: Vec<String> = keys
+            .iter()
+            .filter(|(_, (_, id, at))| *at <= now_ms - kept_ms && !there(id))
+            .take(limit as usize)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &batch {
+            keys.remove(key);
+        }
+        Ok(batch.len() as u64)
     }
 }
 

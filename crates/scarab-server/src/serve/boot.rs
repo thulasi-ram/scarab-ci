@@ -142,6 +142,8 @@ pub async fn spawn_retention(
             log: pg.clone(),
             ttl_ms: i64::from(config.retention_sign_in_days) * 24 * 60 * 60 * 1000,
         },
+        sessions: pg.clone(),
+        api_tokens: pg.clone(),
     }
     .spawn(Duration::from_secs(300));
     if step_pod_sweep_on {

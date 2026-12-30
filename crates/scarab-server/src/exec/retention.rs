@@ -15,6 +15,10 @@ use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
+mod credentials;
+pub use credentials::{
+    sweep_ended_tokens, sweep_expired_sessions, CREDENTIAL_SWEEP_BATCH, ENDED_TOKEN_KEPT_MS,
+};
 mod depot_wait;
 use depot_wait::wait_for_depot;
 mod gc_key;
@@ -234,6 +238,25 @@ pub async fn sweep_sign_ins(
     owner: &str,
     ttl_ms: i64,
 ) -> Result<u64, String> {
+    in_batches(db, clock, owner, SIGN_IN_BATCH, |now, limit| {
+        log.delete_sign_ins_before(now - ttl_ms, limit)
+    })
+    .await
+}
+
+/// Run `delete`, which gets the time now and `batch`, until it deletes less than
+/// a batch. The lease is asked for before each one: another replica may hold it
+/// by then. Returns how many rows went.
+async fn in_batches<F>(
+    db: &dyn LeaseStore,
+    clock: &Arc<dyn Clock>,
+    owner: &str,
+    batch: u32,
+    delete: impl Fn(i64, u32) -> F,
+) -> Result<u64, String>
+where
+    F: std::future::Future<Output = Result<u64, scarab_identity::IdentityError>>,
+{
     let mut deleted = 0;
     loop {
         let lease = db
@@ -243,12 +266,11 @@ pub async fn sweep_sign_ins(
         if lease.owner != owner {
             return Ok(deleted);
         }
-        let n = log
-            .delete_sign_ins_before(clock.now().await.0 - ttl_ms, SIGN_IN_BATCH)
+        let n = delete(clock.now().await.0, batch)
             .await
             .map_err(|e| e.to_string())?;
         deleted += n;
-        if n < u64::from(SIGN_IN_BATCH) {
+        if n < u64::from(batch) {
             return Ok(deleted);
         }
     }
@@ -1197,6 +1219,10 @@ pub struct Sweeper {
     /// The registered GitHub Apps, whose secrets are kept.
     pub github_apps: Arc<dyn scarab_forge::GithubAppStore>,
     pub sign_ins: SignInRetention,
+    /// Login sessions that have expired.
+    pub sessions: Arc<dyn scarab_identity::SessionStore>,
+    /// API tokens that expired or were revoked a while ago.
+    pub api_tokens: Arc<dyn scarab_identity::ApiTokenStore>,
 }
 
 impl Sweeper {
@@ -1220,6 +1246,8 @@ impl Sweeper {
             oauth,
             github_apps,
             sign_ins,
+            sessions,
+            api_tokens,
         } = self;
         tokio::spawn(async move {
             let mut orphans = OrphanedConnectionSecrets::default();
@@ -1293,6 +1321,16 @@ impl Sweeper {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(rows = n, "retention: pruned sign-in records"),
                     Err(e) => tracing::warn!(error = %e, "sign-in record prune failed"),
+                }
+                match sweep_expired_sessions(db.as_ref(), sessions.as_ref(), &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(sessions = n, "retention: deleted expired sessions"),
+                    Err(e) => tracing::warn!(error = %e, "expired session sweep failed"),
+                }
+                match sweep_ended_tokens(db.as_ref(), api_tokens.as_ref(), &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(tokens = n, "retention: deleted ended API tokens"),
+                    Err(e) => tracing::warn!(error = %e, "ended API token sweep failed"),
                 }
                 match sweep_plugin_broker_journal(db.as_ref(), plugins.as_ref(), &clock, &owner)
                     .await

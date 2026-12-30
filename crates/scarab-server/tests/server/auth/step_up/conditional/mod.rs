@@ -7,8 +7,8 @@
 //! route family: [`governance`] (Environment governance writes, on a real
 //! Postgres store), [`gates`] (gate approval, hermetic), [`oauth`] (the
 //! loopback-redirect switch, hermetic), [`plugins`] (Plugin storage and
-//! upgrades) and [`plugin_addresses`] (the readable addresses of Plugin
-//! endpoints).
+//! upgrades), [`plugin_addresses`] (the readable addresses of Plugin
+//! endpoints) and [`sessions`] (ending a person's sessions, hermetic).
 
 use axum::http::StatusCode;
 use scarab_identity::{Role, Scope};
@@ -23,6 +23,7 @@ mod governance;
 mod oauth;
 mod plugin_addresses;
 mod plugins;
+mod sessions;
 
 fn strings(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| s.to_string()).collect()

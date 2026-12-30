@@ -80,6 +80,13 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/v1/me/tokens", "account.read", "READ", "NO"),
     ("POST", "/v1/me/tokens", "token.mint_own", "CJ-A", "GUARD"),
     ("DELETE", "/v1/me/tokens/{id}", "token.revoke_own", "EX", "TX"),
+    ("DELETE", "/v1/me/sessions/others", "session.end_own", "EX", "SIGN"),
+    (
+        "DELETE",
+        "/v1/principals/{id}/sessions",
+        "session.end",
+        "COND-W", "SIGN",
+    ),
     ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (
