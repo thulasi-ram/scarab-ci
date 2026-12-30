@@ -764,7 +764,7 @@ mod tests {
                 #[serde(default)]
                 by: Option<String>,
                 #[serde(default)]
-                via: Option<DelegationTrail>,
+                via: Option<Box<DelegationTrail>>,
             },
             Raw(serde_json::Value),
         }

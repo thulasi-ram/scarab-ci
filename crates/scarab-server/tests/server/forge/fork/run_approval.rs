@@ -698,7 +698,7 @@ async fn the_gate_releases_like_a_plain_gate_and_a_rerun_asks_again() {
 fn via_issued(id: &str) -> DelegationTrail {
     DelegationTrail {
         token_id: id.into(),
-        token_name: None,
+        token_name: Some(format!("ci-{id}")),
         token_kind: "issued".into(),
         oauth_client: None,
         plugin_installation: None,
