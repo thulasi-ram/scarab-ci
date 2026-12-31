@@ -108,6 +108,11 @@ export default function SecretInput(props: {
               autocapitalize="off"
               data-1p-ignore
               data-lpignore="true"
+              // Writing assistants read a textarea, and send it to their servers.
+              data-gramm="false"
+              data-gramm_editor="false"
+              data-enable-grammarly="false"
+              data-lt-active="false"
               aria-describedby={a.describedBy()}
               aria-invalid={a.invalid() || undefined}
               onInput={(e) => typed(e.currentTarget)}

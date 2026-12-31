@@ -244,7 +244,8 @@ export function validateField(spec: ParamSpec, value: FieldValue): string | null
     return null;
   }
   const s = typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
-  const empty = s.trim() === "";
+  // Spaces may be a secret, and are no other value.
+  const empty = spec.type === "secret" ? s === "" : s.trim() === "";
   if (empty && spec.required) return "required";
   // An emptied string is sent empty, which is no JSON.
   if (spec.format === "json" && (spec.type === "string" || spec.type === "secret")) {

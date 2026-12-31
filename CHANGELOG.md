@@ -23,6 +23,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **To roll back to 0.34**, scale the servers to zero, back up the database and run `rollback/0185_revert.sql`. It deletes the
   values of all secret inputs, so a Step that names one can no longer be rerun or retried. End the Runs that have a secret
   input or `format: json` first: 0.34 cannot run them.
+- **Start no Pipeline with a secret input until every server runs the new version.** A server of 0.34 does not know that an
+  app may not rerun a Step that uses one.
 
 ### Security
 

@@ -332,6 +332,7 @@ describe("a secret input", () => {
   it("is checked without a word of the value", () => {
     expect(validateField(pw, "")).toBe("required");
     expect(validateField(pw, " p w\n")).toBeNull();
+    expect(validateField(pw, " ")).toBeNull();
     expect(validateField(pw, "é".repeat(SECRET_MAX_BYTES / 2 + 1))).toContain("32 KiB");
     expect(validateField(creds, '{"a": "b"}')).toBeNull();
     for (const bad of ['{"a": hunter2}', '{"a": "hunter2"', "hunter2"]) {
