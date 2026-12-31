@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-31
+
 ### Breaking changes
 
 - **To roll back to 0.34**, scale the servers to zero, back up the database and run `rollback/0185_revert.sql`. It deletes the
@@ -6491,7 +6493,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.0...v0.32.1
