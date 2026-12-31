@@ -1,6 +1,6 @@
 //! A dispatch's secret inputs (ADR 0108): checking who gives them, making the
-//! text people see in place of each, sealing them once the Run's first row
-//! exists, and opening them when a Step that names one launches.
+//! text people see in place of each, and sealing them once the Run's first row
+//! exists.
 //!
 //! The plaintext travels apart from the resolved parameters, in
 //! [`CheckedSecrets`], which prints nothing and which nothing serializes.
@@ -8,16 +8,16 @@
 use std::collections::BTreeMap;
 
 use hmac::{Hmac, Mac};
-use scarab_engine::ports::{NewSecretInput, SecretInputStore};
-use scarab_engine::{Db, DbError, RunId, StepSpec, Timestamp};
+use scarab_engine::ports::NewSecretInput;
+use scarab_engine::{Db, DbError, RunId, Timestamp};
 use scarab_pipeline::params::secret_input_value;
-use scarab_pipeline::{ParamSpec, ParamType, PipelineIr, SecretRef};
-use scarab_secrets::{Sealer, SecretError};
+use scarab_pipeline::{ParamSpec, ParamType, PipelineIr};
+use scarab_secrets::Sealer;
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use crate::launch::file_inputs::Claimant;
-use crate::launch::governance::AdmissionRefusal;
+use crate::exec::secret_executor::sealed_inputs;
+use crate::launch::given::files::Claimant;
 use crate::launch::origin::TriggerError;
 
 /// The label the key for [`digest_value`] is derived under.
@@ -30,9 +30,6 @@ const TAIL: usize = 4;
 /// A value with one of these may be more than the secret (`PASSWORD=…`, a
 /// phrase, JSON), so its end may be all of a short secret.
 const SAYS_MORE: [char; 3] = ['=', ':', '{'];
-
-/// How many stored values one read of [`reseal_all`] takes.
-const RESEAL_BATCH: u32 = 100;
 
 /// Why [`check`] refused a dispatch. Nothing of a Run exists yet, and no
 /// message quotes a value.
@@ -109,12 +106,12 @@ pub(crate) fn check<'a>(
     Ok(Some(CheckedSecrets { sealer, entries }))
 }
 
-/// The refusal of a Run of `ir` that may not start with its secret inputs:
+/// Why a Run of `ir` may not start, one message per secret input:
 /// one with no values (`given` false), which a cron tick, a webhook or an
 /// upstream Run cannot have, and one of fork code, which no secret reaches.
-pub(crate) fn refusal(ir: &PipelineIr, given: bool, fork_code: bool) -> Option<AdmissionRefusal> {
+pub(super) fn not_startable(ir: &PipelineIr, given: bool, fork_code: bool) -> Vec<String> {
     if given && !fork_code {
-        return None;
+        return Vec::new();
     }
     let why = if fork_code {
         "a Run of fork code gets no secret. Start this Pipeline at a branch or tag of the \
@@ -122,10 +119,9 @@ pub(crate) fn refusal(ir: &PipelineIr, given: bool, fork_code: bool) -> Option<A
     } else {
         "a Run of this Pipeline takes its value only from a person who starts it"
     };
-    let messages: Vec<String> = declared(ir)
+    declared(ir)
         .map(|p| format!("`{}` is a secret input: {why}", p.name))
-        .collect();
-    (!messages.is_empty()).then_some(AdmissionRefusal::SecretInput { messages })
+        .collect()
 }
 
 /// What people see in place of `value`: its length, the lines when it has
@@ -173,9 +169,7 @@ impl CheckedSecrets<'_> {
     ) -> Result<(), TriggerError> {
         let mut rows = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
-            let sealed = self
-                .sealer
-                .seal(e.value.as_bytes(), &aad(run, &e.name))
+            let sealed = sealed_inputs::seal(self.sealer, run, &e.name, e.value.as_bytes())
                 .map_err(|err| {
                     DbError::Other(format!(
                         "the secret input `{}` was not sealed: {err}",
@@ -189,88 +183,6 @@ impl CheckedSecrets<'_> {
             });
         }
         Ok(db.insert_secret_inputs(run, &rows, now).await?)
-    }
-}
-
-/// What a sealed value is bound to: a row copied to another Run or another
-/// input does not open.
-fn aad(run: &RunId, name: &str) -> Vec<u8> {
-    format!("run-secret-input:{}\0{name}", run.0).into_bytes()
-}
-
-/// Why a Step that names a secret input cannot launch.
-pub(crate) enum NotOpened {
-    /// The value is gone, or was never there: no later try finds it.
-    Expired,
-    /// The stored value does not open with this server's keys.
-    Unreadable {
-        input: String,
-        why: SecretError,
-    },
-    Db(DbError),
-}
-
-/// The values of the secret inputs a Step names, opened for one launch.
-#[derive(Default)]
-pub(crate) struct OpenedSecrets(Vec<(SecretRef, String, Vec<u8>)>);
-
-impl OpenedSecrets {
-    /// The values `spec` names, of `run`.
-    pub(crate) async fn of(
-        db: &dyn Db,
-        sealer: Option<&dyn Sealer>,
-        run: &RunId,
-        spec: &StepSpec,
-    ) -> Result<Self, NotOpened> {
-        if spec.secret_inputs.is_empty() {
-            return Ok(Self::default());
-        }
-        let stored: BTreeMap<String, Vec<u8>> = db
-            .sealed_secret_inputs(run)
-            .await
-            .map_err(NotOpened::Db)?
-            .into_iter()
-            .collect();
-        let mut opened = Vec::with_capacity(spec.secret_inputs.len());
-        for named in &spec.secret_inputs {
-            let sealed = stored.get(&named.input).ok_or(NotOpened::Expired)?;
-            let unreadable = |why| NotOpened::Unreadable {
-                input: named.input.clone(),
-                why,
-            };
-            let value = sealer
-                .ok_or_else(|| unreadable(SecretError::Backend("no secret store".into())))?
-                .open(sealed, &aad(run, &named.input))
-                .map_err(unreadable)?;
-            opened.push((
-                SecretRef {
-                    name: named.name.clone(),
-                    env: named.env,
-                    input: None,
-                },
-                named.name.clone(),
-                value,
-            ));
-        }
-        Ok(Self(opened))
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Each as the Step's `secrets:` would name it.
-    pub(crate) fn refs(&self) -> impl Iterator<Item = SecretRef> + '_ {
-        self.0.iter().map(|(named, _, _)| named.clone())
-    }
-
-    /// Put them in the launch copy `spec` beside its stored secrets, so the
-    /// executor mounts both and the value ledger records both.
-    pub(crate) fn mount(self, spec: &mut StepSpec) {
-        for (named, name, value) in self.0 {
-            spec.secrets.push(named);
-            spec.resolved_secrets.0.push((name, value));
-        }
     }
 }
 
@@ -291,45 +203,6 @@ pub(crate) fn digest_value(sealer: Option<&dyn Sealer>, name: &str, raw: &Value)
     mac.update(b"\0");
     mac.update(secret.to_string().as_bytes());
     json!({ "secret_hmac": format!("{:x}", mac.finalize().into_bytes()) })
-}
-
-/// Seal every stored value again that is not under `keys`' active key, at
-/// start; how many are still under another one. Every replica may run it at
-/// once: a value is replaced only while it is the one that was read.
-pub async fn reseal_all(
-    db: &(impl SecretInputStore + ?Sized),
-    keys: &scarab_secrets_postgres::KeySealer,
-) -> Result<u64, DbError> {
-    let active = keys.active_seal_prefix();
-    let mut left = 0;
-    let mut after: Option<(RunId, String)> = None;
-    loop {
-        let from = after.as_ref().map(|(run, name)| (run, name.as_str()));
-        let batch = db
-            .secret_inputs_not_sealed_with(&active, from, RESEAL_BATCH)
-            .await?;
-        let Some(last) = batch.last() else {
-            return Ok(left);
-        };
-        after = Some((last.run.clone(), last.name.clone()));
-        for old in &batch {
-            let aad = aad(&old.run, &old.name);
-            match keys
-                .open(&old.sealed, &aad)
-                .and_then(|v| keys.seal(&v, &aad))
-            {
-                // One that changed meanwhile was sealed by another replica.
-                Ok(sealed) => {
-                    db.reseal_secret_input(old, &sealed).await?;
-                }
-                Err(e) => {
-                    left += 1;
-                    tracing::warn!(run = %old.run.0, input = %old.name, error = %e,
-                        "a secret input does not open under any master key");
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -369,13 +242,10 @@ mod tests {
         )
         .unwrap();
         let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
-        assert!(refusal(&with, true, false).is_none());
+        assert!(not_startable(&with, true, false).is_empty());
         for (given, fork) in [(false, false), (true, true)] {
-            assert!(matches!(
-                refusal(&with, given, fork),
-                Some(AdmissionRefusal::SecretInput { messages }) if messages.len() == 1
-            ));
-            assert!(refusal(&without, given, fork).is_none());
+            assert_eq!(not_startable(&with, given, fork).len(), 1);
+            assert!(not_startable(&without, given, fork).is_empty());
         }
     }
 }

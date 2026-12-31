@@ -505,9 +505,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => tracing::warn!("counting log value ledgers under non-active keys failed: {e}"),
     }
     // The secrets typed for Runs are sealed again under the active key.
-    match scarab_server::secret_inputs::reseal_all(db.as_ref(), &ledger_keys).await {
+    match scarab_server::reseal_secret_inputs(db.as_ref(), &ledger_keys).await {
         Ok(n) => secrets_under_old_keys += n,
-        Err(e) => tracing::warn!("sealing secret inputs under the active key failed: {e}"),
+        // Not 0: the metric says when an old key may go.
+        Err(e) => {
+            tracing::warn!("sealing secret inputs under the active key failed: {e}");
+            secrets_under_old_keys += 1;
+        }
     }
     scarab_server::metrics::set_secrets_rows_under_nonactive_key(secrets_under_old_keys);
     let secrets: Arc<dyn scarab_secrets::SecretProvider> = pg_secrets.clone();

@@ -11,7 +11,7 @@ use crate::exec::cloud_identity::IdentityLookup;
 use crate::exec::forge_token;
 use crate::govern::policy_checkpoints;
 use crate::govern::refusal::Refusal;
-use crate::launch::file_inputs::FileStorage;
+use crate::launch::given::files::FileStorage;
 use crate::launch::origin::TriggerError;
 
 /// The stores Run admission reads, beside the run store itself. Each `None`

@@ -15,8 +15,8 @@ use crate::exec::forge_token;
 use crate::govern::libraries;
 use crate::govern::policy_checkpoints;
 use crate::launch::connections::GateConnections;
-use crate::launch::file_inputs::CheckedFiles;
-use crate::launch::given_inputs::GivenInputs;
+use crate::launch::given::files::CheckedFiles;
+use crate::launch::given::{GivenInputs, NotStartable};
 use crate::launch::governance::{
     admission_refusal_message, admit_steps, resolve_governance, run_cache_scope, Admission,
     AdmissionPorts, AdmissionRefusal, AdmittedFacts, PlacementAdmission, RunGovernance, RunPorts,
@@ -553,8 +553,11 @@ async fn admit_unrecorded(
     // checked before this is called; the Policies read them, and persisting
     // claims and stores them once the Run's first row exists. A Pipeline with
     // one started without it is refused first.
-    if let Some(refusal) = given.refusal(ir, event.is_fork_code()) {
-        return Ok(Admission::Refused(refusal));
+    if let Some(why) = given.not_startable(ir, event.is_fork_code()) {
+        return Ok(Admission::Refused(match why {
+            NotStartable::Files(messages) => AdmissionRefusal::FileInput { messages },
+            NotStartable::Secrets(messages) => AdmissionRefusal::SecretInput { messages },
+        }));
     }
     //
     // `guarded_off` (ADR 0093): the Steps the Run leaves out by their
@@ -1520,62 +1523,6 @@ async fn consult_run_create(
         }));
     }
     Ok(Ok(RunRow::NotWritten))
-}
-
-/// The refusal of a Run of `ir` started without its files (`has_files`
-/// false) when `ir` declares a file input (ADR 0096 §3): one message per
-/// input. A cron tick, a webhook or an upstream Run has no file to give;
-/// the compiler keeps such triggers off a Pipeline with a file input, and
-/// this holds whatever stored or future path reaches admission.
-pub(crate) fn file_input_refusal(
-    ir: &scarab_pipeline::PipelineIr,
-    has_files: bool,
-) -> Option<AdmissionRefusal> {
-    if has_files {
-        return None;
-    }
-    let messages: Vec<String> = ir
-        .interface
-        .inputs
-        .iter()
-        .filter(|p| p.r#type == scarab_pipeline::ParamType::File)
-        .map(|p| {
-            format!(
-                "`{}` is a file input: a Run of this Pipeline takes its file only from a \
-                 dispatch that names an Upload",
-                p.name
-            )
-        })
-        .collect();
-    (!messages.is_empty()).then_some(AdmissionRefusal::FileInput { messages })
-}
-
-#[cfg(test)]
-mod file_input_tests {
-    use super::{file_input_refusal, AdmissionRefusal};
-
-    /// Kills: a Run of a Pipeline with a file input admitted with no file
-    /// (a cron or webhook path), and a refusal of a Pipeline with none.
-    #[test]
-    fn a_file_input_without_its_file_is_refused() {
-        let with = scarab_pipeline::compile_yaml(
-            "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: a, image: busybox }]\n",
-        )
-        .unwrap();
-        let Some(AdmissionRefusal::FileInput { messages }) = file_input_refusal(&with, false)
-        else {
-            panic!("a Pipeline with a file input and no file must be refused");
-        };
-        assert_eq!(messages.len(), 1);
-        assert!(
-            messages[0].starts_with("`notes` is a file input"),
-            "{messages:?}"
-        );
-        assert!(file_input_refusal(&with, true).is_none());
-
-        let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
-        assert!(file_input_refusal(&without, false).is_none());
-    }
 }
 
 #[cfg(test)]

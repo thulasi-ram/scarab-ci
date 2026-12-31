@@ -15,7 +15,7 @@ use crate::launch::admission::{
     refused_run_row, CompileErrorDto,
 };
 use crate::launch::forge_status::{enqueue_refusal_status, refusal_status_message, status_sha};
-use crate::launch::given_inputs::GivenInputs;
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::{
     admission_refusal_message, Admission, AdmissionPorts, AdmissionRefusal,
 };

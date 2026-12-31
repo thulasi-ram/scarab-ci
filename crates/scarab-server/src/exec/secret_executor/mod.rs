@@ -32,6 +32,8 @@
 //! check holds a gate the scheduler would release on its own verdict (a timer
 //! that passed): the gate fails with the reason ([`Executor::gate_refusal`]).
 
+pub(crate) mod sealed_inputs;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -43,8 +45,8 @@ use crate::base::approvers::approval_standing::{ApproverStandingStores, Recorded
 use crate::exec::cloud_identity::{NotAdmitted, Occasion};
 use crate::exec::library_identity;
 use crate::exec::withheld::{self, attempt_number};
-use crate::launch::secret_inputs::{NotOpened, OpenedSecrets};
 use crate::logs::LogService;
+use sealed_inputs::{NotOpened, OpenedSecrets};
 
 /// Wraps an [`Executor`], resolving a step's declared secrets and the
 /// cloud identities it asks for (ADR-0090) at launch time.
@@ -721,8 +723,8 @@ impl SecretInjectingExecutor {
         self
     }
 
-    /// The secret inputs `spec` names, opened. One that is gone, or does not
-    /// open, refuses the launch: no later try finds it.
+    /// The secret inputs `spec` names, opened. One that is gone refuses the
+    /// launch: no later try finds it.
     async fn open_secret_inputs(
         &self,
         step: &StepRun,
@@ -734,9 +736,10 @@ impl SecretInjectingExecutor {
                 NotOpened::Expired => {
                     ExecError::Refused("the secret input has expired; start a new Run".to_string())
                 }
-                NotOpened::Unreadable { input, why } => ExecError::Refused(format!(
-                    "the secret input `{input}` cannot be read ({why}); start a new Run"
-                )),
+                // As a stored secret: a replica with the key can still open it.
+                NotOpened::Unreadable { input, why } => {
+                    ExecError::Other(format!("the secret input `{input}` cannot be read: {why}"))
+                }
                 NotOpened::Db(e) => ExecError::Other(e.to_string()),
             })
     }

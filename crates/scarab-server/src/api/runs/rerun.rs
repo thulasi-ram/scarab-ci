@@ -191,7 +191,20 @@ async fn rearm_step(
             },
         )
         .await,
-    )?;
+    )
+    .map_err(|e| match (e, scope) {
+        // An app is told where the person it acts for can do it.
+        (ApiError::Denied(why), Some(scarab_identity::Scope::Project { org, name })) => {
+            let part = scarab_pipeline::url_path_segment;
+            let (org, name) = (part(&org), part(&name));
+            ApiError::Denied(format!(
+                "{why}: {}/{org}/{name}/runs/{}",
+                st.ui_url(),
+                run.0
+            ))
+        }
+        (e, _) => e,
+    })?;
     let mut plan = plan_response(done.plan);
     plan.rerun_etag = Some(rerun_etag(done.rearm_seq));
     Ok((StatusCode::ACCEPTED, Json(plan)))

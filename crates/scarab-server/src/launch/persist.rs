@@ -9,7 +9,7 @@ use scarab_engine::{
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use crate::launch::given_inputs::GivenInputs;
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::{
     admit_step_privileges, cache_config, AdmittedFacts, PlacementAdmission, RunGovernance,
 };

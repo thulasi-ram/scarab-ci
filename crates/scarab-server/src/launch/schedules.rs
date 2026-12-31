@@ -42,7 +42,7 @@ use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_refusal, CompileErrorDto,
 };
-use crate::launch::given_inputs::GivenInputs;
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::Admission;
 use crate::launch::origin::{is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::ports::LaunchPorts;

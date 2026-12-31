@@ -18,7 +18,7 @@ use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::depot::run_files::{open_run_file, ReadFailed};
-use crate::launch::file_inputs::PinnedFile;
+use crate::launch::given::files::PinnedFile;
 use crate::state::AppState;
 
 /// One artifact **version** in a run's list (immutable per attempt).

@@ -24,11 +24,11 @@ use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::logged_words;
 use crate::launch::dispatch::{dispatch_run_via, DispatchError};
-use crate::launch::file_inputs::Claimant;
+use crate::launch::given::files::Claimant;
+use crate::launch::given::secrets::{digest_value, SecretRefusal};
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
 use crate::launch::origin::new_run_id;
 use crate::launch::persist::{begin_run, end_run_creation, DispatchKind, RunClaim};
-use crate::launch::secret_inputs::{digest_value, SecretRefusal};
 use crate::state::AppState;
 
 pub mod start;

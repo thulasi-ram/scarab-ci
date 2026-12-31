@@ -10,12 +10,12 @@ use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_path_filter_note,
 };
-use crate::launch::file_inputs::{self, Claimant, FileDispatch, FileRefusal};
-use crate::launch::given_inputs::GivenInputs;
+use crate::launch::given::files::{self, Claimant, FileDispatch, FileRefusal};
+use crate::launch::given::secrets::{self, SecretRefusal};
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
 use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead, RunClaim};
-use crate::launch::secret_inputs::{self, SecretRefusal};
 
 /// Error dispatching a named pipeline (ADR-0043 "World B"). Distinct from
 /// [`TriggerError`] so the HTTP layer can map each cause to a precise status and
@@ -811,7 +811,7 @@ pub async fn dispatch_run_via(
     }
 
     // Only a person gives a secret (ADR 0108 §7).
-    secret_inputs::refuse_unless_a_person(&ir, claimant).map_err(DispatchError::Secret)?;
+    secrets::refuse_unless_a_person(&ir, claimant).map_err(DispatchError::Secret)?;
     // Validate launch parameters against the declared interface BEFORE creating
     // the run (ADR-0043 §6): coerce to declared types, apply defaults, run each
     // `validate:` predicate, reject unknown/missing — all fail-closed. A bad
@@ -822,7 +822,7 @@ pub async fn dispatch_run_via(
     // the Run (ADR 0096 §3, §7): whose it is, its size, and its bytes.
     // `resolved` holds each file input's path, which every check below
     // reads.
-    let files = file_inputs::check(
+    let files = files::check(
         db,
         ports.file_storage,
         ports.connections,
@@ -840,8 +840,7 @@ pub async fn dispatch_run_via(
     .await
     .map_err(DispatchError::File)?;
     // The secret inputs, which `resolved` does not hold.
-    let secrets =
-        secret_inputs::check(ports.sealer, &ir, &params).map_err(DispatchError::Secret)?;
+    let secrets = secrets::check(ports.sealer, &ir, &params).map_err(DispatchError::Secret)?;
 
     // Step-level `when:` guards, applied at creation exactly as the webhook path
     // does (ADR-0033, 0093).

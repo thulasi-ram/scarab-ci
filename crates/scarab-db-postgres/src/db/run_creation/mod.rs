@@ -5,6 +5,9 @@ use scarab_engine::stores::RunCreationStore;
 
 use crate::*;
 
+mod secret_inputs;
+mod uploads;
+
 #[async_trait]
 impl RunCreationStore for PostgresDb {
     async fn create_run(

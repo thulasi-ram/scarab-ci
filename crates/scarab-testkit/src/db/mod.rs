@@ -31,7 +31,6 @@ mod retention;
 mod run_creation;
 mod run_facts;
 mod runs;
-mod secret_inputs;
 mod steps;
 
 /// A log stream's (or unit's) key in the in-memory state.
@@ -443,7 +442,7 @@ struct InMemoryState {
     /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
     run_file_roots_failure: bool,
     /// The `run_secret_inputs` rows by `(run, name)`.
-    secret_inputs: std::collections::BTreeMap<(String, String), secret_inputs::Row>,
+    secret_inputs: std::collections::BTreeMap<(String, String), run_creation::SecretInputRow>,
     /// Test-only one-shot faults of a keyed Run creation. See
     /// [`InMemoryDb::lose_next_keyed_creation_answer`] and
     /// [`InMemoryDb::fail_next_start_key_read`].
