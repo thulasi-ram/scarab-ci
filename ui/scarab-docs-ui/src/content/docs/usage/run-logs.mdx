@@ -128,6 +128,11 @@ step's secrets, its registry credential, its forge token and its cloud identity 
 one stream, so a value split between two chunks of output is still replaced. A step's values
 redact only that step's log (and its sidecars' logs), never another step's.
 
+When a secret's value is JSON, each string in it of 16 bytes or more is replaced too, so the
+output of `jq -r .password` is stored as `***`. A shorter string, a number, `true` or `false`
+printed on its own is stored as it is: keep a short password in a secret of its own. Scarab does this
+for up to 64 KiB of strings per step.
+
 The values come from the step's value ledger. Each time Scarab launches a step, before it creates
 the Pod or any Secret, it stores the values that launch hands the step as a new generation of the
 ledger, encrypted with the server's master key, in Postgres. Every replica reads the ledger, so
@@ -214,11 +219,13 @@ another reason. Up to one value's length of a log's first bytes can show a momen
 rest, until the server reads enough to tell whether a value starts there.
 
 A step's values can add up to at most 256 KiB (every value the step can read, each counted once).
+The strings inside a JSON secret do not count on their own.
 A cloud identity token stops counting, and stops being redacted, 5 minutes after it expires: it
 can no longer be used, and Scarab writes a new one every 5 minutes while the step runs (see
 [Cloud identities](/scarab-ci/usage/cloud-identities/)).
 The server keeps up to 52 bytes of lookup tables per value byte while it reads a log, so the cap
-holds that at 13 MiB per step. It keeps at most 128 MiB of these tables in all by default and builds them
+holds that at 13 MiB per step, and the strings inside JSON secrets add at most 3.3 MiB. It keeps
+at most 128 MiB of these tables in all by default and builds them
 for 2 steps at a time; a log read that does not fit waits until another read ends, so with many
 steps near the cap at once, some logs show later. A PEM key is about 3 KiB and a kubeconfig is
 under 10 KiB. A step

@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **The strings inside a JSON secret are replaced in logs.** A step that printed one key of such a secret
+  (`jq -r .password`) had that value stored in its log, because only the whole JSON text was replaced. Each string of
+  16 bytes or more in it is now replaced with `***`. A shorter one is not: keep a short password in a secret of its own.
+  Logs stored before the upgrade are not changed.
+
+### Enhancement
+
+- The forms that take a secret or a credential have an eye button that shows the value for 20 seconds.
+
+### Bug Fixes
+
+- A private key pasted into the New secret form keeps its line breaks. The form replaced them, so the key was saved
+  broken. If you pasted a key of several lines in the web UI, set it again.
+
 ## [0.34.0] - 2026-12-30
 
 ### Breaking changes
