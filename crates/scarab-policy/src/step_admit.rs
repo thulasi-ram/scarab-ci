@@ -11,6 +11,7 @@
 use crate::policy_struct;
 use crate::run_create::{
     ForgeToken, Org, Origin, Project, MAX_GATES, MAX_IDENTITIES, MAX_ORIGIN, MAX_SECRETS,
+    MAX_SECRET_INPUTS,
 };
 use crate::schema::{Capped, Schema, Timestamp};
 
@@ -31,6 +32,10 @@ policy_struct! {
         /// inputs recorded before it existed, so a rule reads it as
         /// `has(step.env_secrets) && 'NAME' in step.env_secrets`.
         pub env_secrets: Option<Capped<String, MAX_SECRETS>>,
+        /// The Run's secret inputs the Step names in `secrets:`, by input name.
+        /// Absent from inputs recorded before it existed, so a rule reads it
+        /// as `has(step.secret_inputs) && 'NAME' in step.secret_inputs`.
+        pub secret_inputs: Option<Capped<String, MAX_SECRET_INPUTS>>,
         /// The cloud identities the Step asks for by name (`identities:`).
         /// Absent from inputs recorded before it existed, so a rule reads it
         /// as `has(step.identities) && 'NAME' in step.identities`.

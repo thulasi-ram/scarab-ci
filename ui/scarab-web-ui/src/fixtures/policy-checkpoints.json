@@ -55,6 +55,74 @@
     }
    },
    "structs": {
+    "FileInput": {
+     "fields": [
+      {
+       "doc": "The input's name.",
+       "max_len": 1024,
+       "name": "name",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "Where the file lands in the Workspace: the input's declared `path:`, and the input's text in `when:` and templates.",
+       "max_len": 1024,
+       "name": "path",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The name the uploader gave the file. Untrusted text.",
+       "max_len": 4096,
+       "name": "filename",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "Its size in bytes.",
+       "max_len": 1024,
+       "name": "size",
+       "optional": false,
+       "ty": {
+        "kind": "uint"
+       }
+      },
+      {
+       "doc": "Its sha256, lowercase hex.",
+       "max_len": 1024,
+       "name": "sha256",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The id of the person who uploaded it. For a reused file, the person who uploaded it first, not the one who reused it.",
+       "max_len": 1024,
+       "name": "uploader",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The id of the Run whose file this Run reuses; absent for a file uploaded for this Run, and from inputs recorded before reuse existed, so a rule reads it as `has(f.from_run)`.",
+       "max_len": 1024,
+       "name": "from_run",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      }
+     ],
+     "name": "FileInput"
+    },
     "Gate": {
      "fields": [
       {
@@ -106,9 +174,81 @@
          }
         }
        }
+      },
+      {
+       "doc": "The gate's `skip_when`: a skip resolves nothing, so it never passes through `gate.resolve`. Absent when it has none, and from inputs recorded before it existed, so a rule refusing it on a prod gate reads `has(g.skip_when)`.",
+       "max_len": 4096,
+       "name": "skip_when",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The gate is an Environment approval gate: the Environment's approvers release it, as Run creation marked it on the stored gate. Absent from inputs recorded before it existed, so a rule reads it as `has(g.environment_approval_gate) && g.environment_approval_gate`.",
+       "max_len": 1024,
+       "name": "environment_approval_gate",
+       "optional": true,
+       "ty": {
+        "kind": "bool"
+       }
+      },
+      {
+       "doc": "The ids of the Steps upstream of the gate through `needs`, directly or through other Steps, that have a `skip_when`, in Pipeline order: a skip there skips the gate too, so a rule can refuse a skip placed on a Step in front of a prod gate. Absent from inputs recorded before it existed, so a rule reads it as `has(g.upstream_skip_when) && size(g.upstream_skip_when) > 0`.",
+       "max_len": 1024,
+       "name": "upstream_skip_when",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 512,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
+       "doc": "A plugin gate's chosen connection in each slot its plugin declares, by slot (ADR 0097 §4): the name its Step named, or `default`. What the Pipeline chose, not what the plugin calls. Absent on other gates, and from inputs recorded before it existed, so a rule reads it as `has(g.connections) && g.connections.exists(c, …)`.",
+       "max_len": 1024,
+       "name": "connections",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 16,
+         "elem": {
+          "kind": "struct",
+          "of": "GateConnection"
+         }
+        }
+       }
       }
      ],
      "name": "Gate"
+    },
+    "GateConnection": {
+     "fields": [
+      {
+       "doc": "The slot in the plugin's manifest, e.g. `argocd`.",
+       "max_len": 1024,
+       "name": "slot",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The chosen connection: the name the Step named, or `default`.",
+       "max_len": 1024,
+       "name": "connection",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      }
+     ],
+     "name": "GateConnection"
     },
     "Org": {
      "fields": [
@@ -303,9 +443,52 @@
        }
       },
       {
-       "doc": "The human or token creating the Run; absent for a webhook.",
+       "doc": "The Run's file inputs (ADR 0096), empty for a Run with none. An input recorded before it existed reads it as an empty list, so a rule reads it with no guard: `file_inputs.exists(f, f.size > 1048576u)`.",
+       "empty_if_absent": true,
+       "max_len": 1024,
+       "name": "file_inputs",
+       "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "struct",
+          "of": "FileInput"
+         }
+        }
+       }
+      },
+      {
+       "doc": "The Run's secret inputs, empty for a Run with none and in an input recorded before it existed.",
+       "empty_if_absent": true,
+       "max_len": 1024,
+       "name": "secret_inputs",
+       "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "struct",
+          "of": "SecretInput"
+         }
+        }
+       }
+      },
+      {
+       "doc": "The handle of the human or token creating the Run; absent for a webhook.",
        "max_len": 1024,
        "name": "principal",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "Its id. Absent from inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "principal_id",
        "optional": true,
        "ty": {
         "kind": "string"
@@ -322,6 +505,29 @@
       }
      ],
      "name": "RunCreateInput"
+    },
+    "SecretInput": {
+     "fields": [
+      {
+       "doc": "The input's name.",
+       "max_len": 1024,
+       "name": "name",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "What people see in its place: a length, and for some values the last 4 characters.",
+       "max_len": 1024,
+       "name": "shown",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      }
+     ],
+     "name": "SecretInput"
     },
     "SharedService": {
      "fields": [
@@ -537,6 +743,21 @@
        }
       },
       {
+       "doc": "The Run's secret inputs the Step names in `secrets:`, by input name. Absent from inputs recorded before it existed, so a rule reads it as `has(step.secret_inputs) && 'NAME' in step.secret_inputs`.",
+       "max_len": 1024,
+       "name": "secret_inputs",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
        "doc": "The cloud identities the Step asks for by name (`identities:`). Absent from inputs recorded before it existed, so a rule reads it as `has(step.identities) && 'NAME' in step.identities`.",
        "max_len": 1024,
        "name": "identities",
@@ -698,6 +919,24 @@
          }
         }
        }
+      },
+      {
+       "doc": "The Step is guarded off: its own `when:` (or, for a library Step, its guard) decides it does not run for this Run's Event, so it stays Skipped for the whole Run. Run creation does not check what running it needs. Absent from inputs recorded before it existed, so a rule reads it as `has(step.guarded_off) && step.guarded_off`.",
+       "max_len": 1024,
+       "name": "guarded_off",
+       "optional": true,
+       "ty": {
+        "kind": "bool"
+       }
+      },
+      {
+       "doc": "The Step's `skip_when`, the condition that skips it when it is reached. Absent when it has none, and from inputs recorded before it existed, so a rule reads it as `has(step.skip_when)`. As long as an expression may be.",
+       "max_len": 4096,
+       "name": "skip_when",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
       }
      ],
      "name": "Step"
@@ -754,6 +993,15 @@
        "doc": "The handle of the Principal whose linked forge identity is `actor`, when there is one.",
        "max_len": 1024,
        "name": "principal",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "That Principal's id. Absent from inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "principal_id",
        "optional": true,
        "ty": {
         "kind": "string"
@@ -886,9 +1134,52 @@
      }
     },
     {
-     "doc": "The human or token creating the Run; absent for a webhook.",
+     "doc": "The Run's file inputs (ADR 0096), empty for a Run with none. An input recorded before it existed reads it as an empty list, so a rule reads it with no guard: `file_inputs.exists(f, f.size > 1048576u)`.",
+     "empty_if_absent": true,
+     "max_len": 1024,
+     "name": "file_inputs",
+     "optional": false,
+     "ty": {
+      "kind": "list",
+      "of": {
+       "cap": 8,
+       "elem": {
+        "kind": "struct",
+        "of": "FileInput"
+       }
+      }
+     }
+    },
+    {
+     "doc": "The Run's secret inputs, empty for a Run with none and in an input recorded before it existed.",
+     "empty_if_absent": true,
+     "max_len": 1024,
+     "name": "secret_inputs",
+     "optional": false,
+     "ty": {
+      "kind": "list",
+      "of": {
+       "cap": 8,
+       "elem": {
+        "kind": "struct",
+        "of": "SecretInput"
+       }
+      }
+     }
+    },
+    {
+     "doc": "The handle of the human or token creating the Run; absent for a webhook.",
      "max_len": 1024,
      "name": "principal",
+     "optional": true,
+     "ty": {
+      "kind": "string"
+     }
+    },
+    {
+     "doc": "Its id. Absent from inputs recorded before it existed.",
+     "max_len": 1024,
+     "name": "principal_id",
      "optional": true,
      "ty": {
       "kind": "string"
@@ -1043,6 +1334,21 @@
        }
       },
       {
+       "doc": "The Run's secret inputs the Step names in `secrets:`, by input name. Absent from inputs recorded before it existed, so a rule reads it as `has(step.secret_inputs) && 'NAME' in step.secret_inputs`.",
+       "max_len": 1024,
+       "name": "secret_inputs",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
        "doc": "The cloud identities the Step asks for by name (`identities:`). Absent from inputs recorded before it existed, so a rule reads it as `has(step.identities) && 'NAME' in step.identities`.",
        "max_len": 1024,
        "name": "identities",
@@ -1161,6 +1467,35 @@
       }
      ],
      "name": "AdmittedStep"
+    },
+    "AllowFailure": {
+     "fields": [
+      {
+       "doc": "The Step wrote `exit_codes: any`.",
+       "max_len": 1024,
+       "name": "any",
+       "optional": false,
+       "ty": {
+        "kind": "bool"
+       }
+      },
+      {
+       "doc": "The exit codes that are allowed, in ascending order: every code from 1 to 125 when `any` is true. A rule asks `1 in step.allow_failure.exit_codes`.",
+       "max_len": 1024,
+       "name": "exit_codes",
+       "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 127,
+         "elem": {
+          "kind": "int"
+         }
+        }
+       }
+      }
+     ],
+     "name": "AllowFailure"
     },
     "EnvironmentNow": {
      "fields": [
@@ -1374,10 +1709,25 @@
        }
       },
       {
-       "doc": "The approver set the gate's approvals met, when recorded.",
+       "doc": "The handles of the approver set the gate's approvals met, when recorded.",
        "max_len": 1024,
        "name": "approvers",
        "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 64,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
+       "doc": "Their Principal ids, in the same order. Absent from inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "approver_ids",
+       "optional": true,
        "ty": {
         "kind": "list",
         "of": {
@@ -1399,34 +1749,6 @@
       }
      ],
      "name": "UpstreamApproval"
-    },
-    "AllowFailure": {
-     "fields": [
-      {
-       "doc": "The Step wrote `exit_codes: any`.",
-       "max_len": 1024,
-       "name": "any",
-       "optional": false,
-       "ty": {
-        "kind": "bool"
-       }
-      },
-      {
-       "doc": "The exit codes that are allowed, in ascending order: every code from 1 to 125 when `any` is true. A rule asks `1 in step.allow_failure.exit_codes`.",
-       "max_len": 1024,
-       "name": "exit_codes",
-       "optional": false,
-       "ty": {
-        "kind": "list",
-        "of": {
-         "cap": 127,
-         "elem": {
-          "kind": "int"
-         }
-        }
-       }
-      }
-     ]
     }
    },
    "variables": [
@@ -1563,16 +1885,78 @@
     "Actor": {
      "fields": [
       {
-       "doc": "The acting Principal.",
+       "doc": "The acting Principal's handle (`github:alice`).",
        "max_len": 1024,
        "name": "principal",
        "optional": false,
        "ty": {
         "kind": "string"
        }
+      },
+      {
+       "doc": "The acting Principal's id. Absent from inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "principal_id",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
       }
      ],
      "name": "Actor"
+    },
+    "ConditionRead": {
+     "fields": [
+      {
+       "doc": "Where it read it: `outputs.coverage.percent`, `run.steps.trivy.status`.",
+       "max_len": 1024,
+       "name": "read",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The value, as JSON text: `91.2`, `\"succeeded\"`.",
+       "max_len": 4096,
+       "name": "value",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      }
+     ],
+     "name": "ConditionRead"
+    },
+    "GateCondition": {
+     "fields": [
+      {
+       "doc": "The condition as written.",
+       "max_len": 4096,
+       "name": "expression",
+       "optional": false,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The values it read.",
+       "max_len": 1024,
+       "name": "values",
+       "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 64,
+         "elem": {
+          "kind": "struct",
+          "of": "ConditionRead"
+         }
+        }
+       }
+      }
+     ],
+     "name": "GateCondition"
     },
     "GateResolveInput": {
      "fields": [
@@ -1617,20 +2001,45 @@
        }
       },
       {
-       "doc": "",
+       "doc": "Who approves. Absent when the gate's condition approves it, and `condition` is set instead.",
        "max_len": 1024,
        "name": "actor",
-       "optional": false,
+       "optional": true,
        "ty": {
         "kind": "struct",
         "of": "Actor"
        }
       },
       {
-       "doc": "The Principals who have approved in the gate's current wait, this approval included.",
+       "doc": "The gate's `approve_when` and the values it read, when the condition approves the gate. Absent for a person's approval.",
+       "max_len": 1024,
+       "name": "condition",
+       "optional": true,
+       "ty": {
+        "kind": "struct",
+        "of": "GateCondition"
+       }
+      },
+      {
+       "doc": "The handles of the Principals who have approved in the gate's current wait, this approval included.",
        "max_len": 1024,
        "name": "approvals",
        "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 64,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
+      },
+      {
+       "doc": "Their ids, in the same order. Absent from inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "approval_ids",
+       "optional": true,
        "ty": {
         "kind": "list",
         "of": {
@@ -1687,6 +2096,42 @@
        "doc": "The Run's Environment, when its Pipeline names one.",
        "max_len": 1024,
        "name": "environment",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The handle of the Principal who started the Run: who dispatched it, or the Principal the forge account that pushed or opened the pull request is linked to. Absent when the Run names no Principal (a cron or follow-up Run, a forge account linked to none), and from Runs and inputs recorded before it existed.",
+       "max_len": 1024,
+       "name": "started_by",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "Its id, as `actor.principal_id` names the approver's.",
+       "max_len": 1024,
+       "name": "started_by_id",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "The handle of the Principal whose Rerun began the Run's current Take: the latest Rerun. Absent when no person has rerun the Run, when authentication is off, and from inputs recorded before it existed. A Retry does not change it.",
+       "max_len": 1024,
+       "name": "restarted_by",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
+      },
+      {
+       "doc": "Its id.",
+       "max_len": 1024,
+       "name": "restarted_by_id",
        "optional": true,
        "ty": {
         "kind": "string"
@@ -1872,20 +2317,45 @@
      }
     },
     {
-     "doc": "",
+     "doc": "Who approves. Absent when the gate's condition approves it, and `condition` is set instead.",
      "max_len": 1024,
      "name": "actor",
-     "optional": false,
+     "optional": true,
      "ty": {
       "kind": "struct",
       "of": "Actor"
      }
     },
     {
-     "doc": "The Principals who have approved in the gate's current wait, this approval included.",
+     "doc": "The gate's `approve_when` and the values it read, when the condition approves the gate. Absent for a person's approval.",
+     "max_len": 1024,
+     "name": "condition",
+     "optional": true,
+     "ty": {
+      "kind": "struct",
+      "of": "GateCondition"
+     }
+    },
+    {
+     "doc": "The handles of the Principals who have approved in the gate's current wait, this approval included.",
      "max_len": 1024,
      "name": "approvals",
      "optional": false,
+     "ty": {
+      "kind": "list",
+      "of": {
+       "cap": 64,
+       "elem": {
+        "kind": "string"
+       }
+      }
+     }
+    },
+    {
+     "doc": "Their ids, in the same order. Absent from inputs recorded before it existed.",
+     "max_len": 1024,
+     "name": "approval_ids",
+     "optional": true,
      "ty": {
       "kind": "list",
       "of": {

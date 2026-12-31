@@ -79,6 +79,7 @@ pub use launch::forge_status::drain_forge_statuses;
 pub use launch::governance::{fork_policy, ActorLinks, AdmissionPorts};
 pub use launch::origin::TriggerError;
 pub use launch::persist::DispatchKind;
+pub use launch::secret_inputs::{self, SecretRefusal};
 pub use launch::trigger::{trigger_run_from_event, trigger_runs_from_event, TriggerOutcome};
 pub use launch::{followups, schedules};
 pub use logs::{log_stream, LogService};

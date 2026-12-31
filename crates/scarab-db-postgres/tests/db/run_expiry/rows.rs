@@ -39,6 +39,7 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
     ("attempts", RunRows::Cascade),
     ("run_services", RunRows::Cascade),
     ("run_file_inputs", RunRows::Cascade),
+    ("run_secret_inputs", RunRows::Cascade),
     ("concurrency_slots", RunRows::Cascade),
     ("events", RunRows::ByRun("run_id")),
     ("policy_decisions", RunRows::ByRun("run_id")),

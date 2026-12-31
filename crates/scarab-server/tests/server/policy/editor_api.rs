@@ -60,6 +60,7 @@ fn step_admit_input(image: &str) -> Value {
             deploy: false,
             secrets: Capped::new(Vec::new()).unwrap(),
             env_secrets: None,
+            secret_inputs: None,
             identities: None,
             identity_targets: None,
             identities_before_approval: None,

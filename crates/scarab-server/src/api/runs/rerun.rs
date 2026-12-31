@@ -50,6 +50,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
         Ok(v) => Ok(v),
         Err(RerunError::StepNotFound(_)) => Err(ApiError::NotFound),
         Err(e @ RerunError::FileExpired { .. }) => Err(file_expired(e)),
+        Err(e @ RerunError::SecretInputExpired { .. }) => Err(secret_expired(e)),
+        Err(e @ RerunError::SecretInputByApp { .. }) => Err(ApiError::Denied(e.to_string())),
         Err(e @ RerunError::DependencyNotSatisfied { .. }) => {
             Err(ApiError::Conflict(e.to_string()))
         }
@@ -83,6 +85,20 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
 /// answers when a file the Run took has expired
 /// ([`RerunError::FileExpired`]): the client offers a new Run instead.
 pub const RERUN_FILE_EXPIRED: &str = "file_expired";
+
+/// The `code` of the 409 they answer when a Step that would run again names a
+/// secret input whose value was deleted
+/// ([`RerunError::SecretInputExpired`]).
+pub const RERUN_SECRET_EXPIRED: &str = "secret_expired";
+
+/// [`RerunError::SecretInputExpired`] as its coded 409.
+fn secret_expired(e: RerunError) -> ApiError {
+    ApiError::Coded {
+        status: StatusCode::CONFLICT,
+        code: RERUN_SECRET_EXPIRED,
+        message: e.to_string(),
+    }
+}
 
 /// [`RerunError::FileExpired`] as its coded 409.
 fn file_expired(e: RerunError) -> ApiError {
@@ -171,6 +187,7 @@ async fn rearm_step(
                 unchanged_since: unchanged_since.as_deref(),
                 by: Some(&caller.principal.subject),
                 via: via.as_ref(),
+                by_app: caller.is_app(),
             },
         )
         .await,
@@ -198,7 +215,7 @@ async fn rearm_step(
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
+        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
     )
 )]
 pub(crate) async fn rerun_step(
@@ -231,7 +248,7 @@ pub(crate) async fn rerun_step(
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
+        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
     )
 )]
 pub(crate) async fn ask_anyway(
@@ -277,7 +294,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
+        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
     )
 )]
 pub(crate) async fn retry_step(
@@ -424,7 +441,7 @@ pub struct ExpiredInputDto {
     responses(
         (status = 200, body = RerunPlanResponse),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
+        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
     )
 )]
 pub(crate) async fn rerun_plan(
@@ -444,6 +461,7 @@ pub(crate) async fn rerun_plan(
             RerunError::StepNotFound(_) => ApiError::NotFound,
             RerunError::Db(e) => ApiError::Db(e),
             e @ RerunError::FileExpired { .. } => file_expired(e),
+            e @ RerunError::SecretInputExpired { .. } => secret_expired(e),
             other => ApiError::Conflict(other.to_string()),
         })?;
     Ok(Json(plan_response(plan)))

@@ -106,6 +106,7 @@ fn spec_with_secret() -> StepSpec {
         command: vec!["true".into()],
         env: vec![],
         secrets: vec!["TOKEN".into()],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

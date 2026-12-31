@@ -13,6 +13,7 @@ pub const RUN_TABLES: &[&str] = &[
     "attempts",
     "run_services",
     "run_file_inputs",
+    "run_secret_inputs",
     "concurrency_slots",
     "events",
     "policy_decisions",

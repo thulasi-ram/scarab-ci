@@ -1,7 +1,7 @@
 //! The statements that find the Runs whose logs or artifacts are due, and look at
 //! one again before they go.
 
-/// Ended Runs with rows in `$table` whose period is over: `$1` the time on the
+/// Ended Runs with rows in `$table` (`f`, of which `$and` holds) whose period is over: `$1` the time on the
 /// server's clock, `$2` the shortest period, `$3` the longest, `$4` and `$5` the
 /// profiles and their periods, `$6` the period of a Run that names none of them, `$7` the
 /// most Runs.
@@ -13,6 +13,9 @@
 /// read `ir` of every Run that ended before it looks for rows.
 macro_rules! due {
     ($table:literal) => {
+        due!($table, "")
+    };
+    ($table:literal, $and:literal) => {
         concat!(
             "WITH cut AS (
                  SELECT LEAST($1, (extract(epoch FROM now()) * 1000)::bigint) AS clock),
@@ -23,7 +26,9 @@ macro_rules! due {
             "      AND r.updated_at <= (SELECT clock FROM cut) - $2
                    AND EXISTS (SELECT 1 FROM ",
             $table,
-            " f WHERE f.run_id = r.id))
+            " f WHERE f.run_id = r.id",
+            $and,
+            "))
              SELECT h.run FROM holding h
              WHERE CASE
                  WHEN h.ended_at <= (SELECT clock FROM cut) - $3 THEN TRUE
@@ -45,6 +50,13 @@ pub const LOGS_DUE: &str = due!("log_chunks");
 
 /// `prunable_artifact_runs`'s statement.
 pub const ARTIFACTS_DUE: &str = due!("artifacts");
+
+/// `runs_with_due_secret_inputs`'s statement: a value that went is not due
+/// again, and a pinned Run keeps its own.
+pub const SECRET_INPUTS_DUE: &str = due!(
+    "run_secret_inputs",
+    " AND f.sealed IS NOT NULL AND r.snapshots_pinned_at IS NULL"
+);
 
 /// Run `$1` if it has ended: when, the profile it names, and the time, `$2` or
 /// Postgres's own when that says less. A Rerun waits until the transaction ends.

@@ -60,6 +60,8 @@ pub const MAX_SERVICE_GRANTS: usize = 4;
 pub const MAX_CONNECTION_SLOTS: usize = 16;
 /// The most file inputs a Run may have: the Pipeline's cap.
 pub const MAX_FILE_INPUTS: usize = scarab_pipeline::MAX_FILE_INPUTS;
+/// The most secret inputs a Run may have: the Pipeline's cap.
+pub const MAX_SECRET_INPUTS: usize = scarab_pipeline::MAX_SECRET_INPUTS;
 
 policy_enum! {
     /// What started the Run (`scarab_forge::TriggerKind`).
@@ -226,6 +228,10 @@ policy_struct! {
         /// inputs recorded before it existed, so a rule reads it as
         /// `has(step.env_secrets) && 'NAME' in step.env_secrets`.
         pub env_secrets: Option<Capped<String, MAX_SECRETS>>,
+        /// The Run's secret inputs the Step names in `secrets:`, by input name.
+        /// Absent from inputs recorded before it existed, so a rule reads it
+        /// as `has(step.secret_inputs) && 'NAME' in step.secret_inputs`.
+        pub secret_inputs: Option<Capped<String, MAX_SECRET_INPUTS>>,
         /// The cloud identities the Step asks for by name (`identities:`).
         /// Absent from inputs recorded before it existed, so a rule reads it
         /// as `has(step.identities) && 'NAME' in step.identities`.
@@ -356,6 +362,18 @@ policy_struct! {
 }
 
 policy_struct! {
+    /// A secret a person typed for a `type: secret` input (ADR 0108), without
+    /// its value.
+    pub struct SecretInput {
+        /// The input's name.
+        pub name: String,
+        /// What people see in its place: a length, and for some values the
+        /// last 4 characters.
+        pub shown: String,
+    }
+}
+
+policy_struct! {
     /// The root: each field is a CEL variable.
     pub struct RunCreateInput {
         pub org: Org,
@@ -373,6 +391,9 @@ policy_struct! {
         /// rule reads it with no guard:
         /// `file_inputs.exists(f, f.size > 1048576u)`.
         pub file_inputs: EmptyIfAbsent<FileInput, MAX_FILE_INPUTS>,
+        /// The Run's secret inputs, empty for a Run with none and in an input
+        /// recorded before it existed.
+        pub secret_inputs: EmptyIfAbsent<SecretInput, MAX_SECRET_INPUTS>,
         /// The handle of the human or token creating the Run; absent for a
         /// webhook.
         pub principal: Option<String>,
@@ -423,6 +444,9 @@ pub struct RunCreateFacts {
     /// The Run's file inputs, checked before its first row (ADR 0096 §3).
     /// Empty for a Run with none, and for a Policy dry run.
     pub files: Vec<FileInput>,
+    /// The Run's secret inputs. Empty for a Run with none, and for a Policy
+    /// dry run.
+    pub secrets: Vec<SecretInput>,
     /// Each plugin gate's chosen connection in each slot, by gate id, then
     /// slot, as Run creation decided it (ADR 0097 §4). A gate that is not
     /// here has no `connections` in the input.
@@ -459,6 +483,20 @@ pub fn identity_targets(
         .map(|(identity, target)| format!("{identity}/{target}"))
         .collect();
     capped(targets, owner, "cloud identity targets")
+}
+
+/// The secret inputs `step` names, each once.
+pub fn secret_inputs(
+    step: &scarab_pipeline::StepSpec,
+    owner: &dyn Fn() -> String,
+) -> Result<Capped<String, MAX_SECRET_INPUTS>, CapExceeded> {
+    let names: std::collections::BTreeSet<&str> = step
+        .secret_inputs
+        .iter()
+        .map(|s| s.input.as_str())
+        .collect();
+    let names = names.into_iter().map(str::to_string).collect();
+    capped(names, owner, "secret inputs")
 }
 
 /// `identities_before_approval` of `step`, whose words are `owner`.
@@ -839,6 +877,7 @@ pub fn input_from_pipeline(
                 &what,
                 "secrets",
             )?),
+            secret_inputs: Some(secret_inputs(s, &what)?),
             identities: Some(capped(s.identity_names(), &what, "cloud identities")?),
             identity_targets: Some(identity_targets(s, &what)?),
             identities_before_approval: Some(identities_before_approval(s, &what)?),
@@ -902,6 +941,7 @@ pub fn input_from_pipeline(
         gates: capped(gates, &run, "gates")?,
         services: Some(capped(shared, &run, "shared services")?),
         file_inputs: EmptyIfAbsent(capped(facts.files, &run, "file inputs")?),
+        secret_inputs: EmptyIfAbsent(capped(facts.secrets, &run, "secret inputs")?),
         principal: facts.principal,
         principal_id: facts.principal_id,
         time: facts.time,

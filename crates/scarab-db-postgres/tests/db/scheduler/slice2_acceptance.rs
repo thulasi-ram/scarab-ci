@@ -60,6 +60,7 @@ async fn compile_and_create(db: &PostgresDb, run: &RunId) -> Vec<scarab_pipeline
             command: step.command.clone(),
             env: step.env.clone(),
             secrets: step.secrets.clone(),
+            secret_inputs: vec![],
             run_as_root: false,
             run_as_user: None,
             add_capabilities: vec![],

@@ -216,6 +216,9 @@ pub struct AppState {
     /// Secret store (envelope-encrypted, ADR-0014). `None` disables the secrets
     /// management endpoints.
     pub secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
+    /// Seals the secret inputs of a dispatch (ADR 0108). `None`: a dispatch
+    /// with one is 503.
+    pub sealer: Option<Arc<dyn scarab_secrets::Sealer>>,
     /// Cloud identities (ADR-0090). `None` disables
     /// `/v1/orgs/{org}/cloud-identities` (404).
     pub cloud_identities: Option<Arc<dyn scarab_cloud_identity::CloudIdentityStore>>,
@@ -470,6 +473,7 @@ impl AppState {
             secret_coverage: None,
             gate_token_secret: None,
             secrets: None,
+            sealer: None,
             cloud_identities: None,
             cloud_identity_signer: None,
             step_credential_exchanges: None,
@@ -700,6 +704,13 @@ impl AppState {
         self
     }
 
+    /// Take secret inputs in a dispatch, sealed by `sealer`: the one the
+    /// executor opens them with.
+    pub fn with_sealer(mut self, sealer: Arc<dyn scarab_secrets::Sealer>) -> Self {
+        self.sealer = Some(sealer);
+        self
+    }
+
     /// Turn cloud identities on: sign their credentials with `signer` and
     /// export its public material.
     pub fn with_cloud_identity_signer(
@@ -767,6 +778,7 @@ impl AppState {
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
             secrets: self.secrets.as_deref(),
             file_storage: self.file_storage(),
+            sealer: self.sealer.as_deref(),
         }
     }
 

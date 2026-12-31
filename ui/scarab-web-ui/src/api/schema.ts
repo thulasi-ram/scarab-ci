@@ -5453,7 +5453,9 @@ export interface components {
              *     `param` of an earlier Run of this Project, whose file the Run stores
              *     again. An app (an OAuth token or a Plugin) may only reuse, and only
              *     from a Run of the same Pipeline file for the same input. The Run
-             *     stores the file before it starts. Absent = none supplied.
+             *     stores the file before it starts. A `type: secret` input takes exactly
+             *     `{"secret": "<text>"}`, from a person and never from an app; it is
+             *     stored encrypted, and no answer has it. Absent = none supplied.
              */
             params?: Record<string, never>;
             /**
@@ -7931,6 +7933,13 @@ export interface components {
             /** @description This pipeline opts into `manual` dispatch (`on: manual`). */
             manual: boolean;
             /**
+             * @description The Steps each `type: secret` input's value goes to, by input name:
+             *     no other Step gets it. Omitted when the pipeline has none.
+             */
+            secret_steps?: {
+                [key: string]: string[];
+            };
+            /**
              * @description The ref resolved to a concrete commit — the interface reflects this exact
              *     commit; a subsequent dispatch should pin to it.
              */
@@ -9537,6 +9546,21 @@ export interface components {
              */
             number?: number | null;
         };
+        /** @description One `type: secret` input of a Run. */
+        RunSecretParamDto: {
+            /**
+             * @description The value was deleted, as the Run's files are after a while: a Step
+             *     that uses it cannot run again.
+             */
+            expired: boolean;
+            /** @description The input's name. */
+            name: string;
+            /**
+             * @description What is shown in place of the value: its length, and for some values
+             *     the last 4 characters.
+             */
+            shown: string;
+        };
         RunStatusResponse: {
             /**
              * @description The Run's Check lanes beside the default one, by name, each with its
@@ -9605,6 +9629,11 @@ export interface components {
              *     untenanted inline runs and pre-allocation runs. Distinct from `id`.
              */
             run_number?: number | null;
+            /**
+             * @description The `type: secret` inputs the Run was started with, by name, without
+             *     their values. Omitted when it has none.
+             */
+            secret_params?: components["schemas"]["RunSecretParamDto"][];
             /**
              * @description The Run is treated as code from a fork (a fork's pull request, or a
              *     run started at a commit rather than a branch or tag), and at least one
@@ -20203,7 +20232,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created */
+            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, or started a Pipeline with a secret input, a Run of fork code would take a secret input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20224,7 +20253,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: "idempotency_unavailable", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created */
+            /** @description a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`), or the pipeline has a secret input and this server has no secret store: no run is created. JSON `{code: "file_not_stored", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: "idempotency_unavailable", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21070,7 +21099,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
+            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21874,7 +21903,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
+            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21919,7 +21948,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
+            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22052,7 +22081,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
+            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;

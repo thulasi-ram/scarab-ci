@@ -14,6 +14,7 @@ mod retention;
 mod run_creation;
 mod run_facts;
 mod runs;
+mod secret_inputs;
 pub mod sql;
 mod steps;
 mod uploads;

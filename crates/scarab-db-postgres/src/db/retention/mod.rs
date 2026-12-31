@@ -10,7 +10,7 @@ pub mod run_expiry;
 
 impl PostgresDb {
     /// The Runs that `statement` of [`sql::retention`] finds.
-    async fn runs_due(
+    pub(super) async fn runs_due(
         &self,
         statement: &'static str,
         now: Timestamp,
@@ -39,7 +39,7 @@ impl PostgresDb {
     /// A transaction that holds the row of `run`, and its files with no keys yet,
     /// when the Run has ended and its period is over. The lock comes first, as an
     /// intervention takes that row first too.
-    async fn begin_if_due(
+    pub(super) async fn begin_if_due(
         &self,
         run: &RunId,
         now: Timestamp,

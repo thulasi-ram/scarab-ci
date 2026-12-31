@@ -15,6 +15,7 @@ use crate::launch::admission::{
     refused_run_row, CompileErrorDto,
 };
 use crate::launch::forge_status::{enqueue_refusal_status, refusal_status_message, status_sha};
+use crate::launch::given_inputs::GivenInputs;
 use crate::launch::governance::{
     admission_refusal_message, Admission, AdmissionPorts, AdmissionRefusal,
 };
@@ -934,7 +935,7 @@ pub(crate) async fn trigger_runs_from_files(
             &guarded_off,
             (!params.is_empty()).then_some(&params),
             claim.as_ref().map_or(RunClaim::Nothing, RunClaim::Delivery),
-            None,
+            GivenInputs::default(),
         )
         .await
         {
@@ -1097,6 +1098,7 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::LibraryPermission { messages }
         | AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
+        | AdmissionRefusal::SecretInput { messages }
         | AdmissionRefusal::PluginConnection { messages }
         | AdmissionRefusal::StepPrivileges { messages } => {
             tracing::warn!(

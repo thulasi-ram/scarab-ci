@@ -500,6 +500,7 @@ pub(crate) fn busybox_spec(cmd: &str, run_as_root: bool) -> StepSpec {
         command: vec!["sh".into(), "-c".into(), cmd.into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root,
         run_as_user: None,
         add_capabilities: vec![],

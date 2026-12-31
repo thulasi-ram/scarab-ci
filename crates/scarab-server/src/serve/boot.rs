@@ -55,6 +55,7 @@ pub(crate) fn retention_config(
     crate::retention::RetentionConfig {
         logs: profiles.log_periods(config.retention_log_days),
         artifacts: profiles.artifact_periods(config.retention_artifact_days),
+        secret_inputs: profiles.pack_periods(),
         webhook_delivery_ttl_ms: i64::from(config.retention_webhook_delivery_days)
             * 24
             * 60

@@ -69,9 +69,10 @@ impl LaunchPorts {
             cloud_identities: self.cloud_identities.as_deref(),
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
             secrets: self.secrets.as_deref(),
-            // A cron or follow-up Run takes no file (a Pipeline with a file
-            // input starts on `manual` or `api` only).
+            // A cron or follow-up Run takes no file and no secret (a Pipeline
+            // with such an input starts on `manual` or `api` only).
             file_storage: None,
+            sealer: None,
         }
     }
 }

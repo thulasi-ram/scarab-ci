@@ -134,6 +134,7 @@ fn overlay_spec() -> StepSpec {
         command: vec!["sh".into(), "-c".into(), "true".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

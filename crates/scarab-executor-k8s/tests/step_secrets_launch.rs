@@ -213,6 +213,7 @@ fn spec() -> StepSpec {
             "KUBECONFIG_DATA".into(),
             scarab_pipeline::SecretRef::file_and_env("ARGOCD_AUTH_TOKEN"),
         ],
+        secret_inputs: vec![],
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),

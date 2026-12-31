@@ -42,6 +42,7 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
         command: vec!["sh".into(), "-c".into(), "sleep 3; echo done".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

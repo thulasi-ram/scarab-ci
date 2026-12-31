@@ -9,7 +9,8 @@
 //! values with the redactor, and hands them to the executor in
 //! `spec.resolved_secrets`, which mounts each one as a file under
 //! `/scarab/secrets/`. Resolved values are never persisted — they exist only in
-//! the launch call.
+//! the launch call. The secrets a person typed for the Run (ADR 0108) are
+//! opened from its own rows and handed over the same way.
 //!
 //! A fork-PR run (its deploy context's `locked_out` flag) receives no secrets. A
 //! run without a deploy context (ordinary CI) resolves nothing here. Either
@@ -42,6 +43,7 @@ use crate::base::approvers::approval_standing::{ApproverStandingStores, Recorded
 use crate::exec::cloud_identity::{NotAdmitted, Occasion};
 use crate::exec::library_identity;
 use crate::exec::withheld::{self, attempt_number};
+use crate::launch::secret_inputs::{NotOpened, OpenedSecrets};
 use crate::logs::LogService;
 
 /// Wraps an [`Executor`], resolving a step's declared secrets and the
@@ -50,6 +52,8 @@ pub struct SecretInjectingExecutor {
     inner: Arc<dyn Executor>,
     db: Arc<dyn Db>,
     secrets: Arc<dyn SecretProvider>,
+    /// Opens the secrets typed for a Run ([`with_sealer`](Self::with_sealer)).
+    sealer: Option<Arc<dyn scarab_secrets::Sealer>>,
     logs: Arc<LogService>,
     /// Org Environment governance (ADR-0071). `None` = no launch-time
     /// re-check (a hand-built executor; `main.rs` wires it).
@@ -618,6 +622,7 @@ fn step_admit_input(
                 )
                 .map_err(|e| e.to_string())?,
             ),
+            secret_inputs: Some(rc::secret_inputs(s, &what).map_err(|e| e.to_string())?),
             identities: Some(
                 rc::capped(
                     s.identities.iter().map(|i| i.name.clone()).collect(),
@@ -693,6 +698,7 @@ impl SecretInjectingExecutor {
             inner,
             db,
             secrets,
+            sealer: None,
             logs,
             governance: None,
             libraries: None,
@@ -706,6 +712,33 @@ impl SecretInjectingExecutor {
             plugins: None,
             given: withheld::GivenLog::default(),
         }
+    }
+
+    /// Open the secret inputs a Step names (ADR 0108) with `sealer`, the one
+    /// a dispatch sealed them with. Without it such a Step does not launch.
+    pub fn with_sealer(mut self, sealer: Arc<dyn scarab_secrets::Sealer>) -> Self {
+        self.sealer = Some(sealer);
+        self
+    }
+
+    /// The secret inputs `spec` names, opened. One that is gone, or does not
+    /// open, refuses the launch: no later try finds it.
+    async fn open_secret_inputs(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<OpenedSecrets, ExecError> {
+        OpenedSecrets::of(self.db.as_ref(), self.sealer.as_deref(), &step.run, spec)
+            .await
+            .map_err(|e| match e {
+                NotOpened::Expired => {
+                    ExecError::Refused("the secret input has expired; start a new Run".to_string())
+                }
+                NotOpened::Unreadable { input, why } => ExecError::Refused(format!(
+                    "the secret input `{input}` cannot be read ({why}); start a new Run"
+                )),
+                NotOpened::Db(e) => ExecError::Other(e.to_string()),
+            })
     }
 
     /// Fail a plugin gate at its reach when a connection it chose is no
@@ -1275,11 +1308,15 @@ impl Executor for SecretInjectingExecutor {
         // copy with the token signed for it, which the ledger layer records
         // and the backend writes; each withheld one is on the Step's
         // withheld list.
+        // The Step's secrets, stored and typed for the Run: an `env: true` one
+        // sets a variable an identity may not.
+        let typed = self.open_secret_inputs(step, spec).await?;
+        let declared: Vec<_> = spec.secrets.iter().cloned().chain(typed.refs()).collect();
         let occasion = Occasion::Launch {
             names: &names,
             targets: &spec.identity_targets,
             step_env: &spec.env,
-            secrets: &spec.secrets,
+            secrets: &declared,
         };
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),
@@ -1349,7 +1386,12 @@ impl Executor for SecretInjectingExecutor {
                 self.clock.now().await,
             )
             .await;
-            return self.launch_recorded(step, spec).await;
+            if typed.is_empty() {
+                return self.launch_recorded(step, spec).await;
+            }
+            let mut spec = spec.clone();
+            typed.mount(&mut spec);
+            return self.launch_recorded(step, &spec).await;
         };
         // One Project within one Environment (ADR-0071 §6) — the Project's
         // name is its repo's forge name (1:1 in v1, ADR-0046).
@@ -1420,6 +1462,7 @@ impl Executor for SecretInjectingExecutor {
                  remove `env: true` and read the file $SCARAB_SECRETS/{name}"
             )));
         }
+        typed.mount(&mut spec);
         self.launch_recorded(step, &spec).await
     }
 

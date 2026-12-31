@@ -26,6 +26,7 @@ async fn busybox_runs_to_completion_and_relaunch_reattaches() {
         command: vec!["sh".into(), "-c".into(), "echo hello scarab".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         // busybox runs as root; without the self-service grant the hardened
         // ADR-0039 baseline rejects the container (CreateContainerConfigError).
         run_as_root: true,
@@ -113,6 +114,7 @@ async fn sleeping_step_is_killed_at_its_deadline() {
         command: vec!["sh".into(), "-c".into(), "sleep 300".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         // busybox runs as root; without the self-service grant the hardened
         // baseline rejects the container (CreateContainerConfigError) and the
         // step never starts — this test needs the sleep to actually run.
@@ -219,6 +221,7 @@ async fn log_stream_tails_pod_stdout() {
         command: vec!["sh".into(), "-c".into(), "echo hello scarab logs".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         // busybox runs as root; the hardened baseline would reject it.
         run_as_root: true,
         run_as_user: None,
@@ -312,6 +315,7 @@ async fn cancel_tears_down_a_running_pod() {
         command: vec!["sh".into(), "-c".into(), "sleep 300".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: true, // busybox
         run_as_user: None,
         add_capabilities: vec![],

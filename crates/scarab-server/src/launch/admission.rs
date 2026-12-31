@@ -16,6 +16,7 @@ use crate::govern::libraries;
 use crate::govern::policy_checkpoints;
 use crate::launch::connections::GateConnections;
 use crate::launch::file_inputs::CheckedFiles;
+use crate::launch::given_inputs::GivenInputs;
 use crate::launch::governance::{
     admission_refusal_message, admit_steps, resolve_governance, run_cache_scope, Admission,
     AdmissionPorts, AdmissionRefusal, AdmittedFacts, PlacementAdmission, RunGovernance, RunPorts,
@@ -331,7 +332,7 @@ pub(crate) async fn admit_and_create_run(
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: RunClaim<'_>,
-    files: Option<&CheckedFiles<'_>>,
+    given: GivenInputs<'_>,
 ) -> Result<Admission, TriggerError> {
     let admission = admit_unrecorded(
         forge,
@@ -345,7 +346,7 @@ pub(crate) async fn admit_and_create_run(
         guarded_off,
         params,
         claim,
-        files,
+        given,
     )
     .await?;
     // On the webhook path the caller records the refusal with its delivery
@@ -386,6 +387,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::LibraryPermission { messages } => ("library_permission", messages),
         AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
         AdmissionRefusal::FileInput { messages } => ("file_input", messages),
+        AdmissionRefusal::SecretInput { messages } => ("secret_input", messages),
         AdmissionRefusal::PluginConnection { messages } => ("plugin_connection", messages),
         AdmissionRefusal::StepPrivileges { messages } => ("step_privileges", messages),
     };
@@ -511,6 +513,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::LibraryPermission { .. }
         | AdmissionRefusal::ApprovalGate { .. }
         | AdmissionRefusal::FileInput { .. }
+        | AdmissionRefusal::SecretInput { .. }
         | AdmissionRefusal::PluginConnection { .. }
         | AdmissionRefusal::StepPrivileges { .. } => Some((
             admission_refusal_message(refusal, org, project),
@@ -544,13 +547,13 @@ async fn admit_unrecorded(
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     claim: RunClaim<'_>,
-    files: Option<&CheckedFiles<'_>>,
+    given: GivenInputs<'_>,
 ) -> Result<Admission, TriggerError> {
-    // `files` (ADR 0096 §3): a dispatch's file inputs, checked before this
-    // is called; the Policies read them, and persisting claims and stores
-    // them once the Run's first row exists. A Pipeline with a file input
-    // started without them is refused first.
-    if let Some(refusal) = file_input_refusal(ir, files.is_some()) {
+    // `given` (ADR 0096 §3, 0108): a dispatch's file and secret inputs,
+    // checked before this is called; the Policies read them, and persisting
+    // claims and stores them once the Run's first row exists. A Pipeline with
+    // one started without it is refused first.
+    if let Some(refusal) = given.refusal(ir, event.is_fork_code()) {
         return Ok(Admission::Refused(refusal));
     }
     //
@@ -642,7 +645,7 @@ async fn admit_unrecorded(
                     None,
                     now,
                     params,
-                    files,
+                    given,
                     &serde_json::Map::new(),
                     // Not checked yet: the refused Run's input names no
                     // chosen connection.
@@ -756,7 +759,7 @@ async fn admit_unrecorded(
             Some(claim),
             now,
             params,
-            files,
+            given,
             &facts,
             &connections,
             guarded_off,
@@ -791,7 +794,7 @@ async fn admit_unrecorded(
         &gov,
         guarded_off,
         params,
-        files,
+        given,
         &admitted,
         concurrency_group.as_deref(),
         now,
@@ -1340,6 +1343,7 @@ pub(crate) fn run_create_facts(
             event: serde_json::Map::new(),
             guarded_off,
             files,
+            secrets: Vec::new(),
             gate_connections: Default::default(),
         });
     (facts, ctx)
@@ -1390,7 +1394,7 @@ async fn consult_run_create(
     creates_run: Option<RunClaim<'_>>,
     now: scarab_engine::Timestamp,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-    files: Option<&CheckedFiles<'_>>,
+    given: GivenInputs<'_>,
     event_facts: &serde_json::Map<String, serde_json::Value>,
     connections: &GateConnections,
     guarded_off: &scarab_pipeline::GuardedOff,
@@ -1420,12 +1424,16 @@ async fn consult_run_create(
         gov,
         now.0,
         params,
-        files.map(CheckedFiles::policy_facts).unwrap_or_default(),
+        given
+            .files
+            .map(CheckedFiles::policy_facts)
+            .unwrap_or_default(),
         guarded_off.clone(),
     );
     let facts = facts.map(|mut f| {
         f.event = event_facts.clone();
         f.gate_connections = connections.clone();
+        f.secrets = given.secrets.map(|s| s.policy_facts()).unwrap_or_default();
         f
     });
     // Building the input and evaluating it are CPU work; both run off the

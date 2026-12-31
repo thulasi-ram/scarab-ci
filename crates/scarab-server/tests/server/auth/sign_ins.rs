@@ -537,6 +537,7 @@ async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
         cfg: RetentionConfig {
             logs: RetentionPeriods::flat(HOUR),
             artifacts: RetentionPeriods::flat(HOUR),
+            secret_inputs: RetentionPeriods::flat(HOUR),
             webhook_delivery_ttl_ms: HOUR,
         },
         gc: GcConfig {

@@ -529,6 +529,7 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
         command: vec!["true".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

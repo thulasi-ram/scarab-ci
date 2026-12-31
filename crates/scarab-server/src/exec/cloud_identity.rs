@@ -321,6 +321,13 @@ impl<'a> IdentityLookup<'a> {
                 if step.secrets.iter().any(|s| s.env && s.name == *variable) {
                     clash(variable, SetBy::Secret);
                 }
+                if step
+                    .secret_inputs
+                    .iter()
+                    .any(|s| s.env && s.name == *variable)
+                {
+                    clash(variable, SetBy::Secret);
+                }
             }
             for other in &step.identities[i + 1..] {
                 let theirs = self.sets(other);

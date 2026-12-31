@@ -16,6 +16,7 @@ fn spec(command: Vec<&str>) -> StepSpec {
         command: command.into_iter().map(String::from).collect(),
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

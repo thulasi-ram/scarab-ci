@@ -151,7 +151,9 @@ pub async fn plan_rerun(
     };
     refuse_kept_skipped(db, run, target_step, &steps).await?;
     refuse_expired_files(db, snapshots, run).await?;
-    plan_rerun_over(db, snapshots, run, target, &steps, true).await
+    let plan = plan_rerun_over(db, snapshots, run, target, &steps, true).await?;
+    refuse_secret_inputs(db, run, &plan, false).await?;
+    Ok(plan)
 }
 
 /// ADR 0096 §7: a Rerun or Retry of a Run whose file input's file is no
@@ -177,6 +179,37 @@ async fn refuse_expired_files(
         }
         if !oracle.snapshot_present(&row.root).await {
             return Err(RerunError::FileExpired { param: row.param });
+        }
+    }
+    Ok(())
+}
+
+/// ADR 0108: a plan with a Step that names a secret input is refused for an
+/// app (`by_app`), which may not use one, and for anyone once the value is
+/// gone: the Step would launch without it. A Run that goes on keeps its
+/// values, so a Step's automatic retry needs no check.
+async fn refuse_secret_inputs(
+    db: &dyn Db,
+    run: &RunId,
+    plan: &RerunPlan,
+    by_app: bool,
+) -> Result<(), RerunError> {
+    let inputs = db.secret_inputs(run).await?;
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    for step in &plan.invalidated {
+        let Some(spec) = db.step_spec(run, step).await? else {
+            continue;
+        };
+        let named = |s: &scarab_pipeline::SecretInputRef| (step.clone(), s.input.clone());
+        if let Some((step, input)) = spec.secret_inputs.first().filter(|_| by_app).map(named) {
+            return Err(RerunError::SecretInputByApp { step, input });
+        }
+        let stored = |name: &str| inputs.iter().any(|i| i.name == name && i.stored);
+        let gone = spec.secret_inputs.iter().find(|s| !stored(&s.input));
+        if let Some((step, input)) = gone.map(named) {
+            return Err(RerunError::SecretInputExpired { step, input });
         }
     }
     Ok(())
@@ -683,6 +716,7 @@ pub async fn rerun_step_widened(
         unchanged_since: None,
         by: by.as_deref(),
         via: via.as_ref(),
+        by_app: false,
     };
     Ok(rearm(db, clock, snapshots, request).await?.plan)
 }
@@ -711,6 +745,9 @@ pub struct RearmRequest<'a> {
     pub unchanged_since: Option<&'a [u64]>,
     pub by: Option<&'a str>,
     pub via: Option<&'a DelegationTrail>,
+    /// An app asks for the person, so no Step that names a secret input may
+    /// run again ([`RerunError::SecretInputByApp`]).
+    pub by_app: bool,
 }
 
 /// An accepted [`rearm`].
@@ -748,6 +785,7 @@ pub async fn rearm(
         unchanged_since: request.unchanged_since,
         by: request.by,
         via: request.via,
+        by_app: request.by_app,
     };
     for _ in 0..REPLAN_LIMIT {
         let (plan, intervention) = match request.kind {
@@ -798,6 +836,7 @@ pub async fn ask_anyway(
         unchanged_since: None,
         by: by.as_deref(),
         via: via.as_ref(),
+        by_app: false,
     };
     Ok(rearm(db, clock, snapshots, request).await?.plan)
 }
@@ -814,6 +853,7 @@ struct Intervention<'a> {
     unchanged_since: Option<&'a [u64]>,
     by: Option<&'a str>,
     via: Option<&'a DelegationTrail>,
+    by_app: bool,
 }
 
 impl Intervention<'_> {
@@ -879,6 +919,7 @@ impl Intervention<'_> {
         };
         refuse_kept_skipped(db, run, target_step, &steps).await?;
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, true).await?;
+        refuse_secret_inputs(db, run, &plan, self.by_app).await?;
 
         // The Take boundary (ADR-0056) comes first in the journal, so a Take
         // view — a pure event-log replay up to this event — sees the run
@@ -982,6 +1023,7 @@ impl Intervention<'_> {
         // A Retry stays in its Take: a released Fork Run approval gate stays
         // released (ADR-0086 §9).
         let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, false).await?;
+        refuse_secret_inputs(db, run, &plan, self.by_app).await?;
         if let Some((step, services)) = uses_torn_down_service(db, run, &plan).await? {
             return Err(RerunError::ServicesTornDown { step, services });
         }
@@ -1198,6 +1240,7 @@ pub async fn retry_step_widened(
         unchanged_since: None,
         by: by.as_deref(),
         via: via.as_ref(),
+        by_app: false,
     };
     Ok(rearm(db, clock, snapshots, request).await?.plan)
 }

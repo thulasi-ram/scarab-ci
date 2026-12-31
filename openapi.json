@@ -11753,7 +11753,7 @@
             "description": "the request is malformed (an `Idempotency-Key` that is not 1 to 128 visible ASCII characters or is sent twice, a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"
           },
           "403": {
-            "description": "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"
+            "description": "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, or started a Pipeline with a secret input, a Run of fork code would take a secret input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"
           },
           "409": {
             "description": "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"
@@ -11762,7 +11762,7 @@
             "description": "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"
           },
           "503": {
-            "description": "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created"
+            "description": "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`), or the pipeline has a secret input and this server has no secret store: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created"
           }
         },
         "security": [
@@ -13078,7 +13078,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`"
           },
           "412": {
             "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
@@ -14201,7 +14201,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`"
           },
           "412": {
             "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
@@ -14259,7 +14259,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`"
           }
         },
         "security": [
@@ -14445,7 +14445,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`"
           },
           "412": {
             "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
@@ -17579,7 +17579,7 @@
           },
           "params": {
             "type": "object",
-            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project, or\n`{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`, the file input\n`param` of an earlier Run of this Project, whose file the Run stores\nagain. An app (an OAuth token or a Plugin) may only reuse, and only\nfrom a Run of the same Pipeline file for the same input. The Run\nstores the file before it starts. Absent = none supplied."
+            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project, or\n`{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`, the file input\n`param` of an earlier Run of this Project, whose file the Run stores\nagain. An app (an OAuth token or a Plugin) may only reuse, and only\nfrom a Run of the same Pipeline file for the same input. The Run\nstores the file before it starts. A `type: secret` input takes exactly\n`{\"secret\": \"<text>\"}`, from a person and never from an app; it is\nstored encrypted, and no answer has it. Absent = none supplied."
           },
           "pipeline": {
             "type": "string",
@@ -22216,6 +22216,19 @@
             "type": "boolean",
             "description": "This pipeline opts into `manual` dispatch (`on: manual`)."
           },
+          "secret_steps": {
+            "type": "object",
+            "description": "The Steps each `type: secret` input's value goes to, by input name:\nno other Step gets it. Omitted when the pipeline has none.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "sha": {
             "type": "string",
             "description": "The ref resolved to a concrete commit — the interface reflects this exact\ncommit; a subsequent dispatch should pin to it."
@@ -25252,6 +25265,29 @@
           }
         }
       },
+      "RunSecretParamDto": {
+        "type": "object",
+        "description": "One `type: secret` input of a Run.",
+        "required": [
+          "name",
+          "shown",
+          "expired"
+        ],
+        "properties": {
+          "expired": {
+            "type": "boolean",
+            "description": "The value was deleted, as the Run's files are after a while: a Step\nthat uses it cannot run again."
+          },
+          "name": {
+            "type": "string",
+            "description": "The input's name."
+          },
+          "shown": {
+            "type": "string",
+            "description": "What is shown in place of the value: its length, and for some values\nthe last 4 characters."
+          }
+        }
+      },
       "RunStatusResponse": {
         "type": "object",
         "required": [
@@ -25344,6 +25380,13 @@
             ],
             "format": "int64",
             "description": "The **run number** — the per-repo sequential `#N`,\nthe human handle shown in the run-detail breadcrumb + gutter. Absent for\nuntenanted inline runs and pre-allocation runs. Distinct from `id`."
+          },
+          "secret_params": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunSecretParamDto"
+            },
+            "description": "The `type: secret` inputs the Run was started with, by name, without\ntheir values. Omitted when it has none."
           },
           "secrets_withheld": {
             "type": "boolean",

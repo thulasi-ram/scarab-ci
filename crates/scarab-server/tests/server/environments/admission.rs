@@ -872,6 +872,7 @@ fn secret_step() -> (StepRun, StepSpec) {
         command: vec![],
         env: vec![],
         secrets: vec!["TOKEN".into()],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

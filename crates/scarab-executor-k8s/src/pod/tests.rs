@@ -60,6 +60,7 @@ fn admitted_grants_are_applied_as_exceptions() {
         command: vec![],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: true,
         run_as_user: None,
         add_capabilities: vec!["NET_ADMIN".into()],

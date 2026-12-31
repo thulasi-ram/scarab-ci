@@ -11,7 +11,8 @@ use sqlx::PgPool;
 
 /// 0157's index and 0158's revert use the function 0130 made, so their
 /// reverts come first, as in a rollback, which goes newest first.
-const REVERT_LATER: [&str; 28] = [
+const REVERT_LATER: [&str; 29] = [
+    include_str!("../../../../rollback/0185_revert.sql"),
     include_str!("../../../../rollback/0184_revert.sql"),
     include_str!("../../../../rollback/0183_revert.sql"),
     include_str!("../../../../rollback/0182_revert.sql"),
