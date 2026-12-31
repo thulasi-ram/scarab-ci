@@ -1,6 +1,6 @@
 # 0108. A launch parameter can be a secret, and can be marked as JSON
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-31
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0014](0014-secrets.md) (secrets), [0043](0043-launch-parameters-and-manual-dispatch.md)
