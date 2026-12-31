@@ -248,6 +248,28 @@ export function isFileExpired(e: unknown): boolean {
   return !!e && typeof e === "object" && (e as { code?: unknown }).code === RERUN_FILE_EXPIRED;
 }
 
+/** The `code` of the 409 they answer when a step that would run again uses a
+ * secret input whose value was deleted. */
+export const RERUN_SECRET_EXPIRED = "secret_expired";
+
+/** Whether a refused rerun request (`RunActionError`) was refused because a
+ * secret of the run was deleted. */
+export function isSecretExpired(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { code?: unknown }).code === RERUN_SECRET_EXPIRED;
+}
+
+/** What the confirm dialog says in place of the plan then, naming the
+ * deleted secret inputs when they are known. */
+export function secretExpiredText(names: readonly string[]): string {
+  const what =
+    names.length === 0
+      ? "A secret this run was started with was deleted"
+      : names.length === 1
+        ? `The secret given for ${names[0]} was deleted`
+        : `The secrets given for ${nameList([...names])} were deleted`;
+  return `${what}, so this step can't run again. Start a new run and enter ${names.length > 1 ? "them" : "it"} again.`;
+}
+
 /** The `code` of a refused rerun, retry or ask anyway whose tag no longer
  * holds (412): the run was changed since the page read it. The server's
  * answer is text, so the API client sets the code. */

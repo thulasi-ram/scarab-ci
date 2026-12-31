@@ -5,11 +5,13 @@
 // not evaluated here: static constraints only (required / type / options), CEL
 // is server-only.
 import { formatDeclaredSize, formatSize } from "./format";
+import { nameList } from "./snapshot-retention";
 
 /** The closed parameter vocabulary — each maps to one bounded widget. A
  * `file` input is a file picker that uploads the file before the run starts
- * (components/FileParamField). */
-export type ParamType = "string" | "boolean" | "number" | "choice" | "file";
+ * (components/FileParamField); a `secret` input is a masked box
+ * (components/SecretInput) whose value no answer of the server has. */
+export type ParamType = "string" | "boolean" | "number" | "choice" | "file" | "secret";
 
 /** A compiled launch-parameter spec, as served by the interface endpoint. The
  * generated schema types `inputs` as an opaque object (the pure crate can't
@@ -27,7 +29,12 @@ export type ParamSpec = {
   path?: string;
   /** For a `file` input: the largest file it takes, in bytes. */
   max_size?: number;
+  /** For a `string` or a `secret` input: what its value must be. */
+  format?: "json";
 };
+
+/** The most bytes a `secret` input takes, as the server caps it. */
+export const SECRET_MAX_BYTES = 32 * 1024;
 
 /** A file a run was started with, as the run's `params` holds it: the
  * uploaded file's name, size and digest, and the run it was taken from when
@@ -102,6 +109,46 @@ export function asRunFileParams(v: unknown): RunFileParam[] {
     out.push(f);
   }
   return out;
+}
+
+/** A secret a run was started with, as `GET /v1/runs/{id}` lists it in
+ * `secret_params`: what the server shows in place of the value, and whether
+ * the value was deleted since. */
+export type RunSecretParam = { name: string; shown: string; expired: boolean };
+
+/** A run's `secret_params`, read by hand as `asRunFileParams` reads its
+ * files. */
+export function asRunSecretParams(v: unknown): RunSecretParam[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((e) => {
+    const o = (e ?? {}) as Record<string, unknown>;
+    if (typeof o.name !== "string" || !o.name || typeof o.shown !== "string") return [];
+    return [{ name: o.name, shown: o.shown, expired: o.expired === true }];
+  });
+}
+
+/** What the form says under a secret input: which steps get the value. */
+export function secretGoesTo(steps: readonly string[] | undefined): string {
+  if (!steps || steps.length === 0) return "No step uses it.";
+  return `Goes to ${steps.length === 1 ? "step" : "steps"} ${nameList([...steps])} only.`;
+}
+
+/** Why `text` is not valid JSON, with the place where it breaks when the
+ * browser says, or null when it is. The browser's own message quotes the
+ * value, so it is never shown. */
+export function jsonProblem(text: string): string | null {
+  try {
+    JSON.parse(text);
+    return null;
+  } catch (e) {
+    const said = e instanceof Error ? e.message : "";
+    const line = said.match(/line (\d+) column (\d+)/);
+    if (line) return `not valid JSON at line ${line[1]}, column ${line[2]}`;
+    const at = said.match(/at position (\d+)/);
+    if (!at) return "not valid JSON";
+    const before = text.slice(0, Number(at[1])).split("\n");
+    return `not valid JSON at line ${before.length}, column ${before[before.length - 1]!.length + 1}`;
+  }
 }
 
 /** Whether the form can start a run: the pipeline declares `on: manual`. */
@@ -198,7 +245,16 @@ export function validateField(spec: ParamSpec, value: FieldValue): string | null
   }
   const s = typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
   const empty = s.trim() === "";
-  if (empty) return spec.required ? "required" : null;
+  if (empty && spec.required) return "required";
+  // An emptied string is sent empty, which is no JSON.
+  if (spec.format === "json" && (spec.type === "string" || spec.type === "secret")) {
+    const why = jsonProblem(s);
+    if (why) return why;
+  }
+  if (empty) return null;
+  if (spec.type === "secret" && new TextEncoder().encode(s).length > SECRET_MAX_BYTES) {
+    return "longer than the 32 KiB a secret input takes";
+  }
   if (spec.type === "number" && !DECIMAL.test(s.trim())) {
     return "must be a decimal number";
   }
@@ -224,8 +280,8 @@ export function validateForm(
 
 /** Map the validated form to a dispatch `params` body: a boolean as a JSON
  * boolean, an uploaded file as `{upload: id}`, a reused file as
- * `{from_run, param}` (the input's own name), everything else as the string
- * typed. The server parses a number
+ * `{from_run, param}` (the input's own name), a secret as `{secret: text}`,
+ * everything else as the string typed. The server parses a number
  * from its string, so a large integer keeps its digits and `1.0` stays a
  * float. A string is sent even when empty: the server keeps `""` apart from
  * an absent input. An empty number or choice is omitted, so the server
@@ -251,6 +307,10 @@ export function toRequestParams(
     const s = typeof v === "string" ? v : typeof v === "boolean" ? String(v) : "";
     if (spec.type === "string") {
       out[spec.name] = s;
+      continue;
+    }
+    if (spec.type === "secret") {
+      if (s !== "") out[spec.name] = { secret: s };
       continue;
     }
     if (s.trim() === "") continue;
@@ -304,7 +364,8 @@ export function priorParamsAsWritten(runJson: string): Record<string, unknown> {
  *
  * A file input takes the file `from` holds for it (the run the form was
  * opened from), as a file to reuse; a file value the form already held (a
- * form read again) is kept. `notCarried` names file inputs the prior run had
+ * form read again) is kept. So is a secret typed into the form; a run never
+ * has one to give, so the field starts empty. `notCarried` names file inputs the prior run had
  * that neither gives, so the UI can say what it did not carry over. */
 export function reconcilePrefill(
   specs: ParamSpec[],
@@ -330,6 +391,11 @@ export function reconcilePrefill(
         values[spec.name] = paramInitialValue(spec);
         notCarried.push(spec.name);
       }
+      continue;
+    }
+    if (spec.type === "secret") {
+      const typed = (raw as { secret?: unknown } | null)?.secret;
+      values[spec.name] = typeof typed === "string" ? typed : "";
       continue;
     }
     const carried: FieldValue | null =

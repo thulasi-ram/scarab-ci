@@ -2,10 +2,11 @@
 // the server stored them, one row per input. A bar above names the pipeline
 // and starts a new run filled in with these inputs. File inputs get their own
 // table under the others: the file, who uploaded it or the run it came from,
-// and a Download link, or when it expired.
+// and a Download link, or when it expired. A secret input shows what the
+// server says of it; the value itself never comes back.
 import { For, Show } from "solid-js";
 import Icon from "./Icon";
-import { paramValueText, type RunFileParam } from "../params";
+import { paramValueText, type RunFileParam, type RunSecretParam } from "../params";
 import { formatSize } from "../format";
 import { dayMonth } from "../fmt";
 import { runLabel } from "../file-upload";
@@ -17,16 +18,22 @@ export default function RunInputs(props: {
   params: Record<string, unknown>;
   /** The run's file inputs (`file_params`). */
   files: RunFileParam[];
+  /** The run's secret inputs (`secret_params`). */
+  secrets: RunSecretParam[];
   /** Whether the run's files have passed their retention, and when. */
   retention: { expired: boolean; expires_at?: number | null } | null;
   pipeline: string | null;
   onNewRun: () => void;
 }) {
   const fileNames = () => new Set(props.files.map((f) => f.name));
-  const rows = () =>
-    Object.entries(props.params)
-      .filter(([k]) => !fileNames().has(k))
-      .sort(([a], [b]) => a.localeCompare(b));
+  type Row = { name: string; value?: unknown; secret?: RunSecretParam };
+  const rows = (): Row[] =>
+    [
+      ...Object.entries(props.params)
+        .filter(([k]) => !fileNames().has(k))
+        .map(([name, value]) => ({ name, value })),
+      ...props.secrets.map((secret) => ({ name: secret.name, secret })),
+    ].sort((a, b) => a.name.localeCompare(b.name));
   const files = () => [...props.files].sort((a, b) => a.name.localeCompare(b.name));
   const download = (name: string) =>
     `/v1/runs/${encodeURIComponent(props.runId)}/params/${encodeURIComponent(name)}/file`;
@@ -53,12 +60,27 @@ export default function RunInputs(props: {
         <Show when={rows().length > 0}>
           <dl class="ri-list">
             <For each={rows()}>
-              {([k, v]) => (
+              {(row) => (
                 <div class="ri-row">
-                  <dt class="mono">{k}</dt>
-                  <dd class="mono" classList={{ str: typeof v === "string" }}>
-                    {paramValueText(v)}
-                  </dd>
+                  <dt class="mono">{row.name}</dt>
+                  <Show
+                    when={row.secret}
+                    fallback={
+                      <dd class="mono" classList={{ str: typeof row.value === "string" }}>
+                        {paramValueText(row.value)}
+                      </dd>
+                    }
+                  >
+                    {(s) => (
+                      <dd class="ri-secret">
+                        <Icon icon="key-round" size={13} />
+                        <span>Secret, {s().shown}</span>
+                        <Show when={s().expired}>
+                          <span class="ri-gone">Value deleted</span>
+                        </Show>
+                      </dd>
+                    )}
+                  </Show>
                 </div>
               )}
             </For>

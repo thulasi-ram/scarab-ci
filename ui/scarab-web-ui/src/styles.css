@@ -5485,6 +5485,8 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .ri-row dt { color: var(--sage); }
 .ri-row dd { color: var(--soft-white); overflow-wrap: anywhere; white-space: pre-wrap; }
 .ri-row dd.str { color: var(--copper); }
+.ri-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ri-secret svg { flex: none; color: var(--sage); }
 .ri-empty { margin: 0; padding: 18px 14px; }
 .rpd-fail { display: flex; flex-direction: column; gap: 8px; }
 .rpd-fail .error { margin: 0; overflow-wrap: anywhere; }
@@ -5545,7 +5547,7 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .ri-files .dim { color: var(--muted-sage); }
 .ri-files a { text-decoration: none; }
 .ri-files .ri-dl { text-align: right; white-space: nowrap; }
-.ri-files .ri-gone { color: var(--warn); }
+.ri-list .ri-gone, .ri-files .ri-gone { color: var(--warn); }
 
 /* The Run page's notices of what its steps got less of than the pipeline
    declares: for fork code, and the rest. */

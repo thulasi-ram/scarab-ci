@@ -11,6 +11,7 @@ import {
   paramValueText,
   priorParamsAsWritten,
   reconcilePrefill,
+  SECRET_MAX_BYTES,
   toRequestParams,
   validateField,
   type ParamSpec,
@@ -319,5 +320,30 @@ describe("mapServerError", () => {
       fieldErrors: {},
       formError: "could not read the file of Run #4 now; try again later",
     });
+  });
+});
+
+// A secret input (ADR 0108). Kills: a value in the text that says it is not
+// JSON; a trimmed or missing value sent; a value offered from an earlier run.
+describe("a secret input", () => {
+  const pw: ParamSpec = { name: "pw", type: "secret", required: true };
+  const creds: ParamSpec = { ...pw, name: "creds", format: "json" };
+
+  it("is checked without a word of the value", () => {
+    expect(validateField(pw, "")).toBe("required");
+    expect(validateField(pw, " p w\n")).toBeNull();
+    expect(validateField(pw, "é".repeat(SECRET_MAX_BYTES / 2 + 1))).toContain("32 KiB");
+    expect(validateField(creds, '{"a": "b"}')).toBeNull();
+    for (const bad of ['{"a": hunter2}', '{"a": "hunter2"', "hunter2"]) {
+      const why = validateField(creds, bad);
+      expect(why).toContain("not valid JSON");
+      expect(why).not.toContain("hunter");
+    }
+  });
+
+  it("is sent exactly, and never comes from an earlier run", () => {
+    expect(toRequestParams([pw], { pw: " x\n" })).toEqual({ pw: { secret: " x\n" } });
+    expect(reconcilePrefill([pw], { pw: "28 characters" })).toMatchObject({ values: { pw: "" }, reset: [] });
+    expect(reconcilePrefill([pw], { pw: { secret: "typed" } })).toMatchObject({ values: { pw: "typed" } });
   });
 });

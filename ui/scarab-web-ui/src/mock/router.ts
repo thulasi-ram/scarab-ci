@@ -32,6 +32,10 @@ import {
   mockCatalog,
   mockDispatch,
   mockInputs,
+  mockSecretSteps,
+  SECRET_RUN_ID,
+  secretExpiredRefusal,
+  secretRunStatus,
   mockMovedSha,
   projects,
   repoRuns,
@@ -369,7 +373,7 @@ export function route(pathname: string, search: string, method: string, body = "
     const entry = mockCatalog.find((c) => c.name === name || c.name === bare);
     if (!entry || entry.error) return new Response(`no pipeline "${name}"`, { status: 404 });
     const sha = (!/^[0-9a-f]{7,40}$/.test(ref) && mockMovedSha()) || MOCK_PIPELINE_SHA;
-    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [] });
+    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [], secret_steps: mockSecretSteps[entry.name] });
   }
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
     return mockDispatch(body, key);
@@ -1011,6 +1015,7 @@ export function route(pathname: string, search: string, method: string, body = "
     [FILE_RUN_ID, fileRunStatus],
     [FILE_REUSED_RUN_ID, fileReusedRunStatus],
     [FILE_EXPIRED_RUN_ID, fileExpiredRunStatus],
+    [SECRET_RUN_ID, secretRunStatus],
   ] as const) {
     if (p === `/v1/runs/${id}`) return json(withStepKeys(run));
     if (p === `/v1/runs/${id}/events`) {
@@ -1020,11 +1025,9 @@ export function route(pathname: string, search: string, method: string, body = "
     if (p === `/v1/runs/${id}/artifacts`) return json([]);
     if (p === `/v1/runs/${id}/services`) return json([]);
   }
-  if (
-    p.startsWith(`/v1/runs/${FILE_EXPIRED_RUN_ID}/`) &&
-    /\/(steps\/[^/]+\/(rerun|retry|rerun-plan)|gates\/[^/]+\/ask-anyway)$/.test(p)
-  ) {
-    return fileExpiredRefusal();
+  if (/\/(steps\/[^/]+\/(rerun|retry|rerun-plan)|gates\/[^/]+\/ask-anyway)$/.test(p)) {
+    if (p.startsWith(`/v1/runs/${FILE_EXPIRED_RUN_ID}/`)) return fileExpiredRefusal();
+    if (p.startsWith(`/v1/runs/${SECRET_RUN_ID}/`)) return secretExpiredRefusal();
   }
   // the ENVIRONMENT GATE run
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));

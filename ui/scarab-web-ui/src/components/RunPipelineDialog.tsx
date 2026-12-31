@@ -14,7 +14,8 @@
 //
 // A file input uploads its file before the run starts (FileParamField); the
 // Run button waits until every file input has one. Opened from a run's page,
-// a file input starts with that run's file, sent as a reference to it.
+// a file input starts with that run's file, sent as a reference to it. A
+// secret input (SecretInput) always starts empty: no run gives its value back.
 //
 // The dispatch carries an idempotency key, the same for the same form. When no
 // answer came, Run sends the request again: the server then answers with the
@@ -42,6 +43,8 @@ import {
   initialValues,
   isFileValue,
   reconcilePrefill,
+  secretGoesTo,
+  validateField,
   validateForm,
   toRequestParams,
   mapServerError,
@@ -51,11 +54,12 @@ import {
 } from "../params";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import CompileErrors from "./CompileErrors";
-import { Checkbox, Field, Input } from "./Field";
+import { Checkbox, Field, Input, Textarea } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
 import FileParamField from "./FileParamField";
+import SecretInput from "./SecretInput";
 import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 import { requestKeys } from "../request-keys";
 
@@ -266,6 +270,8 @@ export default function RunPipelineDialog(props: {
         repo={props.repo}
         from={props.prefillFrom}
         upload={upload}
+        goesTo={ifaceValue()?.secret_steps?.[spec.name]}
+        sending={submitting()}
       />
     );
     // On/off inputs read as a group on their own rows after the others.
@@ -478,6 +484,9 @@ function ParamField(props: {
   repo: string;
   from: PrefillFrom | undefined;
   upload: ReturnType<typeof uploadQueue>;
+  /** For a secret input: the steps that get it. */
+  goesTo: string[] | undefined;
+  sending: boolean;
 }) {
   const spec = props.spec;
   const str = () => (typeof props.value === "string" ? props.value : "");
@@ -503,6 +512,33 @@ function ParamField(props: {
         upload={props.upload}
         onChange={(v) => props.onChange(v)}
       />
+    );
+  }
+
+  if (spec.type === "secret" || (spec.type === "string" && spec.format === "json")) {
+    // Whether the text is JSON is said once the box is left, not while it is
+    // typed.
+    const [left, setLeft] = createSignal(false);
+    const problem = () => props.error ?? (left() && str() !== "" ? validateField(spec, str()) : null);
+    const set = (v: string) => {
+      setLeft(false);
+      props.onChange(v);
+    };
+    const help = () => (
+      <>
+        {spec.description}
+        <Show when={spec.format === "json"}> Must be valid JSON.</Show>
+        <Show when={spec.type === "secret"}> {secretGoesTo(props.goesTo)}</Show>
+      </>
+    );
+    return (
+      <div class="rpd-wide" onFocusOut={() => setLeft(true)}>
+        <Field label={label} required={spec.required} help={help()} error={problem()}>
+          <Show when={spec.type === "secret"} fallback={<Textarea mono rows={4} value={str()} onValue={set} />}>
+            <SecretInput value={str()} onValue={set} disabled={props.sending} />
+          </Show>
+        </Field>
+      </div>
     );
   }
 

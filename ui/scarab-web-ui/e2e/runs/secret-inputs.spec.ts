@@ -1,0 +1,64 @@
+// A pipeline with secret inputs (ADR 0108): the Run dialog, and the page of a
+// run that was started with them.
+import { test, expect, type Page } from "@playwright/test";
+import { collectErrors } from "../page-helpers";
+
+const SECRET_RUN = "/acme/scarab/runs/0190f8a2000071fb8c00f11e5a7c9d44";
+const TYPED = "tr0ub4dor-horse-battery-a1b2";
+const CREDS = '{"username": "billing",\n "word": "hunter2"}';
+
+const dispatches = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __scarabMockDispatches?: unknown[] }).__scarabMockDispatches ?? []);
+
+test("the Run dialog takes secrets, says which steps get them, and checks the JSON", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: /^rotate-password$/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run rotate-password" });
+  await expect(dialog).toContainText("The password to set. Goes to step rotate only.");
+  await expect(dialog).toContainText("Goes to steps rotate and check only.");
+
+  const password = dialog.getByRole("textbox", { name: "new_password" });
+  const creds = dialog.getByRole("textbox", { name: "db_creds" });
+  await password.fill(TYPED);
+  await creds.fill('{"username": "billing", "word": hunter2}');
+  await dialog.getByRole("textbox", { name: "options" }).click();
+  // Said without a word of the value.
+  await expect(dialog).toContainText("not valid JSON");
+  await expect(dialog).not.toContainText("hunter2");
+  await expect(dialog).not.toContainText(TYPED);
+  await dialog.getByRole("button", { name: "Run", exact: true }).click();
+  expect(await dispatches(page)).toEqual([]);
+
+  await dialog.getByRole("button", { name: "Edit value" }).last().click();
+  await creds.fill(CREDS);
+  await expect(dialog).not.toContainText("not valid JSON");
+  await dialog.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await dispatches(page)).toMatchObject([
+    { params: { new_password: { secret: TYPED }, db_creds: { secret: CREDS }, options: "{}" } },
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test("a run shows what its secrets were, never the values, and asks for them again", async ({ page }) => {
+  await page.goto(`${SECRET_RUN}?tab=inputs`);
+  await page.getByRole("tab", { name: "Inputs 3" }).click();
+  await expect(page.getByText("Secret, 28 characters, ends in a1b2")).toBeVisible();
+  await expect(page.getByText("Secret, 4 lines, 96 characters")).toBeVisible();
+  await expect(page.getByText("Value deleted", { exact: true })).toHaveCount(2);
+
+  await page.getByRole("button", { name: "New run with these inputs" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Run rotate-password" });
+  await expect(dialog.getByRole("textbox", { name: "new_password" })).toHaveValue("");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("a step whose secret was deleted says so, and offers a new run", async ({ page }) => {
+  await page.goto(`${SECRET_RUN}?step=publish`);
+  await page.getByRole("button", { name: /^Retry/ }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("The secrets given for db_creds and new_password were deleted, so this step can't run again.");
+  await dialog.getByRole("button", { name: "New run" }).click();
+  await expect(page.getByRole("dialog", { name: "Run rotate-password" })).toBeVisible();
+});

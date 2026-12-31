@@ -49,6 +49,9 @@ export const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
 // its file has expired: its Rerun, Retry and rerun preview answer 409
 // `file_expired`, and a new run from it asks for the file again.
 export const FILE_EXPIRED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d43";
+// The SECRET run: started with two secrets, one of them deleted since, so its
+// step cannot run again.
+export const SECRET_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d44";
 
 // ── Run pipeline launcher ─────────────────────────────────────────────────
 // The manual catalog at any ref: `release` takes a spread of typed inputs,
@@ -68,6 +71,7 @@ export const mockCatalog = [
   { name: "deploy", manual: true, api: false },
   { name: "docs", manual: true, api: false },
   { name: "release-notes", manual: true, api: true },
+  { name: "rotate-password", manual: true, api: false },
   { name: "nightly-bench", manual: false, api: false, error: "line 14: unknown key `timout` (did you mean `timeout`?)" },
 ];
 export const mockInputs: Record<string, unknown[]> = {
@@ -85,6 +89,11 @@ export const mockInputs: Record<string, unknown[]> = {
     { name: "image_tag", type: "string", required: true },
     { name: "canary", type: "boolean", required: false, default: false },
   ],
+  "rotate-password": [
+    { name: "new_password", type: "secret", required: true, description: "The password to set." },
+    { name: "db_creds", type: "secret", required: true, format: "json", description: "The database account to change." },
+    { name: "options", type: "string", required: false, default: "{}", format: "json", description: "Settings of the rotation." },
+  ],
   "release-notes": [
     {
       name: "notes",
@@ -96,6 +105,11 @@ export const mockInputs: Record<string, unknown[]> = {
     },
     { name: "version", type: "string", required: true },
   ],
+};
+
+/** The steps each secret input goes to (`secret_steps`). */
+export const mockSecretSteps: Record<string, Record<string, string[]>> = {
+  "rotate-password": { new_password: ["rotate"], db_creds: ["rotate", "check"] },
 };
 
 // The launcher's dispatch (`POST …/dispatch`) answers as the server does for
@@ -1269,6 +1283,19 @@ export const fileExpiredRunStatus = fileRun(
   { status: "failed", at: ago(16 * 24 * 60 * min), expired: true },
 );
 
+/** A run of the `rotate-password` pipeline: the server lists its secrets in
+ * `secret_params`, never in `params`. */
+export const secretRunStatus = {
+  ...fileRun(SECRET_RUN_ID, 131, "Rotate the billing password", {}, { status: "failed", at: ago(15 * 24 * 60 * min) }),
+  pipeline: "rotate-password",
+  params: { options: "{}" },
+  file_params: undefined,
+  secret_params: [
+    { name: "db_creds", shown: "4 lines, 96 characters", expired: true },
+    { name: "new_password", shown: "28 characters, ends in a1b2", expired: true },
+  ],
+} as unknown as RunStatusDto;
+
 /** The events of a file run: a push to main, so "New run with these
  * inputs" reads the form at main. */
 export function fileRunEvents(id: string, at: number): string {
@@ -1291,6 +1318,11 @@ export function fileRunEvents(id: string, at: number): string {
     e(at, { AttemptStarted: { step: "publish", attempt: "a1" } }),
     e(at + min, { AttemptFinished: { step: "publish", attempt: "a1" } }),
   ].join("");
+}
+
+/** The 409 for a step whose secret input was deleted. */
+export function secretExpiredRefusal(): Response {
+  return json({ code: "secret_expired", message: "the secret input has expired; start a new Run" }, { status: 409 });
 }
 
 /** The 409 the server answers a Rerun, a Retry, Ask anyway or the rerun

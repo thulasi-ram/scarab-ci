@@ -43,6 +43,7 @@ import {
   relaunchParams,
   runParams,
   runFileParams,
+  runSecretParams,
   filePrefill,
   listArtifacts,
   artifactUrl,
@@ -86,7 +87,16 @@ import {
   skipConditionLines,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
-import { isFileExpired, isRunChanged, planDivergence, RUN_CHANGED_NOTE, type ConfirmKind } from "../rerun-confirm";
+import {
+  fileExpiredText,
+  isFileExpired,
+  isRunChanged,
+  isSecretExpired,
+  planDivergence,
+  RUN_CHANGED_NOTE,
+  secretExpiredText,
+  type ConfirmKind,
+} from "../rerun-confirm";
 import { clock, isYankRefusal, rerunYank, yankNote } from "../run-origin";
 import {
   clampRunUrl,
@@ -239,7 +249,10 @@ export default function RunDetail() {
   const [planFailed, setPlanFailed] = createSignal(false);
   // The server refused the preview or the rerun because the run's file has
   // expired: the confirm dialog offers a new run instead.
-  const [fileGone, setFileGone] = createSignal(false);
+  const [inputGone, setInputGone] = createSignal<"file" | "secret" | null>(null);
+  // `params` has the files; the secrets are listed apart from it.
+  const inputCount = (r: RunStatus) => Object.keys(runParams(r)).length + runSecretParams(r).length;
+  const goneInput = (e: unknown) => (isFileExpired(e) ? "file" : isSecretExpired(e) ? "secret" : null);
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
   // what the pin endpoint returned.
   const [pinState, setPinState] = createSignal<RetentionInfo | null>(null);
@@ -775,7 +788,7 @@ export default function RunDetail() {
     // this step's headline.
     setPlan(null);
     setPlanFailed(false);
-    setFileGone(false);
+    setInputGone(null);
     if (!step || isServiceSel() || timeTraveling()) {
       return;
     }
@@ -789,7 +802,7 @@ export default function RunDetail() {
       .catch((e: unknown) => {
         if (sel() !== step || id() !== forRun) return;
         setPlanFailed(true);
-        setFileGone(isFileExpired(e));
+        setInputGone(goneInput(e));
       });
   });
 
@@ -926,7 +939,8 @@ export default function RunDetail() {
       return;
     }
     const msg = failureText(out.error);
-    if (isFileExpired(out.error)) setFileGone(true);
+    const gone = goneInput(out.error);
+    if (gone) setInputGone(gone);
     // In the dialog when it is still open for this request; otherwise it
     // was closed meanwhile, and the refusal shows as a toast.
     const c = confirming();
@@ -1381,8 +1395,8 @@ export default function RunDetail() {
                 onClick={() => setRunTab("inputs")}
               >
                 Inputs{" "}
-                <span class="run-tab-n" classList={{ zero: Object.keys(runParams(r())).length === 0 }}>
-                  {Object.keys(runParams(r())).length}
+                <span class="run-tab-n" classList={{ zero: inputCount(r()) === 0 }}>
+                  {inputCount(r())}
                 </span>
               </button>
               <button
@@ -1771,7 +1785,17 @@ export default function RunDetail() {
                   loading={!planFor(c.step) && !planFailed()}
                   busy={againAct.busy()}
                   error={againError()}
-                  fileExpired={fileGone() ? runFileParams(r()) : null}
+                  gone={
+                    inputGone() === "file"
+                      ? fileExpiredText(runFileParams(r()))
+                      : inputGone() === "secret"
+                        ? secretExpiredText(
+                            runSecretParams(r())
+                              .filter((s) => s.expired)
+                              .map((s) => s.name),
+                          )
+                        : null
+                  }
                   onNewRun={() => {
                     setConfirming(null);
                     void newRunWithInputs();
@@ -1836,6 +1860,7 @@ export default function RunDetail() {
                 runId={id()}
                 params={runParams(r())}
                 files={runFileParams(r())}
+                secrets={runSecretParams(r())}
                 retention={retention()}
                 pipeline={r().pipeline ?? null}
                 onNewRun={newRunWithInputs}
