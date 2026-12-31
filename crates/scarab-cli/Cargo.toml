@@ -27,6 +27,10 @@ sha2 = { workspace = true }
 # `run` makes a random idempotency key for each command.
 uuid = { workspace = true }
 
+# `run --secret` asks on the terminal with echo off.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # ADR-0073 C8: `tests/security.rs` drives the real `scarab` binary against
 # the REAL server router (in process, on an ephemeral port) with in-memory
