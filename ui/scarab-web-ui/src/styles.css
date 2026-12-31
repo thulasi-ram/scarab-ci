@@ -5144,6 +5144,27 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .ss-field:disabled .ss-label { color: var(--muted-sage); }
 .f-area { align-items: stretch; padding: 6px 9px; }
 .f-area textarea.f-inp { height: auto; min-height: 80px; resize: vertical; line-height: 1.6; tab-size: 2; }
+/* SecretInput: a masked text area as tall as its text, with an eye. */
+.f-sec { align-items: flex-start; gap: 4px; padding: 0 1px 0 9px; }
+.f-sec textarea.f-inp { padding: 4px 0; resize: none; line-height: 20px; overflow-wrap: anywhere; }
+.f-sec textarea.is-masked { -webkit-text-security: disc; }
+.f-sec textarea::placeholder { -webkit-text-security: none; }
+/* A browser that cannot mask a text area: the text is not drawn at all. */
+@supports not (-webkit-text-security: disc) {
+  .f-sec textarea.is-masked { color: transparent; caret-color: var(--soft-white); }
+}
+.f-sec-v { max-height: 150px; overflow-y: auto; white-space: pre-wrap; }
+.f-eye {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--muted-sage); cursor: pointer;
+}
+.f-eye:hover, .f-eye[aria-pressed="true"] { color: var(--soft-white); }
+.f-eye:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.f-eye:disabled { opacity: 0.35; cursor: default; }
+.f-sec-warn { display: flex; gap: 6px; align-items: flex-start; margin: 5px 0 0; color: var(--warn); line-height: 1.45; }
+.f-sec-warn svg { flex: none; margin-top: 2px; }
+.f-sec-fix { padding: 0; border: 0; background: none; font: var(--t-body); color: var(--emerald); text-decoration: underline; cursor: pointer; }
 
 /* A field is as wide as what goes in it, and no wider than 520px on a page. A
    code editor (.f.wide) takes the column. */

@@ -61,6 +61,7 @@ import {
   Maximize2,
   Plug,
   Eye,
+  EyeOff,
   Upload,
   FileX,
   Users,
@@ -146,6 +147,7 @@ const ICONS: Record<string, IconNode> = {
   // A file input in the Run dialog: who can download the file, the upload,
   // and a file that has expired.
   eye: Eye as IconNode,
+  "eye-off": EyeOff as IconNode,
   upload: Upload as IconNode,
   "file-x": FileX as IconNode,
   // An exclamation mark with no outline, to sit inside a round status mark.

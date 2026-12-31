@@ -9,6 +9,7 @@ import { orgPageHref } from "../org-page";
 import BusyButton, { useAction } from "./BusyButton";
 import { Field, Input } from "./Field";
 import Icon from "./Icon";
+import SecretInput from "./SecretInput";
 
 /** Where the docs describe setting up the GitHub App and adding connections. */
 export const CONNECTIONS_DOCS =
@@ -145,8 +146,8 @@ export function GithubInstallSteps(props: {
  * their own way.
  *
  * Forgejo-only by construction — a GitHub form would be a lie (the server
- * refuses it, because installing the App is the registration). The token field is
- * `type="password"` and write-only end to end: it is posted once and the server
+ * refuses it, because installing the App is the registration). The token is
+ * masked as it is typed and write-only end to end: it is posted once and the server
  * stores it under a handle it generates itself, so there is no code path, here or
  * on the server, that can render it back.
  *
@@ -206,7 +207,13 @@ export function forgejoForm(props: {
           required
           help="It needs repository read and webhook administration on the repositories you intend to build. It is stored encrypted and never displayed again."
         >
-          <Input type="password" placeholder="token (write-only)" value={token()} onValue={setToken} />
+          <SecretInput
+            oneLine
+            placeholder="token (write-only)"
+            value={token()}
+            onValue={setToken}
+            disabled={saving()}
+          />
         </Field>
       </Sec>
     </>

@@ -1547,7 +1547,7 @@ test("org secrets: the key list with the Org default and a line per Environment,
   await expect(dialog.getByRole("heading", { name: "New secret" })).toBeVisible();
   await expect(dialog).toContainText("never displayed. You can overwrite it but not read it back.");
   await dialog.getByRole("textbox", { name: "Name" }).fill("NPM_TOKEN");
-  await dialog.getByLabel("Value").fill("npm_x");
+  await dialog.getByLabel("Value", { exact: true }).fill("npm_x");
   await choose(page, dialog.getByLabel("Scope"), "production");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(panel.getByRole("button", { name: /NPM_TOKEN/ })).toContainText(

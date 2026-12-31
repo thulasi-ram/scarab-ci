@@ -84,7 +84,7 @@ export function Field(props: {
 }
 
 /** The id and ARIA a control inside a Field should carry. */
-function useFieldAttrs(own: { id?: string; invalid?: boolean }) {
+export function useFieldAttrs(own: { id?: string; invalid?: boolean }) {
   const ctx = useContext(FieldContext);
   return {
     id: () => own.id ?? ctx?.id,

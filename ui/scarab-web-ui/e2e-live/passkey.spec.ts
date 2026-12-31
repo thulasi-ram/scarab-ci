@@ -64,7 +64,7 @@ test("a person signs in, enrolls a passkey, and confirms a secret write with it"
   await secrets.getByRole("button", { name: "New secret" }).click();
   const form = page.getByRole("dialog", { name: "New secret" });
   await form.getByRole("textbox", { name: "Name" }).fill(secret);
-  await form.getByLabel("Value").fill("confirmed with a passkey");
+  await form.getByLabel("Value", { exact: true }).fill("confirmed with a passkey");
   await form.getByRole("button", { name: "Save" }).click();
 
   const stepUp = page.getByRole("dialog", { name: "Confirm it's you" });
