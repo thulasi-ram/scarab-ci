@@ -331,6 +331,7 @@ fn inline_level(
                 !step.identities_before_approval.is_empty(),
             ),
             ("library_requests", !step.library_requests.is_empty()),
+            ("secret_inputs", !step.secret_inputs.is_empty()),
         ] {
             if set {
                 let place = match stack.last() {

@@ -276,11 +276,13 @@ pub(crate) fn paths_overlap(a: &str, b: &str) -> bool {
 /// so it must be a valid file name and Secret key, must not be one Scarab
 /// writes there itself, and is listed once. An `env: true` entry must also
 /// be an environment variable name that neither Scarab nor the Step's own
-/// `env:` sets.
+/// `env:` sets. Stored secrets and secret inputs (ADR 0108) share the
+/// directory, so they share the names.
 pub(crate) fn validate_secrets(step: &StepSpec, diagnostics: &mut Vec<String>) {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for secret in &step.secrets {
-        let name = secret.name.as_str();
+    let stored = step.secrets.iter().map(|s| (s.name.as_str(), s.env));
+    let typed = step.secret_inputs.iter().map(|s| (s.name.as_str(), s.env));
+    for (name, env) in stored.chain(typed) {
         if !seen.insert(name) {
             diagnostics.push(format!(
                 "step `{}`: secret `{name}` is listed more than once",
@@ -305,7 +307,7 @@ pub(crate) fn validate_secrets(step: &StepSpec, diagnostics: &mut Vec<String>) {
             ));
             continue;
         }
-        if !secret.env {
+        if !env {
             continue;
         }
         if !is_env_var_name(name) {
@@ -422,8 +424,12 @@ pub(crate) fn mentions_shell_var(text: &str, name: &str) -> bool {
 pub fn secret_env_warnings(ir: &PipelineIr) -> Vec<String> {
     let mut out = Vec::new();
     for step in &ir.steps {
-        for secret in step.secrets.iter().filter(|s| !s.env) {
-            let name = secret.name.as_str();
+        let stored = step.secrets.iter().map(|s| (s.name.as_str(), s.env, None));
+        let typed = step
+            .secret_inputs
+            .iter()
+            .map(|s| (s.name.as_str(), s.env, Some(s.input.as_str())));
+        for (name, _, input) in stored.chain(typed).filter(|(_, env, _)| !env) {
             if !is_env_var_name(name) {
                 continue;
             }
@@ -434,10 +440,15 @@ pub fn secret_env_warnings(ir: &PipelineIr) -> Vec<String> {
             else {
                 continue;
             };
+            let entry = match input {
+                None => format!("name: {name}"),
+                Some(input) if input == name => format!("input: {input}"),
+                Some(input) => format!("input: {input}, name: {name}"),
+            };
             out.push(format!(
                 "step `{}`: `command[{at}]` reads `${name}`, but secret `{name}` is a file, not \
                  an environment variable; read {SECRETS_DIR}/{name}, or list the secret as \
-                 `{{ name: {name}, env: true }}`",
+                 `{{ {entry}, env: true }}`",
                 step.id
             ));
         }

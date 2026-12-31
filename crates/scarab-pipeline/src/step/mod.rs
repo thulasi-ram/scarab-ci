@@ -16,10 +16,10 @@ pub use credentials::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
     cloud_identity_token_env, cloud_identity_token_file, is_cloud_identity_name,
     is_cloud_identity_target_name, is_env_var_name, is_secret_file_name, ForgeToken, IdentityRef,
-    RegistryAuth, SecretRef, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR,
-    CLOUD_IDENTITY_ENV_PREFIX, CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE,
-    FORGE_USERNAME_FILE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES,
-    SECRETS_DIR,
+    RegistryAuth, SecretInputRef, SecretRef, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT,
+    CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX, CLOUD_IDENTITY_SERVER_TOKEN_FILE,
+    FORGE_TOKEN_FILE, FORGE_USERNAME_FILE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
+    RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use failure::{
     is_check_lane_name, AllowFailure, ExitCodes, Retry, RetryOn, CHECK_LANE_NAME_MAX,
@@ -197,6 +197,12 @@ pub struct StepSpec {
     /// any (flow audit S2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretRef>,
+    /// The secret inputs this Step gets (ADR 0108), written under `secrets:`
+    /// as `{ input: … }` and moved here by the compiler, so that nothing that
+    /// reads stored secrets takes one for a stored secret. An authored one is
+    /// a compile error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_inputs: Vec<SecretInputRef>,
     /// The cloud identities this Step asks for by name (ADR-0090), each
     /// resolved like a secret against the Run's org, Project and
     /// Environment. Run creation refuses a name that resolves to nothing. In

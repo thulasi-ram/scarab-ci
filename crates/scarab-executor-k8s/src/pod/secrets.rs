@@ -829,6 +829,7 @@ mod tests {
         spec.secrets = vec![
             "NPM_TOKEN".into(),
             scarab_pipeline::SecretRef {
+                input: None,
                 name: "DB_PASS".into(),
                 env: true,
             },

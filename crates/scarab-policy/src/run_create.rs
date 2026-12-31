@@ -527,7 +527,7 @@ pub enum EnvironmentUse {
 }
 
 /// What `step` uses of the Environment. It uses the Environment's authority
-/// (ADR-0075 §5) when it declares secrets, asks for a cloud identity
+/// (ADR-0075 §5) when it declares secrets, names a secret input (ADR 0108), asks for a cloud identity
 /// (ADR-0090), requests a governed grant or a raw overlay, is a deploy Step
 /// (itself, or every non-gate Step of a `deploy: true` Pipeline), or asks for
 /// `forge_token: write` (ADR-0076 §9). One such use needs an approval, but for
@@ -545,6 +545,7 @@ pub fn environment_use(
         .as_ref()
         .is_some_and(|s| s.privileged || !s.add_capabilities.is_empty());
     let more_than_identities = !step.secrets.is_empty()
+        || !step.secret_inputs.is_empty()
         || governed_grant
         || step.k8s_overlay.is_some()
         || step.deploy

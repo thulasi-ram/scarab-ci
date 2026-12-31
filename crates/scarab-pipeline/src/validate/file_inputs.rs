@@ -13,10 +13,10 @@ use crate::params::{
 use crate::scope::{file_bindings, reads_run_inputs, FilePlacement};
 use crate::validate::checks::paths_overlap;
 
-/// The trigger kinds that may start a Pipeline with a file input: a person
-/// or a client that can upload the file first. A push, a cron tick or an
-/// upstream Run has no file to give.
-const FILE_INPUT_TRIGGERS: [&str; 2] = ["manual", "api"];
+/// The trigger kinds that may start a Pipeline with a file or a secret input:
+/// a person or a client that can give one. A push, a cron tick or an upstream
+/// Run has none to give.
+pub(super) const ASKING_TRIGGERS: [&str; 2] = ["manual", "api"];
 
 /// Push a diagnostic for each problem with the Pipeline's file inputs.
 pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
@@ -58,7 +58,7 @@ pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String
     }
 
     for kind in ir.triggers.0.keys() {
-        if !FILE_INPUT_TRIGGERS.contains(&kind.as_str()) {
+        if !ASKING_TRIGGERS.contains(&kind.as_str()) {
             diagnostics.push(format!(
                 "trigger `{kind}`: a pipeline with a file input (`{}`) may only start on \
                  `manual` or `api`",

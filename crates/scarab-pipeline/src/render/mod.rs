@@ -992,6 +992,7 @@ mod tests {
             description: None,
             path: None,
             max_size: None,
+            format: None,
         }
     }
 

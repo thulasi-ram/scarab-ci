@@ -7,6 +7,7 @@ mod condition_reads;
 mod file_inputs;
 pub(crate) mod interface;
 pub(crate) mod lint;
+pub(crate) mod secret_inputs;
 pub(crate) mod skip_when;
 pub(crate) mod status_reads;
 
@@ -900,6 +901,7 @@ pub(crate) fn validate_with(
     // A `type: file` input: its path, the triggers that may start the
     // Pipeline, and the Steps whose Cache or `outputs:` would hold the file.
     file_inputs::validate_file_inputs(ir, &mut diagnostics);
+    secret_inputs::validate_secret_inputs(ir, &mut diagnostics);
 
     // `${{ outputs.<step>.<name> }}` reads against declared `results:`.
     validate_output_reads(ir, &mut diagnostics);
