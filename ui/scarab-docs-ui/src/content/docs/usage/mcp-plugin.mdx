@@ -47,6 +47,8 @@ gets the Run if it was started. This needs Scarab 0.31 or later, which takes the
 - Approve a gate. No tool does, and no plugin can be granted `gate.approve`.
 - Upload a file. For a file Claude chooses, have it commit the file through a pull request and
   pass the file's path as a text input.
+- Start a pipeline that has a `type: secret` input, or rerun or retry a Step that uses one. A person
+  does that, in the Run form or with `scarab run`.
 - Read or change secrets, settings, Policies, Environments, tokens, plugins or libraries.
 - Read artifact contents or a Step's workspace files, or download a Run's file inputs.
 - Do more than you can. Every call is checked against your role in the org at the time of the
