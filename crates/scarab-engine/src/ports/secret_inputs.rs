@@ -57,7 +57,8 @@ pub trait SecretInputStore: Send + Sync {
 
     /// Runs that still hold a value and are due, as
     /// [`prunable_log_runs`](super::RetentionStore::prunable_log_runs) has it.
-    /// A pinned Run is never due.
+    /// A pinned Run is never due. A Run that ended while it was being created
+    /// is due at once: no Step of it ever runs.
     async fn runs_with_due_secret_inputs(
         &self,
         now: Timestamp,

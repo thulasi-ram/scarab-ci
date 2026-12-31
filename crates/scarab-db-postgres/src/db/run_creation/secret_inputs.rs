@@ -91,6 +91,14 @@ impl SecretInputStore for PostgresDb {
         now: Timestamp,
         periods: &RetentionPeriods,
     ) -> Result<u64, DbError> {
+        let unfinished = sqlx::query(sql::retention::DELETE_SECRET_INPUTS_OF_UNFINISHED)
+            .bind(&run.0)
+            .execute(self.pool())
+            .await
+            .map_err(db_err)?;
+        if unfinished.rows_affected() > 0 {
+            return Ok(unfinished.rows_affected());
+        }
         let Some((mut tx, _)) = self.begin_if_due(run, now, periods).await? else {
             return Ok(0);
         };

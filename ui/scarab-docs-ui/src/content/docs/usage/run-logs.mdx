@@ -129,7 +129,8 @@ one stream, so a value split between two chunks of output is still replaced. A s
 redact only that step's log (and its sidecars' logs), never another step's.
 
 When a secret's value is JSON, each string in it of 16 bytes or more is replaced too, so the
-output of `jq -r .password` is stored as `***`. A shorter string, a number, `true` or `false`
+output of `jq -r .password` is stored as `***`. That includes strings that are no secret, such as the
+registry host in a credentials file. A shorter string, a number, `true` or `false`
 printed on its own is stored as it is: keep a short password in a secret of its own. Scarab does this
 for up to 64 KiB of strings per step.
 

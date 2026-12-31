@@ -29,6 +29,8 @@ scarab-identity = { workspace = true }
 scarab-project = { workspace = true }
 # The in-test fake Forgejo the dispatch scenario points a connection at.
 axum = { workspace = true }
+# secret_inputs puts checksums in its Pipeline in place of the values.
+sha2 = { workspace = true }
 # crash_resume signals the server from the kind node the way the fault tier
 # does (scarab_chaos::node), and depot_authz shares its gate on the Depot's
 # counters (scarab_chaos::depot_authz).

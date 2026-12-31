@@ -52,10 +52,30 @@ pub const LOGS_DUE: &str = due!("log_chunks");
 pub const ARTIFACTS_DUE: &str = due!("artifacts");
 
 /// `runs_with_due_secret_inputs`'s statement: a value that went is not due
-/// again, and a pinned Run keeps its own.
-pub const SECRET_INPUTS_DUE: &str = due!(
-    "run_secret_inputs",
-    " AND f.sealed IS NOT NULL AND r.snapshots_pinned_at IS NULL"
+/// again, and a pinned Run keeps its own. A Run that ended while it was being
+/// created never runs a Step, so its values are due at once.
+pub const SECRET_INPUTS_DUE: &str = concat!(
+    "(SELECT DISTINCT f.run_id AS run FROM run_secret_inputs f JOIN runs r ON r.id = f.run_id
+      WHERE f.sealed IS NOT NULL AND r.creating AND r.status IN ",
+    ended!(),
+    " LIMIT $7)
+     UNION
+     (",
+    due!(
+        "run_secret_inputs",
+        " AND f.sealed IS NOT NULL AND r.snapshots_pinned_at IS NULL"
+    ),
+    ")"
+);
+
+/// Delete the values of Run `$1` if it ended while it was being created. Such a
+/// Run stays as it is, so nothing has to be locked.
+pub const DELETE_SECRET_INPUTS_OF_UNFINISHED: &str = concat!(
+    "UPDATE run_secret_inputs SET sealed = NULL
+     WHERE run_id = $1 AND sealed IS NOT NULL
+       AND EXISTS (SELECT 1 FROM runs WHERE id = $1 AND creating AND status IN ",
+    ended!(),
+    ")"
 );
 
 /// Run `$1` if it has ended: when, the profile it names, and the time, `$2` or
