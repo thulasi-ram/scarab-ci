@@ -9,7 +9,7 @@
 //! Every check that can fail on the client runs before the dispatch, and no
 //! message has a word of a value.
 
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use scarab_pipeline::params::secret_input_value;
@@ -153,64 +153,159 @@ fn ask(name: &str) -> Result<String, String> {
     }
     eprint!("{name} (not shown): ");
     let _ = std::io::stderr().flush();
-    let line = {
-        let _hidden = Hidden::start()?;
-        let mut line = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .map_err(|e| format!("cannot read the value: {e}"))?;
-        line
-    };
+    let typed = terminal::read_hidden();
     eprintln!();
-    let line = line.strip_suffix('\n').unwrap_or(&line);
-    Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
+    typed
 }
 
-/// While it lives, the terminal does not show what is typed.
-#[cfg(unix)]
-struct Hidden(libc::termios);
+/// What the keys pressed so far make of the line.
+#[derive(Default)]
+struct Line(Vec<u8>);
+
+/// A key that ends the line.
+enum Ended {
+    Entered,
+    Refused(String),
+}
+
+impl Line {
+    /// Take one byte, as a terminal line does: Backspace and Ctrl-U delete,
+    /// Ctrl-C and Ctrl-D end. The terminal's own editing is off, because it
+    /// cuts a long line without saying so.
+    fn press(&mut self, byte: u8) -> Option<Ended> {
+        match byte {
+            b'\n' | b'\r' => return Some(Ended::Entered),
+            0x03 | 0x04 => return Some(Ended::Refused("cancelled".into())),
+            0x08 | 0x7f => {
+                // The bytes of one character: its last ones start with 0b10.
+                while self.0.pop().is_some_and(|b| b & 0xc0 == 0x80) {}
+            }
+            0x15 => self.0.clear(),
+            b if b < 0x20 && b != b'\t' => {
+                return Some(Ended::Refused(
+                    "an arrow or control key was pressed, which cannot be part of the value".into(),
+                ))
+            }
+            b => self.0.push(b),
+        }
+        (self.0.len() > SECRET_INPUT_MAX_BYTES).then(|| {
+            Ended::Refused(format!(
+                "longer than the {SECRET_INPUT_MAX_BYTES} bytes a secret input takes"
+            ))
+        })
+    }
+
+    fn text(self) -> Result<String, String> {
+        String::from_utf8(self.0).map_err(|_| "the value is not UTF-8 text".into())
+    }
+}
 
 #[cfg(unix)]
-impl Hidden {
-    fn start() -> Result<Self, String> {
-        let cannot = || {
-            let why = std::io::Error::last_os_error();
-            format!("cannot hide what is typed, so nothing was asked: {why}")
+mod terminal {
+    use super::{Ended, Line};
+
+    /// How long the terminal must be quiet before a paste is over.
+    const QUIET_MS: libc::c_int = 100;
+
+    /// Read a line from the terminal, which shows none of it. What was
+    /// pasted after the line is read too and refuses it: the shell would
+    /// otherwise run it and keep it in its history.
+    pub(super) fn read_hidden() -> Result<String, String> {
+        let _hidden = Hidden::start()?;
+        let mut line = Line::default();
+        let ended = loop {
+            let byte = next(-1)?.ok_or("the terminal was closed")?;
+            if let Some(ended) = line.press(byte) {
+                break ended;
+            }
         };
-        // SAFETY: `was` is a plain C struct that `tcgetattr` fills before it
-        // is read; both calls take the process's own stdin.
-        unsafe {
-            let mut was: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDIN_FILENO, &mut was) != 0 {
-                return Err(cannot());
-            }
-            let mut hidden = was;
-            hidden.c_lflag &= !libc::ECHO;
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) != 0 {
-                return Err(cannot());
-            }
-            Ok(Self(was))
+        let mut more = false;
+        while let Some(byte) = next(QUIET_MS)? {
+            more |= !matches!(byte, b'\n' | b'\r');
+        }
+        match ended {
+            Ended::Refused(why) => Err(why),
+            Ended::Entered if more => Err(
+                "several lines were pasted, and only one can be typed here; give a value of \
+                 several lines from a file, with `=@<path>`"
+                    .into(),
+            ),
+            Ended::Entered => line.text(),
         }
     }
-}
 
-#[cfg(unix)]
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        // SAFETY: restores the settings `start` read from the same terminal.
+    /// The next byte typed, waiting `wait_ms` for it (`-1`: for good);
+    /// `None` when none came or the terminal is closed.
+    fn next(wait_ms: libc::c_int) -> Result<Option<u8>, String> {
+        let failed = || {
+            let why = std::io::Error::last_os_error();
+            format!("cannot read the value: {why}")
+        };
+        let mut from = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut byte = 0u8;
+        // SAFETY: both calls take the process's own stdin and write only to
+        // the locals passed, one `pollfd` and one byte.
         unsafe {
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0);
+            match libc::poll(&mut from, 1, wait_ms) {
+                0 => return Ok(None),
+                n if n < 0 => return Err(failed()),
+                _ => {}
+            }
+            match libc::read(libc::STDIN_FILENO, (&raw mut byte).cast(), 1) {
+                0 => Ok(None),
+                n if n < 0 => Err(failed()),
+                _ => Ok(Some(byte)),
+            }
+        }
+    }
+
+    /// While it lives, the terminal shows nothing that is typed, and hands
+    /// over each key: Ctrl-C too, so that the settings are always restored.
+    struct Hidden(libc::termios);
+
+    impl Hidden {
+        fn start() -> Result<Self, String> {
+            let cannot = || {
+                let why = std::io::Error::last_os_error();
+                format!("cannot hide what is typed, so nothing was asked: {why}")
+            };
+            // SAFETY: `was` is a plain C struct that `tcgetattr` fills before
+            // it is read; both calls take the process's own stdin.
+            unsafe {
+                let mut was: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(libc::STDIN_FILENO, &mut was) != 0 {
+                    return Err(cannot());
+                }
+                let mut hidden = was;
+                hidden.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG);
+                hidden.c_cc[libc::VMIN] = 1;
+                hidden.c_cc[libc::VTIME] = 0;
+                if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) != 0 {
+                    return Err(cannot());
+                }
+                Ok(Self(was))
+            }
+        }
+    }
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            // SAFETY: restores the settings `start` read from the same
+            // terminal, and drops what is still typed into it.
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0);
+            }
         }
     }
 }
 
 #[cfg(not(unix))]
-struct Hidden;
-
-#[cfg(not(unix))]
-impl Hidden {
-    fn start() -> Result<Self, String> {
+mod terminal {
+    pub(super) fn read_hidden() -> Result<String, String> {
         Err("this system's terminal cannot hide what is typed; give a file or a variable".into())
     }
 }
@@ -234,5 +329,35 @@ mod tests {
         assert_eq!(parsed("pw=-"), SecretSource::Stdin);
         assert_eq!(parsed("pw=@a=b"), SecretSource::File("a=b".into()));
         assert_eq!(parsed("pw=env:PW"), SecretSource::Env("PW".into()));
+    }
+
+    /// Kills: a deleted key left in the value, or half of a character; a
+    /// value cut at its limit, or with an arrow key's bytes in it.
+    #[test]
+    fn a_line_is_edited_as_typed_and_never_cut() {
+        let typed = |keys: &[u8]| {
+            let mut line = Line::default();
+            for b in keys {
+                match line.press(*b) {
+                    Some(Ended::Entered) => return line.text(),
+                    Some(Ended::Refused(why)) => return Err(why),
+                    None => {}
+                }
+            }
+            panic!("no key ended the line")
+        };
+        assert_eq!(
+            typed("wrong\u{15}pé\u{7f}w\t1\n".as_bytes()).unwrap(),
+            "pw\t1"
+        );
+        assert_eq!(typed(b"\x7fx\r").unwrap(), "x");
+        assert_eq!(typed(b"pw\x03").unwrap_err(), "cancelled");
+        assert!(typed(b"pw\x1b[D\n").unwrap_err().contains("arrow"));
+        let most = vec![b'x'; SECRET_INPUT_MAX_BYTES];
+        assert_eq!(
+            typed(&[&most[..], b"\n"].concat()).unwrap().len(),
+            most.len()
+        );
+        assert!(typed(&[&most[..], b"x\n"].concat()).is_err());
     }
 }
