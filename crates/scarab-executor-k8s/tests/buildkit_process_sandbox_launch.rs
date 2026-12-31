@@ -330,6 +330,7 @@ fn build_spec() -> StepSpec {
         command: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

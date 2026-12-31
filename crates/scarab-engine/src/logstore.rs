@@ -486,6 +486,9 @@ pub const PENDING_RECENT_WINDOW_MS: i64 =
 pub enum MountedValueKind {
     ForgeToken,
     Secret,
+    /// A string inside a secret whose value is JSON. It is redacted, and
+    /// does not count toward the size of the values a log is redacted with.
+    SecretString,
     RegistryAuth,
     RegistryCredential,
     /// A cloud identity's token (ADR-0090), at a launch or a refresh.

@@ -338,6 +338,16 @@ impl RetentionRegistry {
             .collect()
     }
 
+    /// How long each Run keeps the secrets typed for it: its pack TTL, whether
+    /// or not packs are deleted here.
+    pub fn pack_periods(&self) -> RetentionPeriods {
+        let ttls = self.profile_pack_ttls().into_iter();
+        RetentionPeriods {
+            default_ms: self.pack_ttl_secs(None) * 1000,
+            by_profile: ttls.map(|(p, s)| (p.to_string(), s * 1000)).collect(),
+        }
+    }
+
     /// The SHORTEST pack TTL any Run can age under: of the default (a Run that
     /// names no profile, or an unknown one) and of every profile. The
     /// nomination query passes over records posted within it; a longer TTL

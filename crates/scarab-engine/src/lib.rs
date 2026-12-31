@@ -44,7 +44,7 @@ pub mod stores {
     pub use crate::logstore::LogStore;
     pub use crate::ports::{
         AdmissionStore, CacheStore, Db, EvidenceStore, GateStore, JournalStore, RetentionStore,
-        RunFactStore, RunFileStore, RunStore, StepStore, UploadStore,
+        RunFactStore, RunFileStore, RunStore, SecretInputStore, StepStore, UploadStore,
     };
 }
 
@@ -1076,6 +1076,12 @@ pub struct StepSpec {
     /// never persisted with a value. Empty for most steps.
     #[serde(default)]
     pub secrets: Vec<scarab_pipeline::SecretRef>,
+    /// The Run's secret inputs the Step names (ADR 0108). The launch copy has
+    /// each one in [`secrets`](Self::secrets) with its value in
+    /// [`resolved_secrets`](Self::resolved_secrets), so a backend reads those
+    /// two only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_inputs: Vec<scarab_pipeline::SecretInputRef>,
     /// The values of [`secrets`](Self::secrets), resolved at LAUNCH —
     /// **never serialized** (in-memory enrichment only). The executor writes each one as a
     /// file and never puts a value in a Pod spec or argv.

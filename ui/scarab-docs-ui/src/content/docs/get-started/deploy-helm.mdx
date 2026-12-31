@@ -2096,7 +2096,8 @@ warning.
 
 Every replica must use the same master keys. `SCARAB_MASTER_KEYS` is a comma-separated list of
 base64 32-byte keys: the first encrypts, the rest only decrypt (`SCARAB_MASTER_KEY` sets one key).
-Scarab encrypts stored secrets with them, and each step's value ledger: the secret values a launch
+Scarab encrypts stored secrets with them, the
+[secrets typed when a Run starts](/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts), and each step's value ledger: the secret values a launch
 hands the step, which the server redacts the step's log with
 ([Run logs](/scarab-ci/usage/run-logs/#secret-values)). A replica that cannot decrypt a step's
 ledger stores none of that step's log and leaves it to a replica that can.
@@ -2120,11 +2121,13 @@ To rotate a key:
 
 1. Add the new key after the active one on every replica, and roll them out.
 2. Move the new key to the front on every replica, and roll them out. At boot each replica
-   rewraps the stored secrets under the active key. A ledger generation cannot be rewrapped (its
+   rewraps the stored secrets, and the secrets typed for Runs, under the active key. While the
+   roll-out lasts, a client that sends a start with such a secret again under the same
+   `Idempotency-Key` can get `idempotency_key_reused`; no second Run starts. A ledger generation cannot be rewrapped (its
    encryption is bound to its step and generation), so it stays under the key it was sealed with
    until the ledger is deleted.
 3. Remove the old key only when `scarab_secrets_rows_under_nonactive_key` reads 0 on every
-   replica. The metric counts the stored secrets and the ledger generations still under a key
+   replica. The metric counts the stored and typed secrets and the ledger generations still under a key
    that is not the active one, as of the replica's boot, so restart the replicas to read it again.
    It reaches 0 at most 24.5 hours after the key stopped being active, the longest a ledger lives.
    Removing the key earlier stops the logs of running steps from being stored, and a re-drive of

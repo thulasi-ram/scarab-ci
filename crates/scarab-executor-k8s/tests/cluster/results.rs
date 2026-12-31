@@ -91,6 +91,7 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
         ],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: true, // busybox
         run_as_user: None,
         add_capabilities: vec![],
@@ -321,6 +322,7 @@ async fn artifacts_are_harvested_post_step() {
         ],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: true, // busybox
         run_as_user: None,
         add_capabilities: vec![],
@@ -420,6 +422,7 @@ async fn artifacts_are_harvested_from_a_failed_step() {
         ],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: true, // busybox
         run_as_user: None,
         add_capabilities: vec![],

@@ -10,7 +10,9 @@ use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_path_filter_note,
 };
-use crate::launch::file_inputs::{self, Claimant, FileDispatch, FileRefusal};
+use crate::launch::given::files::{self, Claimant, FileDispatch, FileRefusal};
+use crate::launch::given::secrets::{self, SecretRefusal};
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
 use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead, RunClaim};
@@ -172,6 +174,12 @@ pub enum DispatchError {
     /// 0096 §3).
     #[error(transparent)]
     File(FileRefusal),
+    /// A secret input was refused before any row of the Run (ADR 0108).
+    #[error(transparent)]
+    Secret(SecretRefusal),
+    /// The Run builds fork code, which gets no secret (ADR 0108 §3).
+    #[error("{}", .0.join("; "))]
+    SecretInput(Vec<String>),
     /// The Run's file could not be stored after its first row: the Run is
     /// Failed, and named.
     #[error("Run `{}` failed: the file could not be stored; nothing ran: {why}", run.0)]
@@ -211,6 +219,12 @@ impl From<DispatchError> for ApiError {
                 ApiError::Conflict(claimed.to_string())
             }
             DispatchError::File(FileRefusal::Unavailable(why)) => ApiError::Unavailable(why),
+            DispatchError::Secret(refused @ SecretRefusal::NotAPerson(_)) => {
+                ApiError::Denied(refused.to_string())
+            }
+            DispatchError::Secret(refused @ SecretRefusal::Unavailable) => {
+                ApiError::Unavailable(refused.to_string())
+            }
             // After the first row: the Run is Failed. Coded, so a client can
             // tell a lost Upload from a Depot outage.
             not_stored @ DispatchError::FileNotStored { claim_lost, .. } => ApiError::Coded {
@@ -250,6 +264,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::LibraryPermission(_)
             | DispatchError::ApprovalGate(_)
             | DispatchError::PluginConnection(_)
+            | DispatchError::SecretInput(_)
             | DispatchError::StepPrivileges(_)) => ApiError::Denied(refused.to_string()),
             DispatchError::Forge(e) => ApiError::BadRequest(logged_words(&e)),
             other => ApiError::BadRequest(other.to_string()),
@@ -667,8 +682,9 @@ pub async fn dispatch_run(
 /// inputs filled in from that form never run against other config.
 ///
 /// `claimant` is the person dispatching, who may name their Uploads for the
-/// Pipeline's file inputs (ADR 0096 §3). `None` (a caller with no request
-/// behind it): a Pipeline with a file input is refused.
+/// Pipeline's file inputs (ADR 0096 §3) and give its secret inputs (ADR
+/// 0108). `None` (a caller with no request behind it): a Pipeline with either
+/// is refused.
 ///
 /// `key` is the request's Idempotency key, which the Run holds from its first
 /// write: [`DispatchError::StartKeyHeld`] when another Run has it.
@@ -794,6 +810,8 @@ pub async fn dispatch_run_via(
         });
     }
 
+    // Only a person gives a secret (ADR 0108 §7).
+    secrets::refuse_unless_a_person(&ir, claimant).map_err(DispatchError::Secret)?;
     // Validate launch parameters against the declared interface BEFORE creating
     // the run (ADR-0043 §6): coerce to declared types, apply defaults, run each
     // `validate:` predicate, reject unknown/missing — all fail-closed. A bad
@@ -804,7 +822,7 @@ pub async fn dispatch_run_via(
     // the Run (ADR 0096 §3, §7): whose it is, its size, and its bytes.
     // `resolved` holds each file input's path, which every check below
     // reads.
-    let files = file_inputs::check(
+    let files = files::check(
         db,
         ports.file_storage,
         ports.connections,
@@ -821,6 +839,8 @@ pub async fn dispatch_run_via(
     )
     .await
     .map_err(DispatchError::File)?;
+    // The secret inputs, which `resolved` does not hold.
+    let secrets = secrets::check(ports.sealer, &ir, &params).map_err(DispatchError::Secret)?;
 
     // Step-level `when:` guards, applied at creation exactly as the webhook path
     // does (ADR-0033, 0093).
@@ -846,7 +866,10 @@ pub async fn dispatch_run_via(
         &guarded_off,
         Some(&resolved),
         RunClaim::start_key(key),
-        files.as_ref(),
+        GivenInputs {
+            files: files.as_ref(),
+            secrets: secrets.as_ref(),
+        },
     )
     .await?
     {
@@ -911,6 +934,7 @@ pub async fn dispatch_run_via(
         AdmissionRefusal::FileInput { messages } => {
             DispatchError::File(FileRefusal::Invalid(messages.join("; ")))
         }
+        AdmissionRefusal::SecretInput { messages } => DispatchError::SecretInput(messages),
         AdmissionRefusal::PluginConnection { messages } => {
             DispatchError::PluginConnection(messages)
         }

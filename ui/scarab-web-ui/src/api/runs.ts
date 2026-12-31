@@ -2,7 +2,7 @@
 // Run-Pipeline flow, and the actions a person takes on a run (rerun, retry,
 // cancel, gates).
 import type { components } from "./schema";
-import { asRunFileParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam } from "../params";
+import { asRunFileParams, asRunSecretParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam, type RunSecretParam } from "../params";
 import { RUN_CHANGED } from "../rerun-confirm";
 import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
@@ -262,6 +262,12 @@ export function runFileParams(run: RunStatus): RunFileParam[] {
   return asRunFileParams(run.file_params);
 }
 
+/** The secrets a run was started with (`secret_params`), without their
+ * values, checked as `runFileParams` is. */
+export function runSecretParams(run: RunStatus): RunSecretParam[] {
+  return asRunSecretParams((run as { secret_params?: unknown }).secret_params);
+}
+
 /** Where "New run with these inputs" on `run`'s page takes its files from:
  * `run` itself, and whether its retention has passed. */
 export function filePrefill(run: RunStatus): PrefillFrom {
@@ -295,6 +301,8 @@ export type PipelineInterface = {
   manual: boolean;
   api: boolean;
   inputs: ParamSpec[];
+  /** The steps each secret input goes to, by input name. */
+  secret_steps?: Record<string, string[]>;
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a

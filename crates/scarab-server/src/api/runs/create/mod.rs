@@ -13,6 +13,8 @@ use scarab_engine::{
     EVENT_VERSION,
 };
 use scarab_identity::Action;
+use scarab_pipeline::ParamType;
+use scarab_secrets::Sealer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
@@ -21,8 +23,9 @@ use crate::api::runs::results::refuse_nul_reason;
 use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::logged_words;
-use crate::launch::dispatch::dispatch_run_via;
-use crate::launch::file_inputs::Claimant;
+use crate::launch::dispatch::{dispatch_run_via, DispatchError};
+use crate::launch::given::files::Claimant;
+use crate::launch::given::secrets::{digest_value, SecretRefusal};
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
 use crate::launch::origin::new_run_id;
 use crate::launch::persist::{begin_run, end_run_creation, DispatchKind, RunClaim};
@@ -198,7 +201,9 @@ pub struct DispatchRequest {
     /// `param` of an earlier Run of this Project, whose file the Run stores
     /// again. An app (an OAuth token or a Plugin) may only reuse, and only
     /// from a Run of the same Pipeline file for the same input. The Run
-    /// stores the file before it starts. Absent = none supplied.
+    /// stores the file before it starts. A `type: secret` input takes exactly
+    /// `{"secret": "<text>"}`, from a person and never from an app; it is
+    /// stored encrypted, and no answer has it. Absent = none supplied.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
@@ -234,8 +239,9 @@ fn unless_default<T: Serialize + Default + PartialEq>(
 ///
 /// Every field is named here, so a new one does not compile until it is. Left
 /// out at its default, it keeps the digests of the requests that do not send
-/// it. The names and forms written here never change.
-fn dispatch_asks_for(req: &DispatchRequest) -> Value {
+/// it. The names and forms written here never change. A secret input's value
+/// is there as a hash under a key of `sealer`'s ([`digest_value`]).
+fn dispatch_asks_for(req: &DispatchRequest, sealer: Option<&dyn Sealer>) -> Value {
     let DispatchRequest {
         r#ref,
         sha,
@@ -248,7 +254,11 @@ fn dispatch_asks_for(req: &DispatchRequest) -> Value {
     asked.insert("ref".into(), json!(r#ref));
     asked.insert("pipeline".into(), json!(pipeline));
     unless_default(&mut asked, "sha", sha);
-    unless_default(&mut asked, "params", params);
+    let params: std::collections::BTreeMap<&String, Value> = params
+        .iter()
+        .map(|(name, raw)| (name, digest_value(sealer, name, raw)))
+        .collect();
+    unless_default(&mut asked, "params", &params);
     unless_default(&mut asked, "reason", reason);
     if *kind != DispatchKind::default() {
         asked.insert("kind".into(), json!(kind.trigger_kind().as_str()));
@@ -374,18 +384,23 @@ async fn start_inline_run(
 ) -> Result<RunId, ApiError> {
     // An inline pipeline skips the compile checks, so nothing has checked a
     // file input's `path:` or its triggers: refuse it outright, whatever
-    // `ir_version` the caller wrote.
+    // `ir_version` the caller wrote. No Step of one can name a secret input.
     if let Some(p) = req
         .pipeline
         .interface
         .inputs
         .iter()
-        .find(|p| p.r#type == scarab_pipeline::ParamType::File)
+        .find(|p| matches!(p.r#type, ParamType::File | ParamType::Secret))
     {
         return Err(ApiError::BadRequest(format!(
-            "invalid launch parameters: `{}`: an inline run cannot declare a `type: file` \
-             input; a file input needs a pipeline file",
-            p.name
+            "invalid launch parameters: `{}`: an inline run cannot declare a `type: {}` input, \
+             which needs a pipeline file",
+            p.name,
+            if p.r#type == ParamType::File {
+                "file"
+            } else {
+                "secret"
+            }
         )));
     }
 
@@ -524,6 +539,7 @@ async fn start_inline_run(
                 .collect(),
             // Refused above: an inline run declares none.
             secrets: Vec::new(),
+            secret_inputs: vec![],
             run_as_root: admitted.run_as_root,
             run_as_user: step.security.as_ref().and_then(|s| s.non_root_uid()),
             add_capabilities: admitted.add_capabilities,
@@ -741,9 +757,9 @@ async fn refuse_recreated_repo(
         (status = 200, description = "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's (both absent for a token or a Plugin that may not read Runs, `run.read`). Who may dispatch is checked; the Policies, the Environment and the repository are not asked again", body = CreateRunResponse),
         (status = 400, description = "the request is malformed (an `Idempotency-Key` that is not 1 to 128 visible ASCII characters or is sent twice, a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
         (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"),
-        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"),
+        (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, or started a Pipeline with a secret input, a Run of fork code would take a secret input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"),
         (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"),
-        (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created")
+        (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`), or the pipeline has a secret input and this server has no secret store: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created")
     )
 )]
 pub(crate) async fn dispatch(
@@ -763,7 +779,9 @@ pub(crate) async fn dispatch(
         route: "POST /v1/repos/{org}/{repo}/dispatch",
         project: Some((&org, &repo)),
     };
-    let key = start_key(&headers, &caller, scope, || dispatch_asks_for(&req))?;
+    let key = start_key(&headers, &caller, scope, || {
+        dispatch_asks_for(&req, st.sealer.as_deref())
+    })?;
     // Decided here: what a Plugin's call may do is known in the request's
     // own task only.
     let claimant = Claimant {
@@ -792,6 +810,13 @@ async fn start_dispatch(
     key: Option<RunStartKey>,
 ) -> Result<RunId, ApiError> {
     let principal = &caller.principal;
+    // Where a person gives a secret an app may not.
+    let form = format!(
+        "{}/{}/{}/run",
+        st.ui_url(),
+        scarab_pipeline::url_path_segment(&repo.owner),
+        scarab_pipeline::url_path_segment(&repo.name)
+    );
     refuse_unreachable_repo(&st, &repo.owner, &repo.name).await?;
 
     // Dispatch rides the read-at-ref machinery, so a forge must be wired.
@@ -839,7 +864,12 @@ async fn start_dispatch(
         key.as_ref(),
     )
     .await
-    .map_err(ApiError::from)
+    .map_err(|e| match e {
+        DispatchError::Secret(refused @ SecretRefusal::NotAPerson(_)) => ApiError::Denied(format!(
+            "{refused}. A person can start this Pipeline at {form}"
+        )),
+        e => e.into(),
+    })
 }
 
 /// Refuse a dispatch `sha` that is not a full commit SHA: 40 lowercase hex
@@ -916,7 +946,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&full)),
+            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&full, None)),
             pair(
                 "a7c46b1d64eab310f25b94ca2d7f2168cd21b12359dcea4408417dc67fd5dc73",
                 "b9d636ddd43aa800c34fbcc33f154aa4b83592d9871c80f6cac079d58da8fbe5",
@@ -926,7 +956,7 @@ mod tests {
             serde_json::from_value(json!({ "ref": "refs/heads/main", "pipeline": "deploy" }))
                 .unwrap();
         assert_eq!(
-            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&least)),
+            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&least, None)),
             pair(
                 "a7c46b1d64eab310f25b94ca2d7f2168cd21b12359dcea4408417dc67fd5dc73",
                 "28fc0c4220268ecca9a4d2a980e155e9e5fba3945d3e697fac033f78e7d603ac",

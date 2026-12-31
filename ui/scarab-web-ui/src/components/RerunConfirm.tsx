@@ -10,8 +10,9 @@
 //
 // A missing plan (the preview fetch failed) still allows confirm: unknown is
 // not "expired", and disclosure must never become prevention. A run whose
-// file input has expired cannot be rerun at all (the server says so with
-// `file_expired`): the dialog says why and offers a new run instead.
+// file input has expired cannot be rerun at all, nor can a step whose secret
+// input was deleted (the server says so with `file_expired` and
+// `secret_expired`): the dialog says why and offers a new run instead.
 import { For, Show } from "solid-js";
 import BusyButton from "./BusyButton";
 import Icon from "./Icon";
@@ -22,7 +23,6 @@ import {
   confirmLabel,
   confirmSentence,
   confirmWarning,
-  fileExpiredText,
   gateNote,
   planForKind,
   planGroups,
@@ -45,9 +45,10 @@ export default function RerunConfirm(props: {
   busy: boolean;
   /** The server's refusal of the last confirm. */
   error?: string | null;
-  /** Set when the server said the run's file has expired: the run's file
-   * inputs. The dialog then offers a new run, not the rerun. */
-  fileExpired?: readonly { name: string; filename: string }[] | null;
+  /** Set when the server said that something the run was started with is
+   * gone (a file, a secret): why it can't run again. The dialog then offers a
+   * new run, not the rerun. */
+  gone?: string | null;
   onNewRun?: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -64,12 +65,12 @@ export default function RerunConfirm(props: {
       onClose={() => props.onCancel()}
       footer={
         <>
-          <Show when={!props.fileExpired && props.error}>{(msg) => <ModalMessage>{msg()}</ModalMessage>}</Show>
+          <Show when={!props.gone && props.error}>{(msg) => <ModalMessage>{msg()}</ModalMessage>}</Show>
           <button type="button" class="btn btn-ghost" disabled={props.busy} onClick={() => props.onCancel()}>
             Cancel
           </button>
           <Show
-            when={props.fileExpired}
+            when={props.gone}
             fallback={
               <BusyButton
                 type="button"
@@ -89,13 +90,11 @@ export default function RerunConfirm(props: {
         </>
       }
     >
-      <Show when={props.fileExpired}>
-        {(files) => <p class="rc-sentence">{fileExpiredText(files())}</p>}
-      </Show>
+      <Show when={props.gone}>{(why) => <p class="rc-sentence">{why()}</p>}</Show>
       <Show
-        when={!props.fileExpired && shown()}
+        when={!props.gone && shown()}
         fallback={
-          <Show when={!props.fileExpired}>
+          <Show when={!props.gone}>
             <p class="rc-unavailable">{props.loading ? "Resolving the scope…" : "Scope preview unavailable."}</p>
           </Show>
         }

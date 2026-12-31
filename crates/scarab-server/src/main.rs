@@ -504,6 +504,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(e) => tracing::warn!("counting log value ledgers under non-active keys failed: {e}"),
     }
+    // The secrets typed for Runs are sealed again under the active key.
+    match scarab_server::reseal_secret_inputs(db.as_ref(), &ledger_keys).await {
+        Ok(n) => secrets_under_old_keys += n,
+        // Not 0: the metric says when an old key may go.
+        Err(e) => {
+            tracing::warn!("sealing secret inputs under the active key failed: {e}");
+            secrets_under_old_keys += 1;
+        }
+    }
     scarab_server::metrics::set_secrets_rows_under_nonactive_key(secrets_under_old_keys);
     let secrets: Arc<dyn scarab_secrets::SecretProvider> = pg_secrets.clone();
 
@@ -898,6 +907,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         secrets.clone(),
                         logs.clone(),
                     )
+                    // ADR 0108: open the secrets typed for the Run.
+                    .with_sealer(pg_secrets.clone())
                     // ADR-0071 §2: re-admit a deploy step at the point its
                     // Environment's credentials would be used.
                     .with_environment_governance(pg.clone())
@@ -1134,6 +1145,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_schedules(pg.clone())
         // /v1/secrets management with the secrets store built above (ADR-0014).
         .with_secrets(secrets.clone())
+        .with_sealer(pg_secrets.clone())
         // Cloud identities (ADR-0090): their admin API.
         .with_cloud_identities(pg.clone())
         // Open step credential exchanges (ADR-0090), which the broker's sign

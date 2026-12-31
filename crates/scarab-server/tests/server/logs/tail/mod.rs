@@ -98,6 +98,7 @@ fn spec() -> StepSpec {
         command: vec![],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

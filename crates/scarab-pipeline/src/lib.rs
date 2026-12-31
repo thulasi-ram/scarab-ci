@@ -79,13 +79,14 @@ pub use ir::{
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_BEFORE_APPROVAL, IR_VERSION_FILE_PARAMS,
     IR_VERSION_IDENTITY_TARGETS, IR_VERSION_INSTANCES, IR_VERSION_LIBRARY_PERMISSIONS,
     IR_VERSION_MATRIX_LISTS, IR_VERSION_MAX, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
-    IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN,
-    PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
+    IR_VERSION_SECRET_INPUTS, IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE,
+    MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
     SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 pub use params::{
-    file_input_text, is_hidden_char, text_view, Interface, OutputSpec, ParamSpec, ParamType,
-    FILE_INPUT_HINT, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS, MAX_FILE_PLACEMENTS,
+    file_input_text, is_hidden_char, secret_input_value, text_view, Interface, OutputSpec,
+    ParamFormat, ParamSpec, ParamType, FILE_INPUT_HINT, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
+    MAX_FILE_PLACEMENTS, MAX_SECRET_INPUTS, SECRET_INPUT_MAX_BYTES,
 };
 pub use scope::ValueSource;
 pub use step::{
@@ -97,7 +98,7 @@ pub use step::{
     LibraryPermissions, LibraryRequest, Matrix, MatrixDimension, NamedPermission, NamedProfile,
     Needs, OriginEntry, OriginKind, PermissionKey, PermissionKind, PlacementProfile,
     PlacementProfiles, PluginGateDef, PluginGateSpec, ProfileOnlyFor, ReadyProbe, RegistryAuth,
-    Resources, RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec,
+    Resources, RetentionProfile, Retry, RetryOn, Sandbox, SecretInputRef, SecretRef, ServiceSpec,
     SharedServiceSpec, StepSecurity, StepSpec, When, CHECK_LANE_NAME_MAX,
     CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
     CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,

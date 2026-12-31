@@ -17,6 +17,7 @@ mod results;
 mod retired;
 #[cfg(test)]
 mod schema;
+mod secret_inputs;
 #[cfg(test)]
 mod services;
 #[cfg(test)]

@@ -441,6 +441,8 @@ struct InMemoryState {
     /// Test-only one-shot fault: the next `run_file_roots` read fails with a
     /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
     run_file_roots_failure: bool,
+    /// The `run_secret_inputs` rows by `(run, name)`.
+    secret_inputs: std::collections::BTreeMap<(String, String), run_creation::SecretInputRow>,
     /// Test-only one-shot faults of a keyed Run creation. See
     /// [`InMemoryDb::lose_next_keyed_creation_answer`] and
     /// [`InMemoryDb::fail_next_start_key_read`].

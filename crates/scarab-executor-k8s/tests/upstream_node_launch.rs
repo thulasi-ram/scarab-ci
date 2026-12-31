@@ -123,6 +123,7 @@ fn spec() -> StepSpec {
         command: vec!["true".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),

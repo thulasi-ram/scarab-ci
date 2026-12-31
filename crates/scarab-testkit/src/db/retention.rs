@@ -71,7 +71,12 @@ impl InMemoryState {
 
     /// The files of `run`, with no keys yet, when it has ended and its period of
     /// `periods` is over at `clock`, counted from when it was created here.
-    fn files_due(&self, run: &RunId, clock: i64, periods: &RetentionPeriods) -> Option<DueFiles> {
+    pub(super) fn files_due(
+        &self,
+        run: &RunId,
+        clock: i64,
+        periods: &RetentionPeriods,
+    ) -> Option<DueFiles> {
         self.runs.get(run).filter(|status| status.is_terminal())?;
         let ended_at = self.run_created.get(run).map_or(0, |at| at.0);
         let ir = self.run_ir.get(run);

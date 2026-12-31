@@ -30,6 +30,7 @@ const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const OTHER_SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
 const TEXT: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: version, type: string }\nsteps: [{ id: read, image: busybox }]\n";
 const RELEASE: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md, max_size: 4 }\n    - { name: version, type: string, required: false, default: \"1\" }\nsteps: [{ id: read, image: busybox }]\n";
+const ROTATE: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\n    - { name: creds, type: secret, format: json }\n    - { name: region, type: string, required: false, default: eu }\nsteps: [{ id: rotate, image: busybox, secrets: [{ input: pw }, { input: creds }] }]\n";
 
 struct Server {
     base: String,
@@ -118,6 +119,7 @@ async fn serve() -> Server {
         FakeForge::new()
             .with_file(".scarab/release.yaml", RELEASE)
             .with_file(".scarab/text.yaml", TEXT)
+            .with_file(".scarab/rotate.yaml", ROTATE)
             .with_commit("refs/heads/main", SHA)
             .with_commit(OTHER_SHA, OTHER_SHA),
     );
@@ -127,6 +129,9 @@ async fn serve() -> Server {
         .with_forge_connections(db.clone())
         .with_api_tokens(tokens.clone())
         .with_forge(forge.clone())
+        .with_sealer(Arc::new(scarab_secrets_postgres::KeySealer::new(
+            scarab_secrets_postgres::MasterKeySet::new(vec![[7u8; 32]]).unwrap(),
+        )))
         .with_artifact_store(staging.clone())
         .with_upload_limits(UploadLimits::default());
     rbac.grant(
@@ -542,5 +547,67 @@ async fn an_upload_is_never_resent_to_a_redirect() {
         0,
         "the file's bytes followed the redirect"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--secret` reads a file or a variable and sends it whole, and every
+/// refusal comes before a dispatch, without a word of a value.
+/// Kills: a secret taken through `--param`; a value that is not JSON sent; a
+/// value in a message; a line break of the file dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_is_read_from_a_file_and_never_quoted() {
+    let server = serve().await;
+    let dir = workdir("secret");
+    std::fs::write(dir.join("pw"), "hunter2\n").unwrap();
+    std::fs::write(dir.join("bad.json"), "{\"password\": hunter2}").unwrap();
+    std::fs::write(dir.join("creds.json"), "{\"password\": \"hunter2\"}").unwrap();
+    let cases: [(&[&str], &str); 6] = [
+        (
+            &["--param", "pw=hunter2"],
+            "error: `pw` is a secret input: give it with `--secret pw`",
+        ),
+        (
+            &["--secret", "region=@pw"],
+            "error: `region` is a `string` input, not a secret\n",
+        ),
+        (
+            &["--secret", "pw"],
+            "error: `pw`: there is no terminal to ask on",
+        ),
+        (
+            &["--secret", "pw=@pw", "--secret", "creds=@bad.json"],
+            "error: `creds`: the secret is not valid JSON (line 1, column 14)",
+        ),
+        (
+            &["--secret", "pw=env:SCARAB_TEST_NOT_SET"],
+            "error: `pw`: `SCARAB_TEST_NOT_SET` is not set\n",
+        ),
+        (
+            &["--secret", "pw=hunter2"],
+            "error: a secret is not given on the command line",
+        ),
+    ];
+    for (extra, want) in cases {
+        let out = run_as(&server, &server.token, &dir, "rotate", extra).await;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(stderr.contains(want), "{extra:?}: {stderr}");
+        assert!(!stderr.contains("hunter2"), "{extra:?}: {stderr}");
+    }
+    assert!(server.db.list_runs(100).await.unwrap().is_empty());
+
+    let given = ["--secret", "pw=@pw", "--secret", "creds=@creds.json"];
+    let out = run_as(&server, &server.token, &dir, "rotate", &given).await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let kept = scarab_engine::ports::SecretInputStore::secret_inputs(
+        server.db.as_ref(),
+        &scarab_engine::RunId(id),
+    )
+    .await
+    .unwrap();
+    let shown: Vec<_> = kept.iter().map(|k| (&*k.name, &*k.shown)).collect();
+    assert_eq!(shown, [("creds", "23 characters"), ("pw", "8 characters")]);
     let _ = std::fs::remove_dir_all(&dir);
 }

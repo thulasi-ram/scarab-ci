@@ -56,10 +56,11 @@ import BusyButton, { useBusy } from "./BusyButton";
 import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
-import { Checkbox, Field, Input } from "./Field";
+import { Checkbox, Field } from "./Field";
 import PageAction from "./PageAction";
 import SearchSelect from "./SearchSelect";
 import { NewSecretDialog } from "./ScopedSecrets";
+import SecretInput from "./SecretInput";
 import SecretMatchDialog from "./SecretMatchDialog";
 
 type Cell = { key: string; column: string };
@@ -550,13 +551,12 @@ function CellEditor(props: {
         </Show>
       </p>
       <Field label="Value">
-        <Input
-          mono
+        <SecretInput
           autofocus
-          type="password"
           placeholder="value (write-only)"
           value={value()}
           onValue={setValue}
+          disabled={write.busy()}
         />
       </Field>
       <Show when={props.repo && (status() === "unset" || status() === "silenced")}>

@@ -3,6 +3,8 @@
 //! spec mounts into its unit, which the ledger records before the unit can
 //! read them.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -753,7 +755,8 @@ pub trait Executor: Send + Sync {
 
 impl crate::StepSpec {
     /// Every value this launch spec mounts where the unit's containers can
-    /// read it: the forge token, each resolved secret, the
+    /// read it: the forge token, each resolved secret (and, when it is
+    /// JSON, the long strings in it: [`Self::secret_strings`]), the
     /// registry dockerconfigjson with each credential in it, the
     /// forge-derived registry credential, each cloud identity's token, and
     /// the credential server's token. Empty values are left out. The workspace and results tokens are not
@@ -816,7 +819,36 @@ impl crate::StepSpec {
                 None,
             );
         }
+        out.extend(self.secret_strings());
         out.extend(self.identity_credential_values());
+        out
+    }
+
+    /// The strings of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes inside
+    /// each resolved secret that is JSON ([`document_strings`]): a Step that
+    /// prints one key of it (`jq -r .password`) prints a value its log is
+    /// redacted with. At most [`MAX_SECRET_STRING_BYTES`] in all; a string
+    /// that does not fit is left out.
+    fn secret_strings(&self) -> Vec<MountedValue> {
+        let mut room = MAX_SECRET_STRING_BYTES;
+        let mut out = Vec::new();
+        for value in self
+            .resolved_secrets
+            .iter()
+            .flat_map(|(_, value)| document_strings(value))
+        {
+            if value.len() > room {
+                continue;
+            }
+            room -= value.len();
+            out.push(MountedValue {
+                kind: MountedValueKind::SecretString,
+                value,
+                repo: None,
+                minted: None,
+                identity: None,
+            });
+        }
         out
     }
 
@@ -924,10 +956,16 @@ impl crate::StepSpec {
     }
 }
 
-/// The shortest string of a credential document recorded on its own
-/// ([`StepSpec::identity_credential_values`]): shorter ones (a version, a
-/// type, a date) are not secret and would redact ordinary log text.
+/// The shortest string of a credential document, or of a secret that is
+/// JSON, recorded on its own ([`StepSpec::identity_credential_values`],
+/// [`StepSpec::mounted_secret_values`]): shorter ones (a version, a type, a
+/// date, a user name) would redact ordinary log text.
 pub const MIN_DOCUMENT_STRING_BYTES: usize = 16;
+
+/// The most bytes of strings inside its JSON secrets a Step's log is
+/// redacted with. They do not count toward the size of the secrets
+/// themselves, so this bounds the memory they take.
+const MAX_SECRET_STRING_BYTES: usize = 64 * 1024;
 
 /// Each string value of JSON `document` of at least
 /// [`MIN_DOCUMENT_STRING_BYTES`] bytes decoded, in every form a Step may
@@ -940,9 +978,11 @@ fn document_strings(document: &[u8]) -> Vec<Vec<u8>> {
     };
     let mut decoded = Vec::new();
     long_strings(&json, &mut decoded);
+    let known: HashSet<&str> = decoded.iter().map(String::as_str).collect();
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
     let mut out: Vec<Vec<u8>> = Vec::new();
     let mut add = |form: Vec<u8>| {
-        if !out.contains(&form) {
+        if seen.insert(form.clone()) {
             out.push(form);
         }
     };
@@ -953,7 +993,7 @@ fn document_strings(document: &[u8]) -> Vec<Vec<u8>> {
     }
     for raw in raw_string_literals(document) {
         if serde_json::from_slice::<String>(&[b"\"", raw, b"\""].concat())
-            .is_ok_and(|s| decoded.contains(&s))
+            .is_ok_and(|s| known.contains(s.as_str()))
         {
             add(raw.to_vec());
         }
@@ -986,13 +1026,11 @@ fn raw_string_literals(text: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Every string in `value` of at least [`MIN_DOCUMENT_STRING_BYTES`] bytes,
-/// each once, in document order.
+/// in document order.
 fn long_strings(value: &serde_json::Value, out: &mut Vec<String>) {
     match value {
         serde_json::Value::String(s) if s.len() >= MIN_DOCUMENT_STRING_BYTES => {
-            if !out.contains(s) {
-                out.push(s.clone());
-            }
+            out.push(s.clone());
         }
         serde_json::Value::Array(items) => items.iter().for_each(|v| long_strings(v, out)),
         serde_json::Value::Object(map) => map.values().for_each(|v| long_strings(v, out)),
@@ -1024,6 +1062,38 @@ mod mounted_tests {
             ]
         );
         assert!(document_strings(b"not json").is_empty());
+    }
+
+    /// Kills: `jq -r .db.next` of a JSON secret stored in the log; the
+    /// strings of a large secret recorded without a limit.
+    #[test]
+    fn the_long_strings_of_a_json_secret_are_recorded_up_to_a_limit() {
+        let strings = |secret: String| -> Vec<String> {
+            let mut spec: crate::StepSpec =
+                serde_json::from_value(serde_json::json!({"image": "i", "command": [], "env": []}))
+                    .unwrap();
+            spec.resolved_secrets =
+                crate::ResolvedSecrets(vec![("DB".to_string(), secret.into_bytes())]);
+            let mut all = spec.mounted_secret_values().into_iter();
+            assert_eq!(all.next().unwrap().kind, MountedValueKind::Secret);
+            all.map(|v| {
+                assert_eq!(v.kind, MountedValueKind::SecretString);
+                String::from_utf8(v.value).unwrap()
+            })
+            .collect()
+        };
+        assert_eq!(
+            strings(r#"{"user":"billing_rw","db":{"next":"n3w-Pa55-example-c3d4"}}"#.into()),
+            ["n3w-Pa55-example-c3d4"]
+        );
+        assert!(strings("n3w-Pa55-example-c3d4".into()).is_empty());
+        let big = "x".repeat(MAX_SECRET_STRING_BYTES);
+        assert_eq!(
+            strings(format!(
+                r#"["n3w-Pa55-example-c3d4","{big}","another-long-password"]"#
+            )),
+            ["n3w-Pa55-example-c3d4", "another-long-password"]
+        );
     }
 }
 

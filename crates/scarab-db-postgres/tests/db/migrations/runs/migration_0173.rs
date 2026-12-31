@@ -8,7 +8,8 @@ use scarab_engine::stores::RunCreationStore;
 use scarab_engine::{KeyedRunWrite, RunId, RunStartKey, Timestamp};
 
 /// In the order a rollback runs them.
-const REVERTS: [&str; 12] = [
+const REVERTS: [&str; 13] = [
+    include_str!("../../../../rollback/0185_revert.sql"),
     include_str!("../../../../rollback/0184_revert.sql"),
     include_str!("../../../../rollback/0183_revert.sql"),
     include_str!("../../../../rollback/0182_revert.sql"),
@@ -58,7 +59,7 @@ async fn runs_from_before_0173_hold_no_key_and_the_reverts_run_twice() {
     .execute(&pool)
     .await
     .unwrap();
-    db.migrate().await.expect("0173 to 0184 run again");
+    db.migrate().await.expect("0173 to 0185 run again");
     let start = RunStartKey {
         key: "k".into(),
         request: "q".into(),

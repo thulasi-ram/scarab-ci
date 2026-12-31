@@ -41,7 +41,7 @@ fn uri(filename: &str, extra: &str) -> String {
 }
 
 /// The forge registry: `acme/Web` bound through a Forgejo connection.
-async fn registry() -> Arc<InMemoryDb> {
+pub(super) async fn registry() -> Arc<InMemoryDb> {
     let registry = Arc::new(InMemoryDb::new());
     registry
         .put_connection(&ForgeConnection {

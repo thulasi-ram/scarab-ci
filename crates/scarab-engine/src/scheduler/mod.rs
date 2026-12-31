@@ -383,6 +383,20 @@ pub enum RerunError {
     /// never asks for another. Mapped to 409.
     #[error("the file has expired; start a new Run")]
     FileExpired { param: String },
+    /// Rerun, Retry, ask anyway or their preview refused (ADR 0108): `step`,
+    /// which would run again, names the secret input `input`, and its value
+    /// was deleted when the Run's period was over. Mapped to 409.
+    #[error("the secret input has expired; start a new Run")]
+    SecretInputExpired { step: StepId, input: String },
+    /// Rerun, Retry or ask anyway refused (ADR 0108): an app asked, and
+    /// `step`, which would run again, names the secret input `input`. Mapped
+    /// to 403.
+    #[error(
+        "step `{}` uses the secret input `{input}`; an app cannot run it again, so ask a person \
+         to do it on the Run page",
+        .step.0
+    )]
+    SecretInputByApp { step: StepId, input: String },
     /// Retry refused: the Run ended and tore down its shared services, and
     /// `step`, which the Retry would run again, uses `services`. A Retry
     /// stays in its Take, whose services are gone, so `step` would wait for

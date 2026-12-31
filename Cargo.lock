@@ -2963,6 +2963,7 @@ version = "0.34.0"
 dependencies = [
  "axum",
  "clap",
+ "libc",
  "reqwest",
  "scarab-db-postgres",
  "scarab-engine",

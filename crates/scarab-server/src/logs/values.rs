@@ -35,6 +35,8 @@ pub struct ValueSet {
     generations: Vec<LedgerGeneration>,
     /// The bytes of the `values` that count toward the cap, added up.
     value_bytes: usize,
+    /// The bytes of all `values`: what the automata are built from.
+    built_bytes: usize,
     /// The redaction automata while a reader holds them, shared with a
     /// later load of the same generation ([`ValueSet::keep_automata_of`]).
     cells: Arc<Cells>,
@@ -194,7 +196,10 @@ impl ValueSet {
     /// same identity (by id): the refresh replaced it in the Pod. Every
     /// refresh of a cloud identity adds a generation with a new credential,
     /// so a Step that runs for hours would otherwise pass the cap and lose
-    /// the rest of its log. An expired token cannot be used, and its claims
+    /// the rest of its log. A string inside a JSON secret
+    /// ([`MountedValueKind::SecretString`]) never counts: the secret it is in
+    /// does, and a secret under the cap must not pass it by its own strings.
+    /// An expired token cannot be used, and its claims
     /// (identity id, Run, Step) are not secret, so printing it reveals
     /// nothing a reader could use: it leaves the set at its expiry. A
     /// credential document's expiry is the plugin's word: the document
@@ -203,6 +208,7 @@ impl ValueSet {
     /// credential unredacted. Every entry is kept: which identities a unit
     /// holds is read from the entries.
     ///
+    /// [`MountedValueKind::SecretString`]: scarab_engine::MountedValueKind::SecretString
     /// [`MountedValue::redacted_until`]: scarab_engine::MountedValue::redacted_until
     /// [`MountedValue::expires_at`]: scarab_engine::MountedValue::expires_at
     pub(super) fn from_generations(
@@ -247,7 +253,9 @@ impl ValueSet {
                 counted.push(false);
                 values.len() - 1
             });
-            counted[i] |= !past(e.expires_at()) && !superseded(gen, e);
+            counted[i] |= e.kind != scarab_engine::MountedValueKind::SecretString
+                && !past(e.expires_at())
+                && !superseded(gen, e);
         }
         drop(seen);
         drop(newest);
@@ -257,12 +265,14 @@ impl ValueSet {
             .filter(|(_, counted)| **counted)
             .map(|(v, _)| v.len())
             .sum();
+        let built_bytes = values.iter().map(Vec::len).sum();
         Self {
             gen,
             entries,
             values,
             generations,
             value_bytes,
+            built_bytes,
             cells: Arc::default(),
             limits,
         }
@@ -352,7 +362,7 @@ impl ValueSet {
                 want.1.then(|| Sam::build(values)),
             )
         };
-        if self.value_bytes <= BUILD_INLINE_BYTES {
+        if self.built_bytes <= BUILD_INLINE_BYTES {
             return Ok(build(&self.values));
         }
         let set = self.clone();
@@ -369,7 +379,7 @@ impl ValueSet {
         if let Some(t) = cell.upgrade() {
             return Ok(t);
         }
-        let budget = self.limits.reserve(trie_bound(self.value_bytes)).await?;
+        let budget = self.limits.reserve(trie_bound(self.built_bytes)).await?;
         let (trie, _) = self.build((true, false)).await?;
         let built = Arc::new(Built {
             value: Arc::new(trie.expect("asked for")),
@@ -393,7 +403,7 @@ impl ValueSet {
         if let (Some(t), Some(s)) = (&t, &s) {
             return Ok((t.clone(), s.clone()));
         }
-        let n = self.value_bytes;
+        let n = self.built_bytes;
         let need_t = if t.is_none() { trie_bound(n) } else { 0 };
         let need_s = if s.is_none() { sam_bound(n) } else { 0 };
         let budget = self.limits.reserve(need_t + need_s).await?;
@@ -561,6 +571,35 @@ mod tests {
             .map(|m| m.value.clone())
             .collect();
         assert_eq!(minted, vec![b"t1".to_vec(), b"t2".to_vec()]);
+    }
+
+    /// A string inside a JSON secret is redacted and does not count toward
+    /// the cap, unless it is also a secret of its own.
+    /// Kills: a secret under the cap whose strings push the unit over it,
+    /// so that its log is not stored.
+    #[test]
+    fn a_string_inside_a_secret_is_redacted_and_not_counted() {
+        let entry = |kind, v: &str| MountedValue {
+            kind,
+            value: v.as_bytes().to_vec(),
+            repo: None,
+            minted: None,
+            identity: None,
+        };
+        let s = ValueSet::new(
+            1,
+            vec![
+                entry(MountedValueKind::Secret, "whole"),
+                entry(MountedValueKind::SecretString, "inner"),
+                entry(MountedValueKind::SecretString, "both"),
+                entry(MountedValueKind::Secret, "both"),
+            ],
+        );
+        assert_eq!(
+            s.values(),
+            &[b"whole".to_vec(), b"inner".to_vec(), b"both".to_vec()]
+        );
+        assert_eq!(s.value_bytes(), 5 + 4);
     }
 
     /// A cloud identity token stops counting toward the cap, and stops

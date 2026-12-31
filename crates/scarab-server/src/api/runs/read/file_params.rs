@@ -10,7 +10,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::base::people;
-use crate::launch::file_inputs::PinnedFile;
+use crate::launch::given::files::PinnedFile;
 
 /// A Run named by id, with its per-repo number when it has one.
 #[derive(Debug, Serialize, ToSchema)]

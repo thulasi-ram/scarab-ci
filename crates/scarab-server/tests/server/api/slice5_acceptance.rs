@@ -125,6 +125,7 @@ async fn secret_used_not_logged_and_build_produces_digest() {
         command: lib_step.command.clone(),
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

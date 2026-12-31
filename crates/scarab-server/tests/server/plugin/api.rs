@@ -1362,8 +1362,11 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     .unwrap();
     let notes = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, \
                  path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
+    let rotate = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\n\
+                  steps: [{ id: a, image: busybox, secrets: [{ input: pw }] }]\n";
     let forge = FakeForge::new()
         .with_file(".scarab/notes.yaml", notes)
+        .with_file(".scarab/rotate.yaml", rotate)
         .with_commit("refs/heads/main", "1".repeat(40));
     let broker = broker::router(
         w.st.clone()
@@ -1430,6 +1433,21 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
         body.contains("`notes`: the file of Run `same` has expired; upload the file again"),
         "{body}"
     );
+
+    // A secret input takes its value from a person, who gets the form.
+    let mut req = dispatch("same", "notes");
+    *req.body_mut() = Body::from(
+        json!({
+            "ref": "refs/heads/main",
+            "pipeline": "rotate",
+            "params": { "pw": { "secret": "hunter2" } }
+        })
+        .to_string(),
+    );
+    let (status, body) = read(send(&broker, req).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("/acme/web/run"), "{body}");
+    assert!(!body.contains("hunter2"), "{body}");
 
     // The handle does not hold `run.read`, though the person's token
     // would.

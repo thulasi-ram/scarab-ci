@@ -326,8 +326,10 @@ Placement is stricter than doodles, because motion competes with content:
   fill and a `--border` hairline; focus → `--emerald` border + a soft emerald
   ring. The label sits above in Label, the help line below; an error
   replaces the help line and marks the box. Values are in the UI face; mono only
-  for machine values (ids, refs, keys, paths, URLs). Secret values are
-  `type=password` and **write-only** (never rendered back).
+  for machine values (ids, refs, keys, paths, URLs). A secret value
+  goes in a `SecretInput` (`components/SecretInput.tsx`): masked, with an eye
+  that shows it for 20 seconds, and **write-only** once saved (never rendered
+  back). Not `type=password`, which drops the line breaks of a pasted key.
 - Every dropdown is `SearchSelect` (`components/SearchSelect.tsx`); there is
   no native `<select>`. `Select` puts it in the form box. A list of more than
   eight options gets a search box; a shorter one is a plain list you move

@@ -9,7 +9,7 @@ use scarab_engine::{
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use crate::launch::file_inputs::CheckedFiles;
+use crate::launch::given::GivenInputs;
 use crate::launch::governance::{
     admit_step_privileges, cache_config, AdmittedFacts, PlacementAdmission, RunGovernance,
 };
@@ -195,8 +195,9 @@ fn engine_delegation_trail(via: &scarab_forge::DelegationTrail) -> scarab_engine
 /// Skipped, or start the run before its concurrency group exists. A creation
 /// that fails partway ends the run Failed, never schedulable.
 ///
-/// `files` are a dispatch's checked file inputs (ADR 0096 §3): once the first
-/// row exists they are claimed and stored before anything else is written,
+/// `given` are a dispatch's checked file and secret inputs (ADR 0096 §3,
+/// 0108): once the first row exists the secrets are sealed and stored, and the
+/// files are claimed and stored, before anything else is written,
 /// and the Run stores each as what the file is while `params` (each file
 /// input its path) feed the previews. A Run whose creation does not finish
 /// gives its claims back.
@@ -213,7 +214,7 @@ pub(crate) async fn persist_run_from_ir(
     gov: &RunGovernance,
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-    files: Option<&CheckedFiles<'_>>,
+    given: GivenInputs<'_>,
     admitted: &AdmittedFacts<'_>,
     concurrency_group: Option<&str>,
     now: Timestamp,
@@ -244,8 +245,12 @@ pub(crate) async fn persist_run_from_ir(
         RunClaim::Delivery(delivery) => Some(delivery.arrived_at),
         RunClaim::Nothing | RunClaim::StartKey(_) => None,
     };
+    let files = given.files;
     let pinned = files.zip(params).map(|(f, p)| f.stored_params(p));
     let written: Result<(), TriggerError> = async {
+        if let Some(secrets) = given.secrets {
+            secrets.store(db, run, now).await?;
+        }
         if let Some(files) = files {
             files.store(db, run, now).await?;
         }
@@ -780,6 +785,7 @@ async fn write_run_from_ir(
                 command: step.command.clone(),
                 env: step.env.clone(),
                 secrets: step.secrets.clone(),
+                secret_inputs: step.secret_inputs.clone(),
                 run_as_root: granted.run_as_root,
                 run_as_user: step.security.as_ref().and_then(|s| s.non_root_uid()),
                 add_capabilities: granted.add_capabilities,

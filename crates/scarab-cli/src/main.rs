@@ -20,6 +20,7 @@ mod config_export;
 mod files;
 mod identity;
 mod resend;
+mod secrets;
 mod security;
 mod sse;
 mod start;
@@ -106,7 +107,7 @@ struct LogsArgs {
     token: Option<String>,
 }
 
-/// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--file n=path]... [--reason] [--api] [--describe]`.
+/// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--file n=path]... [--secret n]... [--reason] [--api] [--describe]`.
 #[derive(Debug, Args)]
 #[command(after_help = "Exit codes:\n  \
     0  the Run is started, or an earlier request with the same key started it\n  \
@@ -146,6 +147,13 @@ struct RunArgs {
     /// a file named `run:x` is `./run:x`.
     #[arg(long = "file", value_name = "NAME=PATH|NAME=run:ID", value_parser = files::parse_file_arg)]
     file: Vec<(String, files::FileSource)>,
+    /// A secret input: `name` asks for the value without showing it,
+    /// `name=@path` reads a file, `name=-` reads stdin and `name=env:VARIABLE`
+    /// an environment variable. Repeatable. The value itself is refused here,
+    /// because the shell history would keep it.
+    // Parsed in `run`: clap would repeat a refused one.
+    #[arg(long = "secret", value_name = "NAME[=@PATH|=-|=env:VARIABLE]")]
+    secret: Vec<String>,
     /// The idempotency key of this start: the server starts one Run for it,
     /// and answers that Run when the same request comes again. 1 to 128
     /// visible ASCII characters. Default: a random key for each command.
@@ -198,20 +206,21 @@ fn parse_repo(repo: &str) -> Result<(&str, &str), String> {
 
 /// Build the dispatch request body (ADR-0043). Params are carried as raw JSON
 /// **strings**; the server's `coerce`/`validate` turns them into the declared
-/// types — the CLI never types them itself (invariant #5). `files` are the
-/// file inputs' values (`{upload}` or `{from_run, param}`). `sha` is
+/// types — the CLI never types them itself (invariant #5). `given` are the
+/// file inputs' values (`{upload}` or `{from_run, param}`) and the secret
+/// inputs' (`{secret}`). `sha` is
 /// `--sha`, else `checked_sha`, the commit whose interface the CLI read;
 /// a non-blank `reason` is sent when given.
 fn build_dispatch_body(
     args: &RunArgs,
-    files: Vec<(String, serde_json::Value)>,
+    given: Vec<(String, serde_json::Value)>,
     checked_sha: Option<&str>,
 ) -> serde_json::Value {
     let params: serde_json::Map<String, serde_json::Value> = args
         .param
         .iter()
         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-        .chain(files)
+        .chain(given)
         .collect();
     let mut body = serde_json::json!({
         "ref": args.r#ref,
@@ -394,18 +403,28 @@ async fn run(args: RunArgs) -> i32 {
         };
     }
 
-    // With parameters, read the interface first: a file input given through
-    // `--param`, a `--file` that is not a file input, or a local file that
-    // cannot be sent is refused before any upload or dispatch. The dispatch
+    // With parameters, read the interface first: a file or secret input given
+    // through `--param`, a `--file` or `--secret` of another type, or a value
+    // that cannot be sent is refused before any upload or dispatch. The dispatch
     // then pins the commit whose interface was checked. A token that may not
-    // read the interface (`repo.read`) and gives no `--file` dispatches as
-    // before, unchecked and unpinned: the server refuses a file input given
-    // as text before any Run row. With `--file` the read is required, since
-    // an upload needs it too.
-    let (file_values, checked_sha) = if args.param.is_empty() && args.file.is_empty() {
+    // read the interface (`repo.read`) and gives no `--file` or `--secret`
+    // dispatches as before, unchecked and unpinned: the server refuses a file
+    // or secret input given as text before any Run row. With either the read is
+    // required: an upload needs it too, and a secret is sent only for an
+    // input that is one.
+    let named = args.secret.iter().map(|s| secrets::parse_secret_arg(s));
+    let named: Vec<_> = match named.collect::<Result<_, _>>() {
+        Ok(named) => named,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    let only_text = args.file.is_empty() && named.is_empty();
+    let (given, checked_sha) = if args.param.is_empty() && only_text {
         (Vec::new(), None)
     } else {
-        let read = if args.file.is_empty() {
+        let read = if only_text {
             target
                 .interface_if_granted(&args.pipeline, at, "interface")
                 .await
@@ -417,15 +436,20 @@ async fn run(args: RunArgs) -> i32 {
         };
         match read {
             Ok(Some(iface)) => {
-                let ready = match files::prepare(&iface, &args.param, &args.file) {
-                    Ok(r) => r,
+                let checked = files::prepare(&iface, &args.param, &args.file)
+                    .and_then(|files| Ok((files, secrets::read(&iface, &args.param, &named)?)));
+                let (ready, secrets) = match checked {
+                    Ok(c) => c,
                     Err(e) => {
                         eprintln!("error: {e}");
                         return 2;
                     }
                 };
                 match target.send(ready).await {
-                    Ok(values) => (values, iface["sha"].as_str().map(str::to_string)),
+                    Ok(mut values) => {
+                        values.extend(secrets);
+                        (values, iface["sha"].as_str().map(str::to_string))
+                    }
                     Err(code) => return code,
                 }
             }
@@ -436,8 +460,8 @@ async fn run(args: RunArgs) -> i32 {
 
     // A dispatch with files takes the same slot an upload does; a busy
     // server's 429 or 503 then created nothing, and is tried again.
-    let wait_for_slot = !file_values.is_empty();
-    let body = build_dispatch_body(&args, file_values, checked_sha.as_deref());
+    let wait_for_slot = !args.file.is_empty();
+    let body = build_dispatch_body(&args, given, checked_sha.as_deref());
     let url = format!("{base}/v1/repos/{org}/{repo}/dispatch");
     let key = args
         .idempotency_key
@@ -470,6 +494,9 @@ fn describe(doc: &serde_json::Value, args: &RunArgs) -> i32 {
                 let required = p["required"].as_bool().unwrap_or(true);
                 let flag = if required { "required" } else { "optional" };
                 print!("  - {name} ({ty}, {flag})");
+                if let Some(format) = p["format"].as_str() {
+                    print!(" format={format}");
+                }
                 if let Some(def) = p.get("default") {
                     if !def.is_null() {
                         print!(" default={def}");

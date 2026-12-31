@@ -17,6 +17,7 @@ fn spec() -> StepSpec {
         command: vec!["echo".into(), "hi".into()],
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],
@@ -185,6 +186,7 @@ async fn named_result_flows_into_a_downstream_interpolation() {
         // A result reaches a Step as an env value (ADR-0076, 2026-10-30).
         env: vec![("URL".into(), "${{ outputs.producer.url }}".into())],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

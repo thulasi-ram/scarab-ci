@@ -170,6 +170,7 @@ async fn rerun_test_at(db: &PostgresDb, read: u64) -> Result<Rearmed, RerunError
         unchanged_since: Some(&counts),
         by: None,
         via: None,
+        by_app: false,
     };
     rearm(db, &FakeClock::new(1_000), None, request).await
 }

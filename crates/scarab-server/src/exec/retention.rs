@@ -32,6 +32,8 @@ use gc_key::GcKey;
 pub mod ledger_sweep;
 mod run_expiry;
 pub use run_expiry::{report_run_expiry, spawn_run_expiry};
+mod secret_inputs;
+pub use secret_inputs::sweep_secret_inputs;
 mod sent_outbox;
 pub use sent_outbox::{sweep_sent_outbox, SENT_OUTBOX_BATCH, SENT_OUTBOX_KEPT_MS};
 mod uploads;
@@ -45,6 +47,9 @@ pub struct RetentionConfig {
     /// How long a terminal run's ARTIFACTS are kept (ADR-0052: independent
     /// class, ~90d default).
     pub artifacts: RetentionPeriods,
+    /// How long a Run keeps the secrets typed for it: as long as its file
+    /// inputs (ADR 0108 §4).
+    pub secret_inputs: RetentionPeriods,
     /// How long a webhook delivery and its recorded outcomes are kept, in
     /// milliseconds (ADR-0083 §8; 30d default, never under 7d).
     pub webhook_delivery_ttl_ms: i64,
@@ -1312,6 +1317,11 @@ impl Sweeper {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(uploads = n, "retention: deleted expired uploads"),
                     Err(e) => tracing::warn!(error = %e, "upload sweep failed"),
+                }
+                match sweep_secret_inputs(db.as_ref(), &clock, &owner, &cfg.secret_inputs).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(values = n, "retention: deleted secret inputs"),
+                    Err(e) => tracing::warn!(error = %e, "secret input sweep failed"),
                 }
                 match sweep_sent_outbox(db.as_ref(), &clock, &owner).await {
                     Ok(0) => {}

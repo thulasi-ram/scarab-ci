@@ -8,6 +8,8 @@ pub(crate) mod credentials;
 pub(crate) mod file_params;
 /// The Run page's gate resolution per step.
 pub(crate) mod gate_view;
+/// The secrets a Run was started with.
+pub(crate) mod secret_params;
 /// How each Step's `skip_when` decided its current reach.
 pub(crate) mod skip_condition;
 /// What each Step was given less of than its Pipeline declares.
@@ -70,6 +72,10 @@ pub struct RunStatusResponse {
     /// with the Run's other fences: read `snapshot_retention`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_params: Vec<file_params::RunFileParamDto>,
+    /// The `type: secret` inputs the Run was started with, by name, without
+    /// their values. Omitted when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_params: Vec<secret_params::RunSecretParamDto>,
     /// The pipeline this run executed: its file's `name:`, else the file name
     /// without `.scarab/` and the extension. Not a selection a dispatch can
     /// find the file by when the file has a `name:`; the Run's manifest
@@ -1033,6 +1039,8 @@ pub(crate) async fn get_run(
         file_params::file_params_of(st.db.as_ref(), &run, &params).await?,
     )
     .await;
+    let secrets = st.db.secret_inputs(&run).await?;
+    let secret_params = secrets.into_iter().map(Into::into).collect();
     // Enrich each step with its sidecar services + shared-service opt-ins (ADR-
     // 0058) from the stored spec, so the FE can render sidecar nodes and `uses`
     // edges and address per-sidecar logs by index. A step with no stored spec
@@ -1318,6 +1326,7 @@ pub(crate) async fn get_run(
         check_lanes,
         params,
         file_params,
+        secret_params,
         pipeline,
         trigger_title,
         origin_pr_base,

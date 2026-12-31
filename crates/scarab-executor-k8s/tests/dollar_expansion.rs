@@ -73,6 +73,7 @@ fn curl_spec() -> StepSpec {
         ],
         env: vec![("URL".into(), "${{ inputs.url }}".into())],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

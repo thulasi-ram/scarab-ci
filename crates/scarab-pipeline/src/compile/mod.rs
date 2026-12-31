@@ -8,6 +8,7 @@ pub(crate) mod library;
 pub(crate) mod limits;
 pub(crate) mod matrix;
 pub(crate) mod permissions;
+mod secret_inputs;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +26,8 @@ use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_IDENTITY_TARGETS,
     IR_VERSION_INSTANCES, IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS,
-    IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
+    IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED, IR_VERSION_SECRET_INPUTS,
+    IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -344,8 +346,13 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .filter(|s| s.build.is_some())
         .map(|s| (s.id.clone(), s.needs.0.clone()))
         .collect();
-    let authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
+    let secret_reads = secret_inputs::reads(&authored);
+    if !secret_reads.is_empty() {
+        return Err(PipelineError::Validation(secret_reads));
+    }
+    let mut authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
         .map_err(PipelineError::Validation)?;
+    authored_steps.iter_mut().for_each(secret_inputs::split_off);
 
     let mut diagnostics = Vec::new();
     let mut expanded: Vec<StepSpec> = Vec::new();
@@ -569,6 +576,23 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
             || s.library_requests.iter().any(|r| r.target.is_some())
     }) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_IDENTITY_TARGETS);
+    }
+    // Nor may a server that cannot decode a secret input or a `format:`, on
+    // the Pipeline's inputs or on a library's (ADR 0108).
+    if ir.interface.inputs.iter().any(secret_inputs::is_new)
+        || ir.steps.iter().any(|s| {
+            s.scope
+                .iter()
+                .flat_map(Scope::chain)
+                .any(|scope| match &scope.inputs {
+                    ScopeInputs::Run => false,
+                    ScopeInputs::Bound(b) => b
+                        .values()
+                        .any(|b| b.param.as_deref().is_some_and(secret_inputs::is_new)),
+                })
+        })
+    {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_SECRET_INPUTS);
     }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
@@ -978,6 +1002,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
                             description: None,
                             path: None,
                             max_size: None,
+                            format: None,
                         })
                         .collect(),
                     outputs: outputs.into_iter().map(OutputSpec::named).collect(),

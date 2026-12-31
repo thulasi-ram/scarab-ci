@@ -72,6 +72,7 @@ import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import Pill from "./Pill";
 import RowMenu from "./RowMenu";
+import SecretInput from "./SecretInput";
 import { confirmsName } from "../org-environments";
 
 /** A resource's last value, or `undefined` while it has none or after it
@@ -842,13 +843,12 @@ function ConnectionDialog(props: DialogBase & { connection?: PluginSlotConnectio
             </>
           }
         >
-          <Input
-            mono
-            type="password"
-            autocomplete="new-password"
+          <SecretInput
+            oneLine
             placeholder={props.connection?.credential_set ? "set: enter it again to save" : "bearer token"}
             value={form().credential}
             onValue={(v) => set("credential", v)}
+            disabled={saving.busy()}
           />
         </Field>
       </Show>

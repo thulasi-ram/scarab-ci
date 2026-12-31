@@ -310,12 +310,30 @@ pub const RESERVED_SECRET_FILES: [&str; 2] = [FORGE_TOKEN_FILE, FORGE_USERNAME_F
 /// `TOKEN`, which the k8s executor fills from the Pod's Secret
 /// (`valueFrom.secretKeyRef`), never as a value in the Pod spec.
 ///
+/// `{ input: new_password }` names one of the Pipeline's `type: secret`
+/// inputs instead of a stored secret (ADR 0108). The compiler moves such an
+/// entry to [`StepSpec::secret_inputs`](crate::StepSpec::secret_inputs), so a
+/// compiled Step's `secrets` name stored secrets only.
+///
 /// Serialized as the bare name when `env` is false, so an IR stored before
 /// the map form existed reads the same, and reads as file-only.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SecretRef {
     pub name: String,
     /// Also set the environment variable `name` to the value.
+    pub env: bool,
+    /// The secret input the value comes from. `None` in a compiled Step.
+    pub input: Option<String>,
+}
+
+/// A secret input a Step gets (ADR 0108): the file
+/// `/scarab/secrets/<name>` and, with `env`, the environment variable `name`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretInputRef {
+    pub input: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub env: bool,
 }
 
@@ -325,6 +343,7 @@ impl SecretRef {
         Self {
             name: name.into(),
             env: false,
+            input: None,
         }
     }
 
@@ -333,6 +352,7 @@ impl SecretRef {
         Self {
             name: name.into(),
             env: true,
+            input: None,
         }
     }
 }
@@ -351,12 +371,17 @@ impl From<String> for SecretRef {
 
 impl Serialize for SecretRef {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        if self.env {
-            use serde::ser::SerializeStruct;
-            let mut st = s.serialize_struct("SecretRef", 2)?;
-            st.serialize_field("name", &self.name)?;
-            st.serialize_field("env", &self.env)?;
-            st.end()
+        if self.env || self.input.is_some() {
+            use serde::ser::SerializeMap;
+            let mut map = s.serialize_map(None)?;
+            map.serialize_entry("name", &self.name)?;
+            if self.env {
+                map.serialize_entry("env", &self.env)?;
+            }
+            if let Some(input) = &self.input {
+                map.serialize_entry("input", input)?;
+            }
+            map.end()
         } else {
             s.serialize_str(&self.name)
         }
@@ -368,15 +393,21 @@ impl<'de> Deserialize<'de> for SecretRef {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Entry {
-            name: String,
+            #[serde(default)]
+            name: Option<String>,
             #[serde(default)]
             env: bool,
+            #[serde(default)]
+            input: Option<String>,
         }
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = SecretRef;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a secret name, or `{ name: NAME, env: true }`")
+                f.write_str(
+                    "a secret name, `{ name: NAME, env: true }`, or `{ input: INPUT }` for a \
+                     secret input",
+                )
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<SecretRef, E> {
                 Ok(SecretRef::file(v))
@@ -386,9 +417,14 @@ impl<'de> Deserialize<'de> for SecretRef {
                 map: A,
             ) -> Result<SecretRef, A::Error> {
                 let e = Entry::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let name = e
+                    .name
+                    .or_else(|| e.input.clone())
+                    .ok_or_else(|| serde::de::Error::missing_field("name"))?;
                 Ok(SecretRef {
-                    name: e.name,
+                    name,
                     env: e.env,
+                    input: e.input,
                 })
             }
         }

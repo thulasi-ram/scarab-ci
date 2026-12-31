@@ -70,12 +70,16 @@ pub use depot::{
 pub use exec::infra_observer::{live_fences, InfraObserver};
 pub use exec::log_ledger::{build_executor_stack, RedactionLedgerExecutor};
 pub use exec::log_tail::LogTailer;
+pub use exec::secret_executor::sealed_inputs::reseal_all as reseal_secret_inputs;
 pub use exec::secret_executor::{resolve_step_secrets, SecretInjectingExecutor};
 pub use exec::{build_sandbox, forge_token, identity_refresh, log_tail, retention, step_pods};
 pub use govern::libraries;
 pub use launch::dispatch::{dispatch_run, dispatch_run_via, DispatchError};
-pub use launch::file_inputs::{Claimant, FileRefusal};
 pub use launch::forge_status::drain_forge_statuses;
+pub use launch::given::{
+    files::{Claimant, FileRefusal},
+    secrets::SecretRefusal,
+};
 pub use launch::governance::{fork_policy, ActorLinks, AdmissionPorts};
 pub use launch::origin::TriggerError;
 pub use launch::persist::DispatchKind;

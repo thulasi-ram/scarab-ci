@@ -7,6 +7,7 @@ import Icon from "./Icon";
 import BusyButton, { useAction } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 import { Checkbox, Field, Input, Select } from "./Field";
+import SecretInput from "./SecretInput";
 
 // New-secret modal. `putSecret` is an unconditional upsert, so the overwrite
 // checkbox is a client-side guard: replacing an existing name requires opting
@@ -109,13 +110,12 @@ export function NewSecretDialog(props: {
         />
       </Field>
       <Field label="Value" required>
-        <Input
-          mono
+        <SecretInput
           autofocus={!!props.name}
-          type="password"
           placeholder="value (write-only)"
           value={value()}
           onValue={setValue}
+          disabled={saving()}
         />
       </Field>
       <Show when={(props.environments?.length ?? 0) > 0}>

@@ -173,6 +173,7 @@ impl Binding {
                 description: None,
                 path: None,
                 max_size: None,
+                format: param.format,
             })),
             value: BoundValue::Template(template),
         }
@@ -549,7 +550,8 @@ impl Input {
                 options: None,
                 path: param.path.clone(),
             },
-            ParamType::Boolean | ParamType::Number => Input {
+            // No expression reads a secret input.
+            ParamType::Boolean | ParamType::Number | ParamType::Secret => Input {
                 source: Source::Fixed,
                 options: None,
                 path: None,

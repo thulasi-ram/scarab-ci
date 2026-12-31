@@ -169,14 +169,14 @@ struct LocalFile {
 }
 
 /// The declared input `name` of the interface answer `iface`.
-fn input<'a>(iface: &'a Value, name: &str) -> Option<&'a Value> {
+pub(crate) fn input<'a>(iface: &'a Value, name: &str) -> Option<&'a Value> {
     iface["inputs"]
         .as_array()?
         .iter()
         .find(|p| p["name"].as_str() == Some(name))
 }
 
-fn type_of(p: &Value) -> &str {
+pub(crate) fn type_of(p: &Value) -> &str {
     p["type"].as_str().unwrap_or("string")
 }
 
@@ -203,8 +203,13 @@ pub fn prepare(
         };
         if type_of(p) != "file" {
             return Err(format!(
-                "`{name}` is a `{}` input; give it with `--param {name}=<value>`",
-                type_of(p)
+                "`{name}` is a `{}` input; give it with `{}`",
+                type_of(p),
+                if type_of(p) == "secret" {
+                    format!("--secret {name}")
+                } else {
+                    format!("--param {name}=<value>")
+                }
             ));
         }
         if ready.iter().any(|r| &r.name == name) {

@@ -55,6 +55,7 @@ fn step(id: &str) -> Step {
         k8s_overlay: false,
         secrets: strings(&[]),
         env_secrets: None,
+        secret_inputs: None,
         identities: None,
         identity_targets: None,
         identities_before_approval: None,
@@ -125,6 +126,7 @@ fn base() -> RunCreateInput {
         }]),
         services: None,
         file_inputs: EmptyIfAbsent(cap(vec![])),
+        secret_inputs: EmptyIfAbsent(cap(vec![])),
         principal: None,
         principal_id: None,
         time: at("2026-11-02T10:00:00Z"),
@@ -905,7 +907,7 @@ fn misspelt_variable() {
     assert_rejected(
         r#"triger.kind == "push""#,
         "`triger`: no variable `triger` at run.create (did you mean `trigger`?); \
-         variables are org, project, trigger, pipeline, steps, gates, services, file_inputs, principal, principal_id, time",
+         variables are org, project, trigger, pipeline, steps, gates, services, file_inputs, secret_inputs, principal, principal_id, time",
     );
 }
 

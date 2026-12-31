@@ -225,6 +225,7 @@ fn library_spec_with(
         command: rendered.command,
         env,
         secrets: s.secrets.clone(),
+        secret_inputs: vec![],
         // As Run creation admits it: `run_as_user: 0` is root, a non-zero
         // uid rides as itself (git-bug 1a20384).
         run_as_root: s.security.as_ref().is_some_and(|sec| sec.runs_as_root()),

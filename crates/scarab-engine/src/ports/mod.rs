@@ -14,6 +14,9 @@ pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 mod retention_periods;
 pub use retention_periods::{DueFiles, RetentionPeriods};
 
+mod secret_inputs;
+pub use secret_inputs::{NewSecretInput, SealedSecretInput, SecretInput, SecretInputStore};
+
 mod uploads;
 pub use uploads::{
     Claim, Inserted, RunFileRoot, RunFileStore, SignedInVia, Upload, UploadOwner, UploadStore,
@@ -137,7 +140,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 ///
-/// `Db` is the sum of fourteen sub-traits, mostly one per aggregate (Runs,
+/// `Db` is the sum of fifteen sub-traits, mostly one per aggregate (Runs,
 /// Steps, Gates, logs …); a few group what one caller needs, such as the
 /// retention sweeps and the leases. They are facets of one store, all
 /// implemented on one type (`PostgresDb`, and the in-memory fake), and the
@@ -169,6 +172,7 @@ pub trait Db:
     + LeaseStore
     + UploadStore
     + RunFileStore
+    + SecretInputStore
 {
 }
 
@@ -187,7 +191,8 @@ impl<
             + LogStore
             + LeaseStore
             + UploadStore
-            + RunFileStore,
+            + RunFileStore
+            + SecretInputStore,
     > Db for T
 {
 }

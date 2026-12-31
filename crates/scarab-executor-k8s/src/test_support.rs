@@ -37,6 +37,7 @@ pub(crate) fn busybox() -> StepSpec {
         command: vec!["echo".into(), "hi".into()],
         env: vec![("FOO".into(), "bar".into())],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

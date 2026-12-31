@@ -8,5 +8,6 @@ mod old_runs;
 mod read;
 mod rerun;
 mod results_contract;
+mod secret_inputs;
 mod spec_preservation;
 mod uploads;

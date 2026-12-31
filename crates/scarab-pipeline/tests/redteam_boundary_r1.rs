@@ -60,6 +60,7 @@ fn param(name: &str, ty: ParamType, options: Option<&[&str]>) -> ParamSpec {
         description: None,
         path: None,
         max_size: None,
+        format: None,
     }
 }
 

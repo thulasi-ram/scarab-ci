@@ -959,3 +959,50 @@ impl CheckedFiles<'_> {
         }
     }
 }
+
+/// One message per file input of `ir` for a Run started without its files
+/// (`given` false; ADR 0096 §3). A cron tick, a webhook or an upstream Run
+/// has no file to give; the compiler keeps such triggers off a Pipeline with
+/// a file input, and this holds whatever stored or future path reaches
+/// admission.
+pub(super) fn not_given(ir: &PipelineIr, given: bool) -> Vec<String> {
+    if given {
+        return Vec::new();
+    }
+    let inputs = ir.interface.inputs.iter();
+    inputs
+        .filter(|p| p.r#type == ParamType::File)
+        .map(|p| {
+            format!(
+                "`{}` is a file input: a Run of this Pipeline takes its file only from a \
+                 dispatch that names an Upload",
+                p.name
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod file_input_tests {
+    use super::not_given;
+
+    /// Kills: a Run of a Pipeline with a file input admitted with no file
+    /// (a cron or webhook path), and a refusal of a Pipeline with none.
+    #[test]
+    fn a_file_input_without_its_file_is_refused() {
+        let with = scarab_pipeline::compile_yaml(
+            "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md }\nsteps: [{ id: a, image: busybox }]\n",
+        )
+        .unwrap();
+        let messages = not_given(&with, false);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].starts_with("`notes` is a file input"),
+            "{messages:?}"
+        );
+        assert!(not_given(&with, true).is_empty());
+
+        let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();
+        assert!(not_given(&without, false).is_empty());
+    }
+}

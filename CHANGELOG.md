@@ -18,6 +18,39 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.34**, scale the servers to zero, back up the database and run `rollback/0185_revert.sql`. It deletes the
+  values of all secret inputs, so a Step that names one can no longer be rerun or retried. End the Runs that have a secret
+  input or `format: json` first: 0.34 cannot run them.
+- **Start no Pipeline with a secret input until every server runs the new version.** A server of 0.34 does not know that an
+  app may not rerun a Step that uses one.
+
+### Security
+
+- **The strings inside a JSON secret are replaced in logs.** A step that printed one key of such a secret
+  (`jq -r .password`) had that value stored in its log, because only the whole JSON text was replaced. Each string of
+  16 bytes or more in it is now replaced with `***`. A shorter one is not: keep a short password in a secret of its own.
+  Logs stored before the upgrade are not changed.
+
+### Features
+
+- **A launch parameter can be a secret.** With `type: secret`, the person who starts a Run types a value that only the
+  Steps naming it get, as a file. Pages, the API and events show at most its length and last 4 characters. `scarab run --secret`
+  asks for it without showing it. See
+  [A secret typed when a Run starts](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts).
+- **A text or secret launch parameter can be marked `format: json`.** A value that is not valid JSON is refused before the Run
+  starts. See [Pipeline Syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#interface-interfaceinputs-and-outputs).
+
+### Enhancement
+
+- The forms that take a secret or a credential have an eye button that shows the value for 20 seconds.
+
+### Bug Fixes
+
+- A private key pasted into the New secret form keeps its line breaks. The form replaced them, so the key was saved
+  broken. If you pasted a key of several lines in the web UI, set it again.
+
 ## [0.34.0] - 2026-12-30
 
 ### Breaking changes

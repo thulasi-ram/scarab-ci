@@ -151,6 +151,7 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
     let cfg = RetentionConfig {
         logs: RetentionPeriods::flat(30 * DAY_MS),
         artifacts: RetentionPeriods::flat(20 * DAY_MS),
+        secret_inputs: RetentionPeriods::flat(20 * DAY_MS),
         webhook_delivery_ttl_ms: 30 * DAY_MS,
     };
     let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)
@@ -306,6 +307,7 @@ async fn logs_and_artifacts_go_by_the_runs_profile() {
     let cfg = RetentionConfig {
         logs: profiles.log_periods(30),
         artifacts: profiles.artifact_periods(90),
+        secret_inputs: profiles.artifact_periods(90),
         webhook_delivery_ttl_ms: DAY_MS,
     };
     let store_dyn: Arc<dyn ObjectStore> = store.clone();
@@ -432,6 +434,7 @@ async fn left_of_a_reopened_run(log_days: i64, artifact_days: i64) -> Option<[us
     let cfg = RetentionConfig {
         logs: RetentionPeriods::flat(log_days * DAY_MS),
         artifacts: RetentionPeriods::flat(artifact_days * DAY_MS),
+        secret_inputs: RetentionPeriods::flat(artifact_days * DAY_MS),
         webhook_delivery_ttl_ms: DAY_MS,
     };
     let pruned = sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)

@@ -117,6 +117,26 @@ pub struct PipelineInterfaceResponse {
     /// options, validate, description) — the compiled `interface.inputs`.
     #[schema(value_type = Vec<Object>)]
     pub inputs: Vec<scarab_pipeline::ParamSpec>,
+    /// The Steps each `type: secret` input's value goes to, by input name:
+    /// no other Step gets it. Omitted when the pipeline has none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secret_steps: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// The Steps of `ir` that name each secret input, in the pipeline's order.
+fn secret_steps(
+    ir: &scarab_pipeline::PipelineIr,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for step in &ir.steps {
+        for named in &step.secret_inputs {
+            let steps = out.entry(named.input.clone()).or_default();
+            if steps.last() != Some(&step.id) {
+                steps.push(step.id.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The manually-dispatchable catalog at a ref. Resolves `ref` to a
@@ -383,6 +403,7 @@ pub(crate) async fn pipeline_interface(
             sha,
             manual: ir.triggers.0.contains_key("manual"),
             api: ir.triggers.0.contains_key("api"),
+            secret_steps: secret_steps(&ir),
             inputs: ir.interface.inputs,
         })
     }

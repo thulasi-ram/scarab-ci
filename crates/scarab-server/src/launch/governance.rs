@@ -11,7 +11,7 @@ use crate::exec::cloud_identity::IdentityLookup;
 use crate::exec::forge_token;
 use crate::govern::policy_checkpoints;
 use crate::govern::refusal::Refusal;
-use crate::launch::file_inputs::FileStorage;
+use crate::launch::given::files::FileStorage;
 use crate::launch::origin::TriggerError;
 
 /// The stores Run admission reads, beside the run store itself. Each `None`
@@ -65,6 +65,9 @@ pub struct AdmissionPorts<'a> {
     /// §3). `None` (no object storage or no Data Depot): a dispatch that
     /// names an Upload is refused with 503 before any row.
     pub file_storage: Option<FileStorage<'a>>,
+    /// Seals a secret input's value (ADR 0108). `None`: a dispatch with one is
+    /// refused.
+    pub sealer: Option<&'a dyn scarab_secrets::Sealer>,
 }
 
 /// The stores that resolve a webhook actor to a Principal (ADR-0069): the
@@ -202,6 +205,7 @@ impl<'a> AdmissionPorts<'a> {
             cloud_identity_signer: None,
             secrets: None,
             file_storage: None,
+            sealer: None,
         }
     }
 
@@ -282,6 +286,9 @@ pub(crate) enum AdmissionRefusal {
     /// file for it (ADR 0096 §3): a cron tick, a webhook or an upstream Run
     /// has none to give. Only a dispatch that names an Upload may start it.
     FileInput { messages: Vec<String> },
+    /// The Pipeline declares a secret input and the Run was started with no
+    /// value for it, or builds fork code (ADR 0108 §3).
+    SecretInput { messages: Vec<String> },
     /// A plugin gate's chosen connection that Run creation cannot use
     /// (ADR 0097 §3, §5, §9): a name its slot does not hold, a slot that
     /// holds no `default` when the Step names none, or a name not decided
@@ -619,6 +626,7 @@ pub(crate) fn admission_refusal_message(
         }
         AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
+        | AdmissionRefusal::SecretInput { messages }
         | AdmissionRefusal::PluginConnection { messages }
         | AdmissionRefusal::StepPrivileges { messages } => messages.join("; "),
     }

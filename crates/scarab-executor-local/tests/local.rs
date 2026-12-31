@@ -17,6 +17,7 @@ fn spec(cmd: &[&str]) -> StepSpec {
         command: cmd.iter().map(|s| s.to_string()).collect(),
         env: vec![],
         secrets: vec![],
+        secret_inputs: vec![],
         run_as_root: false,
         run_as_user: None,
         add_capabilities: vec![],

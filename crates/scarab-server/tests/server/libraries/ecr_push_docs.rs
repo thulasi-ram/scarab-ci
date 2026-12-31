@@ -780,6 +780,7 @@ fn denied_by(policy: &Policy, ir: &scarab_pipeline::PipelineIr) -> Vec<String> {
         event: Default::default(),
         guarded_off: scarab_pipeline::GuardedOff::none(),
         files: Vec::new(),
+        secrets: Default::default(),
         gate_connections: Default::default(),
     };
     scarab_policy::evaluate::evaluate(

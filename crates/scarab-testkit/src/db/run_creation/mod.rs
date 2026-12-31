@@ -11,6 +11,9 @@ use scarab_engine::{
 
 use super::{InMemoryDb, InMemoryState};
 
+mod secret_inputs;
+pub(super) use secret_inputs::SecretInputRow;
+
 impl InMemoryState {
     fn create_run(
         &mut self,
