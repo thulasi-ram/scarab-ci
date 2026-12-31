@@ -85,11 +85,12 @@ The server makes it when it creates the Run. The Run, the API, events and Polici
 
 | Value | Shown |
 |---|---|
-| One line, 24 characters or more, with no space, `=`, `:` or `{` | the last 4 characters and the length |
+| One line, 24 characters or more, with no space and none of `= : { [ " , ; \|` | the last 4 characters and the length |
 | Any other single line | the length |
 | Several lines | the number of lines and the length |
 
-Four characters of a short value, or of `PASSWORD=…`, are too much of the secret. "New run with these inputs" leaves the field empty.
+Four characters of a short value, of `PASSWORD=…`, or of a list such as `admin,pw12`, are too much of the secret. A
+random password that holds one of these characters shows only its length. "New run with these inputs" leaves the field empty.
 
 ### 6. Logs
 

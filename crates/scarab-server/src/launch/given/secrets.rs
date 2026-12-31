@@ -28,8 +28,8 @@ const DIGEST_KEY_LABEL: &str = "scarab-secret-input-digest/v1";
 const TAIL_FROM: usize = 24;
 const TAIL: usize = 4;
 /// A value with one of these may be more than the secret (`PASSWORD=…`, a
-/// phrase, JSON), so its end may be all of a short secret.
-const SAYS_MORE: [char; 3] = ['=', ':', '{'];
+/// phrase, a list, JSON), so its end may be all of a short secret.
+const SAYS_MORE: [char; 8] = ['=', ':', '{', '[', '"', ',', ';', '|'];
 
 /// Why [`check`] refused a dispatch. Nothing of a Run exists yet, and no
 /// message quotes a value.
@@ -225,6 +225,8 @@ mod tests {
             ("https://hooks.example.com/abcdef", "32 characters"),
             ("{\"password\":\"hunter2hunter2\"}", "29 characters"),
             ("correct horse battery staple", "28 characters"),
+            ("administrator-account,pw12", "26 characters"),
+            ("[\"administrator\",\"a-pw12\"]", "26 characters"),
             ("one\ntwo\r\n", "2 lines, 9 characters"),
             ("éééééééééééééééééééééabcd", "25 characters, ends in abcd"),
         ];
