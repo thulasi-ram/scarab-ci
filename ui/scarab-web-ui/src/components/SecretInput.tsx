@@ -106,6 +106,7 @@ export default function SecretInput(props: {
               spellcheck={false}
               autocomplete="off"
               autocapitalize="off"
+              autocorrect="off"
               data-1p-ignore
               data-lpignore="true"
               // Writing assistants read a textarea, and send it to their servers.

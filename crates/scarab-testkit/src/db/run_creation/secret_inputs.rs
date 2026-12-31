@@ -52,11 +52,12 @@ impl InMemoryState {
             .map(|((_, name), row)| (name, row))
     }
 
-    /// Due and not pinned, with a value left.
+    /// With a value left, and due and not pinned, or never fully created.
     fn holds_due_secret_inputs(&self, run: &RunId, clock: i64, periods: &RetentionPeriods) -> bool {
         self.secret_inputs_of(run).any(|(_, r)| r.sealed.is_some())
-            && !self.snapshot_pins.contains_key(run)
-            && self.files_due(run, clock, periods).is_some()
+            && (self.ended_while_created(run)
+                || !self.snapshot_pins.contains_key(run)
+                    && self.files_due(run, clock, periods).is_some())
     }
 
     fn runs_with_due_secret_inputs(

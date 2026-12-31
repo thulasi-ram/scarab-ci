@@ -24,15 +24,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **To roll back to 0.34**, scale the servers to zero, back up the database and run `rollback/0185_revert.sql`. It deletes the
   values of all secret inputs, so a Step that names one can no longer be rerun or retried. End the Runs that have a secret
-  input or `format: json` first: 0.34 cannot run them.
-- **Start no Pipeline with a secret input until every server runs the new version.** A server of 0.34 does not know that an
-  app may not rerun a Step that uses one.
+  input or `format: json` first, and remove both from your Pipeline files: 0.34 cannot run such a Run or read such a file.
+  Also remove a Policy that reads `secret_inputs`.
+- **Merge no Pipeline file with `type: secret` or `format:` until every server runs the new version.** A server of 0.34
+  refuses the file, so a push starts no Run of it, and fails the Steps of a Run that a new server started. It also lets an app
+  rerun a Step that uses a secret input. Write a Policy that reads `secret_inputs` after the upgrade too.
 
 ### Security
 
 - **The strings inside a JSON secret are replaced in logs.** A step that printed one key of such a secret
   (`jq -r .password`) had that value stored in its log, because only the whole JSON text was replaced. Each string of
-  16 bytes or more in it is now replaced with `***`. A shorter one is not: keep a short password in a secret of its own.
+  16 bytes or more in it is now replaced with `***`, also one that is no secret, such as a registry host or an account's
+  e-mail address in a credentials file. A shorter one is not: keep a short password in a secret of its own.
   Logs stored before the upgrade are not changed.
 
 ### Features

@@ -153,3 +153,38 @@ async fn values_go_with_the_runs_period(db: &dyn Db) {
 }
 
 contract_test!(secret_inputs_expire, values_go_with_the_runs_period);
+
+/// Kills: the values of a Run that was never fully created, which no Step can
+/// use, kept for the whole period; those of one still being created deleted.
+async fn values_of_a_run_that_was_never_created_go_at_once(db: &dyn Db) {
+    let periods = RetentionPeriods {
+        default_ms: DAY,
+        by_profile: vec![],
+    };
+    let run = RunId("half".into());
+    db.begin_run_creation(&run, 1, 1, Timestamp(1))
+        .await
+        .unwrap();
+    db.insert_secret_inputs(&run, &[new("pw", b"old-1")], Timestamp(1))
+        .await
+        .unwrap();
+    // The time is long before the period ends.
+    let now = Timestamp(2);
+    let due = || async { db.runs_with_due_secret_inputs(now, &periods, 9).await };
+    assert!(due().await.unwrap().is_empty());
+    let went = db.delete_due_secret_inputs(&run, now, &periods).await;
+    assert_eq!(went.unwrap(), 0);
+
+    scarab_engine::fail_run_creation(db, &run, "the disk is full".into(), now)
+        .await
+        .unwrap();
+    assert_eq!(due().await.unwrap(), std::slice::from_ref(&run));
+    let went = db.delete_due_secret_inputs(&run, now, &periods).await;
+    assert_eq!(went.unwrap(), 1);
+    assert!(due().await.unwrap().is_empty());
+}
+
+contract_test!(
+    secret_inputs_of_an_unfinished_creation,
+    values_of_a_run_that_was_never_created_go_at_once
+);
