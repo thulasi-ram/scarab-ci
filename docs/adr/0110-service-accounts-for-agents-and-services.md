@@ -8,7 +8,7 @@
   [0086](0086-agents-reach-scarab-through-a-plugin-endpoint.md) (PrincipalTokens, plugin endpoints, Fork Run approval)
 - **Changes in 0086:** a third kind of PrincipalToken, `service`; a plugin endpoint accepts it beside `oauth`; an `issued` token can say that an
   agent or a service uses it
-- **Changes in 0078:** a Run that a service account started needs the approval of two people
+- **Changes in 0078:** a Run that a service account asked for needs the approval of two people
 
 ## Context
 
@@ -79,13 +79,18 @@ It works in one of two places, chosen when it is made:
 
 - the public API, for a service or a script;
 - **one plugin endpoint**, such as the MCP plugin's, for an agent. The form takes the place of the consent page and offers the operations that endpoint
-  declares. The plugin gets a handle for the request and never the token, as with a connected app.
+  declares. The plugin gets a handle for the request and never the token, as with a connected app. The token is bound to the installation and
+  the endpoint, so moving a readable address (0102) to another plugin does not take the token along. Plugin endpoints answer only where the operator has
+  turned on Scarab's OAuth server, as today.
 
 ### 5. What it can never do
 
 It has the limits of a connected app. It cannot approve a gate, give a secret input or upload a file, and it cannot create tokens. Where a person
 would be asked for a passkey, it is refused, and nobody is sent a confirmation request. Fork Run approval counts a Run it starts as
 started by an agent.
+
+The code that tells an app from a person takes an unknown kind of token for an API token today. It has to name the kind `service`, and refuse a
+kind it does not know.
 
 ### 6. It reads first
 
@@ -95,29 +100,41 @@ It cannot hold `run.files.read`: files that people give a Run as inputs stay wit
 
 **Stage 2: acting.** Writer, and the operations to start, rerun, retry and cancel Runs and to reject a gate. It ships together with §7.
 
-### 7. Two people approve what a service account started
+### 7. Two people approve what a service account asked for
 
 Many orgs have a Policy that refuses the approval of the person who started the Run. With a service account that Policy lets everybody through:
 Alice asks the agent to deploy, the Run says that `service:acme/claude-payments` started it, and Alice approves it. Scarab cannot see that she asked.
 
-So when a service account started the Run, or its Rerun began the current Take, an Environment approval gate needs, beside the Environment's own
-count, **approvals from two different people** among its approvers. One of the two is then not the person who asked. Two entries of the approver
-list that the same person approves for count as one person.
+**The mark.** A Run is marked as asked for by a service account when one starts it, or asks for a Rerun, a Retry or a repeated gate check in it. The mark stays for
+the life of the Run, also when a person reruns it later. A follow-up Run (`on: upstream`) has the mark of the Run before it.
 
-- It is a setting of the Environment, on by default. Turning it off takes a passkey.
-- The gate says: "Started by a service account. Scarab does not know who asked for it, so two people have to approve."
+**The need.** In a marked Run, an Environment approval gate needs what the Environment asks for, **and approvals from at least two different people**. An
+Environment that asks for one approval then needs two, and one that asks for three still needs three. One of two people is then not the
+person who asked. A person who approves for two entries of the approver list counts once.
+
+**When it is checked.** At the gate, and again at each launch of a Step behind it. A Rerun does not ask the gate again when only the deploy Step is rerun.
+So when Carol alone approved Bob's deploy and the agent then reruns it, the launch is refused, and the message says to rerun the gate. When two
+people had approved, and their approvals are still valid, the Rerun launches.
+
+- It is a setting of the Environment, on by default. An org admin turns it off with a passkey, or the Helm chart does for an Environment that the
+  chart owns. A maintainer (0103) cannot turn it off, and a Project's overlay can only turn it on.
+- The gate says: "A service account asked for this Run. Scarab does not know who asked it, so two people have to approve."
 - When fewer than two people can approve, the gate waits and the Run page says so.
 - It is core's rule and not a Policy. A Policy can refuse an approval. It cannot ask for one more: `require_approval` is not built.
-- The need is stored with the Run, so that a server of an older version refuses such a Run and does not release its gate on one approval.
+- A server of an older version does not know the mark and would release a gate on one approval. Stage 2 therefore stays off until an operator
+  turns it on, and the upgrade notes say to do that when every server runs the new version.
 
-Policies get `run.started_by_kind` and `run.restarted_by_kind` (`person` or `service_account`) at `gate.resolve`, and `run.principal_kind` at
-`run.create`. An org that wants no service account near `prod` refuses it there.
+Policies get `run.service_account_asked` (true or false) at `run.create` and at `gate.resolve`. At `run.create` it is true for a follow-up of a marked Run too,
+so an org that wants no service account near `prod` can refuse it there. A Rerun or a Retry makes no new Run and does not pass
+`run.create`; for those the rule of two people holds.
 
 ### 8. An API token can say that an agent uses it
 
-Scarab knows a connected app from a person. It does not know who holds an API token, so an agent with Alice's token can give secret inputs as
+Scarab can tell a connected app from a person. It cannot tell who holds an API token, so an agent with Alice's token can give secret inputs as
 Alice. Creating an API token now asks **who uses it**: "Me", or "An agent or a service, for me". The second has the limits of §5: it is still Alice's
-and has at most her access. The choice cannot be changed later. Tokens that exist stay as they are.
+and has at most her access. Runs and changes made with it record the choice, and Fork Run approval counts such a Run as started by an agent. The choice
+cannot be changed later. Tokens that exist stay as they are. A request that does not answer the question is refused, so a script or an older CLI that
+creates tokens has to be changed.
 
 ## Not decided here
 
@@ -129,7 +146,8 @@ and what a wrong claim would let in.
 ## Consequences
 
 - **Being in the channel is the access.** Everybody who can write there can read what the service account reads, logs included, without a role in
-  Scarab. The form says so. Use one service account for each channel or team, with roles on that team's repositories only.
+  Scarab. In stage 2 they can also cancel Runs, reject gates and start a Run that replaces waiting ones (0092), where its role and token allow it. The
+  form says so. Use one service account for each channel or team, with roles on that team's repositories only.
 - Scarab records which service account acted, and not who asked. The agent's own log is the place to look.
 - An Environment without approvers has no gate, so in stage 2 a Writer service account can deploy there, as a person with Writer can.
 - A channel agent with access to the forge can push a commit and start a Run that way. This ADR does not change that; the Run then names the forge
