@@ -445,7 +445,9 @@ fn csv(rows: &[AccessReviewRow]) -> String {
 /// that starts with one of these as a formula, quoted or not.
 fn cell(value: &str) -> String {
     let guard = match value.chars().next() {
-        Some('=' | '+' | '-' | '@' | '\t' | '\r') => "'",
+        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n') => "'",
+        // Their full-width forms, which some spreadsheets read alike.
+        Some('\u{ff1d}' | '\u{ff0b}' | '\u{ff0d}' | '\u{ff20}') => "'",
         _ => "",
     };
     format!("\"{guard}{}\"", value.replace('"', "\"\""))
@@ -475,6 +477,8 @@ mod tests {
             ("@SUM(A1)", "\"'@SUM(A1)\""),
             ("\tx", "\"'\tx\""),
             ("\rx", "\"'\rx\""),
+            ("\n=1", "\"'\n=1\""),
+            ("\u{ff1d}1", "\"'\u{ff1d}1\""),
             ("a=b", "\"a=b\""),
             ("a\",\"=b", "\"a\"\",\"\"=b\""),
             ("a\nb,c", "\"a\nb,c\""),
