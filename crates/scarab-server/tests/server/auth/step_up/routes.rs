@@ -86,6 +86,19 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
         "session.end",
         "COND-W", "SIGN",
     ),
+    ("GET", "/v1/all-orgs-roles", "access.read", "READ", "NO"),
+    (
+        "PUT",
+        "/v1/all-orgs-roles/{id}",
+        "all_orgs_role.grant",
+        "COND-A", "GUARD",
+    ),
+    (
+        "DELETE",
+        "/v1/all-orgs-roles/{id}",
+        "all_orgs_role.revoke",
+        "EX", "GUARD",
+    ),
     ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (

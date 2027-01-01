@@ -36,6 +36,16 @@ pub(crate) fn mint_session(
     (session, csrf)
 }
 
+/// `principal`, whom a provider just signed in, with the global roles a new
+/// session stores. Where signing in gives no role the session holds none, so a
+/// server that does not know the setting reads none from it either.
+pub(crate) fn signed_in(st: &AppState, mut principal: Principal) -> Principal {
+    if !st.oauth_providers.is_empty() {
+        principal.roles = st.sign_in_reads.of_a_reader(principal.roles);
+    }
+    principal
+}
+
 /// Append the login cookies (ADR-0049): the session cookie is `HttpOnly` +
 /// `Secure` + `SameSite=Lax` (script-unreadable); the CSRF cookie is
 /// deliberately script-READABLE — the UI double-submits it as `x-csrf-token`,

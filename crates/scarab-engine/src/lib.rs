@@ -835,6 +835,12 @@ impl TenantScope {
                 .contains(&(org.to_string(), project.to_ascii_lowercase()))
     }
 
+    /// Does it hold the whole of `org`, and not only some of its
+    /// repositories?
+    pub fn holds_org(&self, org: &str) -> bool {
+        self.every || self.orgs.contains(org)
+    }
+
     /// Does it hold every tenant, the untenanted Runs (inline dev
     /// submissions) among them?
     pub fn holds_every(&self) -> bool {

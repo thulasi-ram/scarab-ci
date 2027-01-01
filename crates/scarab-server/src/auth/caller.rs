@@ -287,6 +287,39 @@ impl Caller {
         }
     }
 
+    /// Refuse when `named`, the people this request newly lets approve, hold
+    /// the caller, and the caller administers `scope` only through the role
+    /// they hold on all orgs (ADR-0111 §2). Its holder is no approver through
+    /// it, so somebody who administers the org itself names them.
+    pub(crate) async fn refuse_naming_itself<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        scope: &Scope,
+        mut named: impl Iterator<Item = &str>,
+    ) -> Result<(), ApiError> {
+        let subject = self.principal.subject.as_str();
+        if !named.any(|n| n == subject) || self.may_globally(Action::Administer) {
+            return Ok(());
+        }
+        let Some(rbac) = st.auth_ports().rbac else {
+            return Ok(());
+        };
+        let administers = |role: Option<Role>| role.is_some_and(|r| r.allows(Action::Administer));
+        let read = |e: scarab_identity::IdentityError| ApiError::from(e);
+        // A role given in the scope, which a maintainer's or a service
+        // account's request does not rest on either.
+        if administers(rbac.given_role_of(subject, scope).await.map_err(read)?)
+            || !administers(rbac.all_orgs_role_of(subject).await.map_err(read)?)
+        {
+            return Ok(());
+        }
+        Err(ApiError::Denied(
+            "you are an Admin here through your role on all orgs, so you cannot name yourself \
+             an approver: ask somebody who is an Admin of this org itself"
+                .into(),
+        ))
+    }
+
     /// May this caller perform `action` in `scope`?
     pub(crate) async fn may<S: AuthState + ?Sized>(
         &self,

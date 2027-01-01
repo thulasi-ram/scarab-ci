@@ -32,7 +32,7 @@ use std::convert::Infallible;
 use utoipa::ToSchema;
 
 use crate::api::runs::run_origin;
-use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller};
+use crate::auth::{authenticate, authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
@@ -1005,10 +1005,11 @@ pub(crate) async fn get_run(
 ) -> Result<Json<RunStatusResponse>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authenticate(&st, &headers, Action::Read).await?;
     if let Some(scarab_identity::Scope::Project { org, .. }) = scope.as_ref() {
         st.note_org_visit(&caller, org).await;
     }
+    authorize_caller(&st, &caller, Action::Read, scope.as_ref()).await?;
     // The tag comes with the steps in one read, and before the rest: a tag
     // newer than the steps shown would let a Rerun confirmed on them through.
     let (rearm_seq, steps) = st.db.steps_with_rearm_seq(&run).await?;
@@ -1424,8 +1425,9 @@ pub(crate) async fn list_repo_runs(
         org: org.clone(),
         name: repo.clone(),
     };
-    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authenticate(&st, &headers, Action::Read).await?;
     st.note_org_visit(&caller, &org).await;
+    authorize_caller(&st, &caller, Action::Read, Some(&scope)).await?;
     if q.environment.as_deref() == Some("") {
         return Err(ApiError::BadRequest(
             "`environment` must name an Environment; omit it to list every run".into(),

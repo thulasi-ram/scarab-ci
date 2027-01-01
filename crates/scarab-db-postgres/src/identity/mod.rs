@@ -2,6 +2,8 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// The roles people hold on all orgs (ADR-0111).
+mod all_orgs;
 /// Deletes the sessions and the API tokens that ended, and old mint keys.
 mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
@@ -29,6 +31,8 @@ mod plugin_endpoint_addresses;
 mod plugin_frame_sessions;
 /// `ServiceAccountStore` (ADR-0110).
 mod service_accounts;
+/// Whether signing in gives Reader on every org (ADR-0111).
+mod sign_in_reads;
 /// `SignInLog`, and the writes that start and end a session with its row in
 /// it.
 mod sign_ins;
@@ -152,32 +156,47 @@ async fn lock_org_roles(
     Ok(())
 }
 
-/// The highest role `subject` is bound to in `scope`: the scope, its
+/// The highest roles `subject` holds in `scope`: given in the scope, its
 /// Project's name ignoring ASCII case (flow audit 0.14.0 M7; migration 0129
-/// keeps one row per spelling), and the enclosing Org, whose role inherits
-/// down (ADR-0049). A tombstone (role NULL) grants nothing.
-async fn bound_role<'e, E>(
+/// keeps one row per spelling), or in the enclosing Org, whose role inherits
+/// down (ADR-0049); and live, which adds the one on all orgs (ADR-0111). A
+/// tombstone (role NULL) grants nothing.
+async fn bound_roles<'e, E>(
     exec: E,
     subject: &str,
     scope: &scarab_identity::Scope,
-) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError>
+) -> Result<scarab_identity::ChangersRoles, scarab_identity::IdentityError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let (org, project) = scope_cols(scope);
-    let roles: Vec<String> = sqlx::query_scalar(
-        "SELECT role FROM rbac_bindings
+    let known = all_orgs::KNOWN_ORGS;
+    let roles: Vec<(String, bool)> = sqlx::query_as(&format!(
+        "SELECT role, TRUE FROM rbac_bindings
          WHERE subject = $1 AND org = $2
            AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
-           AND role IS NOT NULL",
-    )
+           AND role IS NOT NULL
+         UNION ALL
+         SELECT role, FALSE FROM all_orgs_roles
+         WHERE principal_id = $1 AND EXISTS (SELECT 1 FROM {known} AND o.name = $2)"
+    ))
     .bind(subject)
     .bind(org)
     .bind(project)
     .fetch_all(exec)
     .await
     .map_err(identity_err)?;
-    Ok(roles.iter().filter_map(|r| role_from_str(r)).max())
+    let highest = |given_only: bool| {
+        roles
+            .iter()
+            .filter(|(_, given)| *given || !given_only)
+            .filter_map(|(role, _)| role_from_str(role))
+            .max()
+    };
+    Ok(scarab_identity::ChangersRoles {
+        live: highest(false),
+        given: highest(true),
+    })
 }
 
 /// Whether someone other than `subject` is an Owner of `org`. A Principal
@@ -335,7 +354,7 @@ impl scarab_identity::RbacStore for PostgresDb {
         lock_org_roles(&mut tx, org).await?;
         // Statements of their own after the lock, so they see what the change
         // before it committed.
-        let changers = bound_role(&mut *tx, &change.by.subject, &change.scope).await?;
+        let changers = bound_roles(&mut *tx, &change.by.subject, &change.scope).await?;
         let current: Option<Option<String>> = sqlx::query_scalar(
             "SELECT role FROM rbac_bindings
              WHERE subject = $1 AND org = $2
@@ -366,7 +385,42 @@ impl scarab_identity::RbacStore for PostgresDb {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
-        bound_role(self.pool(), subject, scope).await
+        Ok(bound_roles(self.pool(), subject, scope).await?.live)
+    }
+
+    async fn given_role_of(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
+        Ok(bound_roles(self.pool(), subject, scope).await?.given)
+    }
+
+    async fn all_orgs_roles(
+        &self,
+    ) -> Result<Vec<scarab_identity::AllOrgsRole>, scarab_identity::IdentityError> {
+        all_orgs::all(self).await
+    }
+
+    async fn all_orgs_role_of(
+        &self,
+        subject: &str,
+    ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
+        all_orgs::of(self, subject).await
+    }
+
+    async fn grant_all_orgs_role(
+        &self,
+        grant: &scarab_identity::AllOrgsRole,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        all_orgs::grant(self, grant).await
+    }
+
+    async fn revoke_all_orgs_role(
+        &self,
+        subject: &str,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        all_orgs::revoke(self, subject).await
     }
 
     async fn max_role(
@@ -376,12 +430,17 @@ impl scarab_identity::RbacStore for PostgresDb {
         // Every scope, tombstones excluded. The max is taken here, on the
         // typed role, not in SQL: the column is text and its order is not
         // the role order. An unreadable role grants nothing.
-        let rows =
-            sqlx::query("SELECT role FROM rbac_bindings WHERE subject = $1 AND role IS NOT NULL")
-                .bind(subject)
-                .fetch_all(self.pool())
-                .await
-                .map_err(identity_err)?;
+        // The one on all orgs counts also before there is an org: the guard
+        // asks by this whether the caller can pass at all.
+        let rows = sqlx::query(
+            "SELECT role FROM rbac_bindings WHERE subject = $1 AND role IS NOT NULL
+             UNION ALL
+             SELECT role FROM all_orgs_roles WHERE principal_id = $1",
+        )
+        .bind(subject)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
         Ok(rows
             .into_iter()
             .filter_map(|r| role_from_str(&r.get::<String, _>("role")))
@@ -435,10 +494,14 @@ impl scarab_identity::RbacStore for PostgresDb {
 
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, scarab_identity::IdentityError> {
         // Tombstones (role NULL) are no membership.
-        sqlx::query_scalar(
-            "SELECT DISTINCT org FROM rbac_bindings
-             WHERE subject = $1 AND role IS NOT NULL ORDER BY org",
-        )
+        let known = all_orgs::KNOWN_ORGS;
+        sqlx::query_scalar(&format!(
+            "SELECT org FROM rbac_bindings WHERE subject = $1 AND role IS NOT NULL
+             UNION
+             SELECT o.name FROM {known}
+                AND EXISTS (SELECT 1 FROM all_orgs_roles WHERE principal_id = $1)
+             ORDER BY 1"
+        ))
         .bind(subject)
         .fetch_all(self.pool())
         .await
@@ -451,11 +514,16 @@ impl scarab_identity::RbacStore for PostgresDb {
     ) -> Result<Vec<scarab_identity::Binding>, scarab_identity::IdentityError> {
         // The primary key leads with `subject`. Tombstones (role NULL) grant
         // nothing.
-        let rows = sqlx::query(
+        let known = all_orgs::KNOWN_ORGS;
+        let rows = sqlx::query(&format!(
             "SELECT org, project, role FROM rbac_bindings
              WHERE subject = $1 AND role IS NOT NULL
-             ORDER BY org, project",
-        )
+             UNION ALL
+             SELECT o.name, '', (SELECT role FROM all_orgs_roles WHERE principal_id = $1)
+             FROM {known}
+                AND EXISTS (SELECT 1 FROM all_orgs_roles WHERE principal_id = $1)
+             ORDER BY 1, 2"
+        ))
         .bind(subject)
         .fetch_all(self.pool())
         .await
@@ -639,6 +707,7 @@ const IDENTITY_LINK_CALLER: &str = "server:identity_link";
 ///   import rows the higher role wins. Native always beats import, whatever
 ///   the rank — a deliberate native downgrade is never undone by a merge.
 ///   Refused when that would leave an Org whose only Owner is `from` none;
+/// - **the role on all orgs** (ADR-0111): the higher of the two;
 /// - **approver entries** in every environment of every org;
 /// - **API tokens** (`owner_subject`), so they stay capped by `into`'s roles;
 /// - **passkeys** of `from` are deleted, not moved (ADR-0079 §3): a passkey
@@ -762,6 +831,8 @@ async fn merge_principal(
             .await
             .map_err(identity_err)?;
     }
+
+    all_orgs::merge(tx, from, into).await?;
 
     // Approver lists name Principals by exact id (ADR-0069 §3), so a folded id
     // is rewritten wherever admission reads approvers — the org Environment

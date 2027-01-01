@@ -854,6 +854,9 @@ pub mod security_event_kind {
         /// The chart's values no longer hold an item it owned: the item keeps
         /// its settings, and the UI edits it again.
         CHART_ITEM_RELEASED = "chart_item.released";
+        /// The operator set that reading needs a role (ADR-0111 §1), and the
+        /// server stored it. The caller is `server:config`.
+        SIGN_IN_READS_ROLES = "sign_in_reads.roles";
         /// An org admin said who a person the chart names is, with a passkey
         /// (ADR-0101 §4). The detail holds the name and the person's id.
         CHART_APPROVER_CONFIRMED = "chart_item.approver_confirmed";

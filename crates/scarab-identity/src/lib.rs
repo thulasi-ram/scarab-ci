@@ -287,22 +287,35 @@ pub enum RoleChangeOutcome {
     /// Nothing written: `subject` is the Org's only Owner, and the change
     /// would leave it none.
     LastOwner,
+    /// Nothing written: whoever asks gives themselves a role, and administers
+    /// the scope only through the role they hold on all orgs. A role of their
+    /// own would outlive it.
+    OwnRoleThroughAllOrgs,
+}
+
+/// The roles whoever asks for a [`RoleChange`] holds in its scope, the Org's
+/// inherited, read under the lock the change is written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChangersRoles {
+    /// The highest one they hold now, one on all orgs included.
+    pub live: Option<Role>,
+    /// The highest one given in the scope itself.
+    pub given: Option<Role>,
 }
 
 impl RoleChange {
-    /// Whether the change may be made: `changers` is the highest role
-    /// whoever asks is bound to in the scope, the Org's inherited; `current`
-    /// the one `subject` holds at exactly this scope; and `another_owner`
+    /// Whether the change may be made: `changers` are the roles whoever asks
+    /// holds in the scope; `current` is the one `subject` holds at exactly this scope; and `another_owner`
     /// whether someone else is an Owner of the Org. All three must be read
     /// under the lock the write is made under.
     /// [`RoleChangeOutcome::Changed`] = write it.
     pub fn decide(
         &self,
-        changers: Option<Role>,
+        changers: ChangersRoles,
         current: Option<Role>,
         another_owner: bool,
     ) -> RoleChangeOutcome {
-        let acts_as = self.by.acts_as(changers);
+        let acts_as = self.by.acts_as(changers.live);
         let Some(own) = acts_as.filter(|role| role.allows(Action::Administer)) else {
             return RoleChangeOutcome::NotAnAdmin;
         };
@@ -312,6 +325,13 @@ impl RoleChange {
         if let Some(held) = current.filter(|held| *held > own) {
             return RoleChangeOutcome::HoldsHigherRole { own, held };
         }
+        let administers = |role: Option<Role>| role.is_some_and(|r| r.allows(Action::Administer));
+        if self.to.is_some()
+            && self.subject == self.by.subject
+            && !administers(self.by.global.max(changers.given))
+        {
+            return RoleChangeOutcome::OwnRoleThroughAllOrgs;
+        }
         let ends_an_owner = matches!(self.scope, Scope::Org(_))
             && current == Some(Role::Owner)
             && self.to != Some(Role::Owner);
@@ -319,6 +339,28 @@ impl RoleChange {
             return RoleChangeOutcome::LastOwner;
         }
         RoleChangeOutcome::Changed
+    }
+}
+
+/// A role one person holds on all orgs (ADR-0111 §2): in every Org the server
+/// knows, one created later included, and nowhere else. It is never Owner, and
+/// it is no global role: what belongs to no Org stays with the install's owners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllOrgsRole {
+    /// The person, by Principal id.
+    pub subject: String,
+    /// [`Role::Viewer`] or [`Role::Admin`] ([`AllOrgsRole::may_be`]).
+    pub role: Role,
+    /// Who gave it, by Principal id.
+    pub granted_by: String,
+    /// Unix ms.
+    pub granted_at: i64,
+}
+
+impl AllOrgsRole {
+    /// Whether `role` can be given on all orgs.
+    pub fn may_be(role: Role) -> bool {
+        matches!(role, Role::Viewer | Role::Admin)
     }
 }
 
@@ -373,9 +415,18 @@ pub trait RbacStore: Send + Sync {
     /// Whoever ends up with no role on the Org itself maintains none of its
     /// Environments (ADR-0103): the grants are deleted, each with an event.
     async fn change_role(&self, change: &RoleChange) -> Result<RoleChangeOutcome, IdentityError>;
-    /// The highest role `subject` holds in `scope`, Org inheritance applied.
+    /// The highest role `subject` holds in `scope` now: given there, in its
+    /// Org, or on all orgs ([`AllOrgsRole`]) when the server knows the Org.
     async fn role_of(&self, subject: &str, scope: &Scope) -> Result<Option<Role>, IdentityError>;
-    /// The highest role `subject` holds **anywhere** — any Org, any Project
+    /// The highest role given to `subject` in `scope` itself or its Org,
+    /// without the one they hold on all orgs: what ends with a revoke there.
+    async fn given_role_of(
+        &self,
+        subject: &str,
+        scope: &Scope,
+    ) -> Result<Option<Role>, IdentityError>;
+    /// The highest role `subject` holds **anywhere** — any Org, any Project,
+    /// all orgs
     /// (ADR-0073's coarse role skip: a caller who holds no role at or above
     /// an operation's minimum anywhere is refused for the role, not asked
     /// for a step-up). Tombstones grant nothing.
@@ -383,13 +434,25 @@ pub trait RbacStore: Send + Sync {
     /// All live bindings within `org` (org- and project-scoped), each with
     /// the origin of its row: granted natively, or seeded by a forge import.
     async fn bindings(&self, org: &str) -> Result<Vec<(Binding, BindingOrigin)>, IdentityError>;
-    /// Every Org in which `subject` holds a live binding (Org- or
+    /// Every Org in which `subject` holds a role now (Org- or
     /// Project-scoped), sorted (ADR-0073 §10: an Owner may reset a member's
-    /// passkeys only when Owner of every one of them).
+    /// passkeys only when Owner of every one of them). A role on all orgs
+    /// makes it every Org the server knows.
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError>;
-    /// Every live binding of `subject`, in every Org: one read of the
-    /// subject's own rows, where [`RbacStore::bindings`] reads a whole Org.
+    /// Every role `subject` holds now, in every Org: one read of the
+    /// subject's own rows, where [`RbacStore::bindings`] reads a whole Org. A
+    /// role on all orgs is one binding for each Org the server knows, beside
+    /// the ones given there.
     async fn bindings_of(&self, subject: &str) -> Result<Vec<Binding>, IdentityError>;
+    /// The people who hold a role on all orgs, by id.
+    async fn all_orgs_roles(&self) -> Result<Vec<AllOrgsRole>, IdentityError>;
+    /// The role `subject` holds on all orgs.
+    async fn all_orgs_role_of(&self, subject: &str) -> Result<Option<Role>, IdentityError>;
+    /// Give `grant`, in place of the one its person holds. `false`: they hold
+    /// that role on all orgs already, and nothing is written.
+    async fn grant_all_orgs_role(&self, grant: &AllOrgsRole) -> Result<bool, IdentityError>;
+    /// Take the role on all orgs from `subject`. `false`: they hold none.
+    async fn revoke_all_orgs_role(&self, subject: &str) -> Result<bool, IdentityError>;
     /// A forge import at `scope` through login provider `via` (ADR-0069 §5),
     /// atomically: each `(subject, role)` is seeded as an `import` row — never
     /// clobbering a native grant or a native revoke — recording `via`. With

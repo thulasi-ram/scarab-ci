@@ -279,6 +279,10 @@ pub struct AppState {
     /// browser redirect + callback and the API/CLI exchange. Empty leaves only
     /// the credential-exchange `POST /v1/auth/login` through [`Self::auth`].
     pub oauth_providers: Vec<Arc<oauth::OAuthAuthenticator>>,
+    /// What signing in gives a person who holds no role (ADR-0111 §1). The
+    /// server's start always sets it ([`crate::serve::boot`]), from the
+    /// database and the operator's value.
+    pub(crate) sign_in_reads: crate::base::config::SignInReads,
     /// Scarab's public base URL — where the outside world reaches this server.
     /// The forge-webhook callback every registered hook posts to
     /// (`{public_url}/webhooks/{forge}`, ADR-0046) is built from it, whether
@@ -491,6 +495,7 @@ impl AppState {
             rbac: None,
             identities: None,
             oauth_providers: Vec::new(),
+            sign_in_reads: crate::base::config::SignInReads::Everyone,
             public_url: "http://localhost:8080".into(),
             ui_url: None,
             server_facts: ServerFacts::started_now(),
@@ -1341,6 +1346,12 @@ impl AppState {
         self
     }
 
+    /// What signing in gives a person who holds no role (ADR-0111 §1).
+    pub fn with_sign_in_reads(mut self, reads: crate::base::config::SignInReads) -> Self {
+        self.sign_in_reads = reads;
+        self
+    }
+
     /// The sign-in provider `id` names, or the default
     /// ([`auth::login::sign_in_provider`]).
     pub(crate) fn sign_in_provider(
@@ -1386,6 +1397,7 @@ impl AuthState for AppState {
             rbac: self.rbac.as_deref(),
             identities: self.identities.as_deref(),
             oauth_providers: &self.oauth_providers,
+            sign_in_reads: self.sign_in_reads,
         }
     }
 }
@@ -1402,6 +1414,7 @@ impl AppState {
             self.rbac.clone(),
             self.identities.clone(),
             self.oauth_providers.clone(),
+            self.sign_in_reads,
         )
     }
 }

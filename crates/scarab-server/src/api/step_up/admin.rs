@@ -74,6 +74,20 @@ pub(crate) async fn reset_member_passkeys(
              passkeys"
         )));
     }
+    // A role on all orgs reaches every org there is and every one to come:
+    // owning those of today is not owning that.
+    if !bootstrap
+        && rbac
+            .all_orgs_role_of(&subject)
+            .await
+            .map_err(store_err)?
+            .is_some()
+    {
+        return Err(ApiError::Denied(format!(
+            "`{handle}` holds a role on all orgs: only an install-wide owner can reset their \
+             passkeys"
+        )));
+    }
     if !bootstrap {
         for o in &orgs {
             if caller.role_in(&st, &Scope::Org(o.clone())).await? != Some(Role::Owner) {

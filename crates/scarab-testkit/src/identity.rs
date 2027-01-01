@@ -1146,7 +1146,7 @@ type RoleRows = HashMap<
 >;
 
 /// The highest role `subject` is bound to in `scope`, its Org's inherited.
-fn bound_role(
+fn given_role(
     rows: &RoleRows,
     subject: &str,
     scope: &scarab_identity::Scope,
@@ -1247,11 +1247,37 @@ pub struct InMemoryRbac {
     /// The Project's name as the row's last write spelled it, by the same
     /// key: what a listing shows.
     names: Mutex<HashMap<(String, String, String), String>>,
+    /// The roles on all orgs, by person.
+    all_orgs: Mutex<std::collections::BTreeMap<String, scarab_identity::AllOrgsRole>>,
+    /// The orgs on record, which those roles count in.
+    known_orgs: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl InMemoryRbac {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Put `org` on record, as the Postgres adapter reads it from the orgs the
+    /// server knows: a role on all orgs counts in it from now on.
+    pub fn know_org(&self, org: &str) {
+        self.known_orgs.lock().unwrap().insert(org.to_string());
+    }
+
+    /// The role `subject` holds on all orgs, where it counts: in the orgs on
+    /// record.
+    fn role_on_all_orgs(&self, subject: &str) -> Option<scarab_identity::Role> {
+        self.all_orgs.lock().unwrap().get(subject).map(|g| g.role)
+    }
+
+    fn live_role(
+        &self,
+        rows: &RoleRows,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Option<scarab_identity::Role> {
+        let known = self.known_orgs.lock().unwrap().contains(scope.org());
+        given_role(rows, subject, scope).max(self.role_on_all_orgs(subject).filter(|_| known))
     }
 }
 
@@ -1309,7 +1335,10 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         let key = rbac_key(&change.subject, &change.scope);
         // One lock from the read to the write, as Postgres holds its own.
         let mut rows = self.rows.lock().unwrap();
-        let changers = bound_role(&rows, &change.by.subject, &change.scope);
+        let changers = scarab_identity::ChangersRoles {
+            live: self.live_role(&rows, &change.by.subject, &change.scope),
+            given: given_role(&rows, &change.by.subject, &change.scope),
+        };
         let current = rows.get(&key).and_then(|(role, _)| *role);
         // Whether anyone can sign in as another Owner is the identity
         // store's to know: here each one counts.
@@ -1335,7 +1364,50 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, IdentityError> {
-        Ok(bound_role(&self.rows.lock().unwrap(), subject, scope))
+        Ok(self.live_role(&self.rows.lock().unwrap(), subject, scope))
+    }
+
+    async fn given_role_of(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<Option<scarab_identity::Role>, IdentityError> {
+        Ok(given_role(&self.rows.lock().unwrap(), subject, scope))
+    }
+
+    async fn all_orgs_roles(&self) -> Result<Vec<scarab_identity::AllOrgsRole>, IdentityError> {
+        Ok(self.all_orgs.lock().unwrap().values().cloned().collect())
+    }
+
+    async fn all_orgs_role_of(
+        &self,
+        subject: &str,
+    ) -> Result<Option<scarab_identity::Role>, IdentityError> {
+        Ok(self.role_on_all_orgs(subject))
+    }
+
+    async fn grant_all_orgs_role(
+        &self,
+        grant: &scarab_identity::AllOrgsRole,
+    ) -> Result<bool, IdentityError> {
+        if !scarab_identity::AllOrgsRole::may_be(grant.role) {
+            return Err(IdentityError::Conflict(
+                "no role to hold on all orgs".into(),
+            ));
+        }
+        let mut all = self.all_orgs.lock().unwrap();
+        if all
+            .get(&grant.subject)
+            .is_some_and(|g| g.role == grant.role)
+        {
+            return Ok(false);
+        }
+        all.insert(grant.subject.clone(), grant.clone());
+        Ok(true)
+    }
+
+    async fn revoke_all_orgs_role(&self, subject: &str) -> Result<bool, IdentityError> {
+        Ok(self.all_orgs.lock().unwrap().remove(subject).is_some())
     }
 
     async fn max_role(
@@ -1349,6 +1421,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
             .iter()
             .filter(|((s, _, _), _)| s == subject)
             .filter_map(|(_, (role, _))| *role)
+            .chain(self.role_on_all_orgs(subject))
             .max())
     }
 
@@ -1384,7 +1457,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
     }
 
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError> {
-        let orgs: std::collections::BTreeSet<String> = self
+        let mut orgs: std::collections::BTreeSet<String> = self
             .rows
             .lock()
             .unwrap()
@@ -1392,6 +1465,9 @@ impl scarab_identity::RbacStore for InMemoryRbac {
             .filter(|((s, _, _), (role, _))| s == subject && role.is_some())
             .map(|((_, org, _), _)| org.clone())
             .collect();
+        if self.role_on_all_orgs(subject).is_some() {
+            orgs.extend(self.known_orgs.lock().unwrap().iter().cloned());
+        }
         Ok(orgs.into_iter().collect())
     }
 
@@ -1400,6 +1476,15 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         subject: &str,
     ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
         let rows = self.rows.lock().unwrap();
+        let on_all_orgs = self.role_on_all_orgs(subject);
+        let known = self.known_orgs.lock().unwrap();
+        let everywhere = on_all_orgs.into_iter().flat_map(|role| {
+            known.iter().map(move |org| scarab_identity::Binding {
+                subject: subject.to_string(),
+                scope: scarab_identity::Scope::Org(org.clone()),
+                role,
+            })
+        });
         Ok(rows
             .iter()
             .filter_map(|(key @ (s, org, project), (role, _))| {
@@ -1420,6 +1505,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
                     role,
                 })
             })
+            .chain(everywhere)
             .collect())
     }
 

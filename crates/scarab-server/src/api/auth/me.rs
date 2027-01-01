@@ -49,6 +49,11 @@ pub struct MeResponse {
     /// act on an unassigned connection (git-bug 19b0a45). Always `false` for
     /// an API token.
     pub global_admin: bool,
+    /// Does this person hold no role at all: none in an org or a repository,
+    /// none on all orgs, and none from signing in? Then there is nothing they
+    /// can read, and somebody has to give them a role first. Always `false`
+    /// for an API token.
+    pub no_role: bool,
     /// The Environments whose protection rules this principal may change
     /// without being an org admin, sorted. Always empty for an API token and
     /// for a CLI session: a maintainer acts from a browser.
@@ -87,6 +92,7 @@ pub(crate) async fn me(
     let caller = authenticate(&st, &headers, Action::Read).await?;
     let admin_orgs = administrable_orgs(&st, &caller).await?;
     let global_admin = caller.may_globally(Action::Administer);
+    let no_role = no_role(&st, &caller).await?;
     let can_administer = global_admin || !admin_orgs.is_empty();
     let token_mint_orgs = token_mint_orgs(&st, &caller).await;
     let maintained_environments = maintained_environments(&st, &caller).await;
@@ -120,10 +126,24 @@ pub(crate) async fn me(
         can_administer,
         admin_orgs,
         global_admin,
+        no_role,
         maintained_environments,
         token_mint_orgs,
         identities,
     }))
+}
+
+/// [`MeResponse::no_role`]. On a server with no role store a sign-in gives
+/// every role there is.
+async fn no_role(st: &AppState, caller: &Caller) -> Result<bool, ApiError> {
+    let Some(rbac) = st.rbac.as_deref() else {
+        return Ok(false);
+    };
+    if caller.grant.is_some() || !caller.principal.roles.is_empty() {
+        return Ok(false);
+    }
+    let held = rbac.max_role(&caller.principal.subject).await?;
+    Ok(held.is_none())
 }
 
 /// The Environments `caller` maintains, for the pages to offer. A store
@@ -176,8 +196,8 @@ async fn token_mint_orgs(st: &AppState, caller: &Caller) -> Vec<String> {
 /// The candidate set is the Org record (git-bug 19b0a45): the registry's
 /// [`list_orgs`](scarab_forge::ForgeConnectionStore::list_orgs). A
 /// globally-`Administer` role takes all of them; anyone else needs an
-/// `Admin`+ binding on that specific `Scope::Org` (an API token: one its
-/// scope covers).
+/// `Admin`+ role on that specific `Scope::Org`, or on all orgs (an API token:
+/// one its scope covers).
 pub(crate) async fn administrable_orgs(
     st: &AppState,
     caller: &Caller,
@@ -185,16 +205,11 @@ pub(crate) async fn administrable_orgs(
     let Some(connections) = st.connections.as_ref() else {
         return Ok(Vec::new()); // no registry wired (dev): no orgs exist yet
     };
-    let orgs = connections.list_orgs().await.map_err(ApiError::from)?;
+    let mut orgs = connections.list_orgs().await.map_err(ApiError::from)?;
     if caller.may_globally(Action::Administer) {
         return Ok(orgs);
     }
-    let mut allowed = Vec::new();
-    for org in orgs {
-        let scope = scarab_identity::Scope::Org(org.clone());
-        if caller.may(st, Action::Administer, &scope).await? {
-            allowed.push(org);
-        }
-    }
-    Ok(allowed)
+    let administered = caller.tenants_where(st, Action::Administer).await?;
+    orgs.retain(|org| administered.holds_org(org));
+    Ok(orgs)
 }

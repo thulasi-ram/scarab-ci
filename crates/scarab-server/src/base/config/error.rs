@@ -143,6 +143,13 @@ pub enum ConfigError {
     InvalidStepUpMode(String),
 
     #[error(
+        "SCARAB_SIGN_IN_READS=`{0}` is not a value (chart `scarab.oauth.signInReads`): want \
+         `everyone` (whoever signs in can read every org) or `roles` (reading needs a role). \
+         Leave it unset to keep what this install has."
+    )]
+    InvalidSignInReads(String),
+
+    #[error(
         "step-up is enforced (ADR-0073) but the UI URL `{0}` (SCARAB_UI_URL, default \
          SCARAB_PUBLIC_URL) cannot be a WebAuthn relying party: passkeys need an https \
          origin (plain http only on localhost / 127.0.0.1 / ::1). Set SCARAB_UI_URL, or \

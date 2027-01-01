@@ -667,6 +667,13 @@ pub(crate) async fn put_environment_protection(
     let loosenings = change.loosenings_naming_approvers(|a| named_approver(&people, a));
     let stored = match authority {
         BaselineAuthority::Admin => {
+            caller
+                .refuse_naming_itself(
+                    &st,
+                    &rbac_scope(&org, None),
+                    newly_named(&current.protection.approvers, &rules.approvers),
+                )
+                .await?;
             let write = GovernanceWrite {
                 guard: &guard,
                 caller: &caller,
@@ -693,6 +700,13 @@ pub(crate) async fn put_environment_protection(
         etag_header(&stored),
         Json(st.approvers().shown(&org, dto, true).await),
     ))
+}
+
+/// The approvers in `now` that `before` does not list.
+fn newly_named<'a>(before: &'a [String], now: &'a [String]) -> impl Iterator<Item = &'a str> {
+    now.iter()
+        .filter(move |a| !before.contains(a))
+        .map(String::as_str)
 }
 
 /// Every Project holding an overlay or privilege grant in an Environment,
@@ -860,6 +874,14 @@ pub(crate) async fn put_environment_project_overlay(
             .map_or(&[][..], |o| &o.rules.approvers),
     )
     .await?;
+    let named_before = governance.overlay.as_ref().map(|o| &o.rules.approvers[..]);
+    caller
+        .refuse_naming_itself(
+            &st,
+            &scope,
+            newly_named(named_before.unwrap_or_default(), &rules.approvers),
+        )
+        .await?;
     let overlay = EnvironmentProjectOverlay {
         org,
         environment: env,

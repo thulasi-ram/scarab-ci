@@ -582,6 +582,8 @@ mod tests {
         assert_eq!(
             not_by_token,
             vec![
+                "all_orgs_role.grant",
+                "all_orgs_role.revoke",
                 "connection.assign_org",
                 "github_app.register",
                 "github_app.replace_key",

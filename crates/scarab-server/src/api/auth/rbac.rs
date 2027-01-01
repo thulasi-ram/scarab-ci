@@ -141,6 +141,9 @@ pub struct MemberDto {
     pub claimed: Option<bool>,
     /// Their bindings in the org, org scope first, then by repository.
     pub bindings: Vec<BindingDto>,
+    /// The role they hold on all orgs (`viewer` | `admin`), this one among
+    /// them; absent = none.
+    pub all_orgs_role: Option<String>,
 }
 
 /// One member of an org, by Principal id (ADR-0080 §5). Administer. A
@@ -175,6 +178,7 @@ pub(crate) async fn get_member(
     if record.is_none() && mine.is_empty() {
         return Err(ApiError::NotFound);
     }
+    let all_orgs_role = rbac.all_orgs_role_of(&id).await.map_err(db_error)?;
     let person = people.person(&id);
     Ok(Json(MemberDto {
         id: person.id,
@@ -182,6 +186,7 @@ pub(crate) async fn get_member(
         display_name: person.display_name,
         claimed: record.map(|r| r.claimed_at.is_some()),
         bindings: mine,
+        all_orgs_role: all_orgs_role.map(|r| r.as_str().to_string()),
     }))
 }
 
@@ -230,6 +235,10 @@ async fn change_role(
     match outcome {
         RoleChangeOutcome::Changed => Ok(StatusCode::NO_CONTENT),
         RoleChangeOutcome::NotAnAdmin => Err(ApiError::Forbidden),
+        RoleChangeOutcome::OwnRoleThroughAllOrgs => Err(ApiError::Denied(format!(
+            "you are an Admin of `{place}` through your role on all orgs, so you cannot give \
+             yourself a role there: ask somebody who is an Admin of it"
+        ))),
         RoleChangeOutcome::GrantsHigherRole { own } => {
             let own = own.as_str();
             Err(ApiError::Denied(format!(

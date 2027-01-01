@@ -59,16 +59,19 @@ impl PostgresDb {
         Ok(applied.filter(|v| !crate::MIGRATOR.version_exists(*v)))
     }
 
-    /// Every subject holding a live Admin or Owner binding anywhere — the
+    /// Every subject holding Admin or Owner anywhere, or Admin on all orgs — the
     /// install-wide admins the boot line "step-up enforced; N admins have no
     /// passkey" counts (ADR-0073 §8). Bootstrap owners come from config and
     /// are the caller's to add.
     pub async fn admin_subjects(&self) -> Result<BTreeSet<String>, IdentityError> {
-        let rows =
-            sqlx::query("SELECT DISTINCT subject, role FROM rbac_bindings WHERE role IS NOT NULL")
-                .fetch_all(self.pool())
-                .await
-                .map_err(identity_err)?;
+        let rows = sqlx::query(
+            "SELECT subject, role FROM rbac_bindings WHERE role IS NOT NULL
+             UNION
+             SELECT principal_id, role FROM all_orgs_roles",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
         Ok(rows
             .into_iter()
             .filter(|r| {
