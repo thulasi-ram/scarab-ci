@@ -2,7 +2,7 @@
 // not the org's, the weakest first. The server compares them; this lists its
 // rows, filters them (the filters are in the URL), and names what the list
 // does not have: parts the caller may not read, repositories that are not
-// enabled, and roles and tokens, which other pages list.
+// enabled, and what it does not compare.
 //
 // It is the one page of an org's settings its Readers open too. They see no
 // names of secrets and cloud identities, and get no link to a page for admins.
@@ -18,7 +18,6 @@ import {
 import { absTime, relTime } from "../fmt";
 import {
   DIFFERENCE_KINDS,
-  elsewhereText,
   historyHref,
   kindLabel,
   notShown,
@@ -192,7 +191,7 @@ export default function RepositoryDifferences(props: { org: string }) {
               <Show when={p().left.length > 0}>
                 <LeftRepositories org={props.org} page={p()} admin={admin()} />
               </Show>
-              <Elsewhere org={props.org} page={p()} admin={admin()} />
+              <NotCompared org={props.org} admin={admin()} />
             </>
           )}
         </Match>
@@ -431,29 +430,33 @@ function LeftRepository(props: { org: string; repository: string; settings: numb
   );
 }
 
-function Elsewhere(props: { org: string; page: Differences; admin: boolean }) {
+function NotCompared(props: { org: string; admin: boolean }) {
+  const open = (section: string) =>
+    props.admin ? (
+      <A class="row-act" href={orgHref(props.org, section)}>
+        Open {section}
+      </A>
+    ) : undefined;
   return (
     <div class="panel">
       <div class="panel-h">
         <span>Not in this list</span>
       </div>
       <DetailRows>
-        <DetailRow
-          label="Roles and tokens"
-          note="A role on one repository gives less than the same role on the org."
-          action={
-            props.admin ? (
-              <A class="row-act" href={orgHref(props.org, "members")}>
-                Open members
-              </A>
-            ) : undefined
-          }
-        >
-          {elsewhereText(props.page.elsewhere)}
-        </DetailRow>
         <DetailRow label="Pipeline files">
-          What a pipeline sets in Git, such as timeouts and placement profiles, is in the repository's
-          history.
+          A repository's pipeline file decides which Environment a Run uses and which secrets a Step asks
+          for. Its history is in Git.
+        </DetailRow>
+        <DetailRow label="Policy rules" action={open("policies")}>
+          A rule of the org can name a repository in its condition. Scarab compares only which
+          repositories a Policy is for, so read the rules for this.
+        </DetailRow>
+        <DetailRow label="Forks">
+          A Run of a fork's pull request gets no secrets, cloud identities or privilege grants, so those
+          rows are not about it. Whether it waits for an approval is one setting for the whole org.
+        </DetailRow>
+        <DetailRow label="Roles and tokens" action={open("members")}>
+          Who has a role or a token for one repository is in the access review.
         </DetailRow>
       </DetailRows>
     </div>

@@ -65,16 +65,6 @@ export function notShown(d: Pick<RepositoryDifferences, "secrets" | "cloud_ident
   return out;
 }
 
-/** What reaches one repository alone, and is listed on other pages. */
-export function elsewhereText(e: RepositoryDifferences["elsewhere"]): string {
-  const parts = [
-    plural(e.roles, "role"),
-    plural(e.tokens, "API token"),
-    plural(e.service_account_roles, "service account role"),
-  ];
-  return `${parts[0]}, ${parts[1]} and ${parts[2]} reach a single repository`;
-}
-
 export interface Opens {
   label: string;
   href: string;

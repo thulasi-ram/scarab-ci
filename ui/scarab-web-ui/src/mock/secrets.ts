@@ -69,7 +69,7 @@ export const orgSecretScopes = new Map<string, Set<string>>([
   ["AWS_DEPLOY_ROLE", new Set(["production", "qa"])],
 ]);
 // The repositories' own values, by the scope they stand in front of.
-const orgSecretReposWithOwn: Record<string, Record<string, string[]>> = {
+export const orgSecretReposWithOwn: Record<string, Record<string, string[]>> = {
   SENTRY_DSN: { "": ["scarab"] },
   AWS_DEPLOY_ROLE: { production: ["scarab"] },
 };

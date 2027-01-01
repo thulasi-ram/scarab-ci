@@ -130,6 +130,7 @@ import {
   orgSecretMatrix,
   orphanedSecretsList,
   orgSecretNames,
+  orgSecretReposWithOwn,
   orgSecretScopes,
   secretMatrix,
   secretNames,
@@ -943,6 +944,8 @@ export function route(pathname: string, search: string, method: string, body = "
         const scopes = orgSecretScopes.get(req.name) ?? new Set<string>();
         scopes.add(req.environment ?? "");
         orgSecretScopes.set(req.name, scopes);
+        const own = orgSecretReposWithOwn[req.name]?.[req.environment ?? ""];
+        if (own) return json({ repositories_with_own: own });
       }
       return new Response(null, { status: 204 });
     }

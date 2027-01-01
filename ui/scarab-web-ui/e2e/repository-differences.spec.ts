@@ -51,7 +51,8 @@ test("the CSV is saved, and what a repository left is shown on demand", async ({
   await left.getByText("APP_STORE_KEY").click();
   // It has no pages while it is not enabled.
   await expect(left.getByRole("link", { name: "Open secrets" })).toHaveCount(0);
-  await expect(page.getByText("14 roles, 5 API tokens and 1 service account role")).toBeVisible();
+  // An empty part of the list is not taken for the whole: what it does not compare is said.
+  await expect(page.getByText("A rule of the org can name a repository in its condition.")).toBeVisible();
 });
 
 test("a Reader gets no names of secrets and identities and no link for admins", async ({ page }) => {
@@ -83,6 +84,21 @@ test("the org's pages count what repositories differ in, and lead there", async 
   await page.getByRole("link", { name: "1 privilege grant" }).click();
   await expect(page).toHaveURL(/settings\/differences\?kind=privilege_grant/);
   await expect(rows(page)).toHaveCount(1);
+});
+
+test("an org's secret that a repository has its own of says so when it is saved", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/secrets");
+  await page.getByRole("button", { name: /SENTRY_DSN/ }).click();
+  await page.getByRole("button", { name: "Edit SENTRY_DSN in the Org default" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Value", { exact: true }).fill("x");
+  await dialog.getByRole("button", { name: "Replace" }).click();
+  const said = page.getByRole("status").filter({ hasText: "scarab sets its own, so its Runs do not get this one" });
+  await expect(said).toBeVisible();
+  await said.getByRole("link", { name: "Repository differences" }).click();
+  await expect(page).toHaveURL(/settings\/differences\?kind=secret/);
+  expect(errors).toEqual([]);
 });
 
 test("a repository admin cannot replace the org's secret for an Environment", async ({ page }) => {

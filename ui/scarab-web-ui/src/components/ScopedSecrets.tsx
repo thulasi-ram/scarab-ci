@@ -35,7 +35,8 @@ export function NewSecretDialog(props: {
   /** Replace this secret: its name, filled in and read-only. */
   name?: string;
   onClose: () => void;
-  onSaved: () => void;
+  /** `own`: the repositories with a value of their own in front of an org's. */
+  onSaved: (name: string, own: string[]) => void;
 }) {
   // The name to replace is read once, on open.
   const [name, setName] = createSignal(props.name ?? "");
@@ -58,8 +59,7 @@ export function NewSecretDialog(props: {
   const saveSecret = useAction(async (n: string) => {
     setError(null);
     try {
-      await putSecret({ ...target(), name: n, value: value() });
-      props.onSaved();
+      props.onSaved(n, await putSecret({ ...target(), name: n, value: value() }));
       props.onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save secret.");

@@ -877,8 +877,8 @@ const DIFFERENCES: DifferenceRow[] = [
   ], { environment: "production", id: "id-aws-plan", changed_by: "a.kim" }),
   differs("payments-api", "policy_exception", "no-latest-tags", "weaker", [
     "1 rule",
-    "Excepted",
-    "The Policy does not apply to this repository.",
+    "Left out",
+    "The Policy does not hold for this repository: its `except_projects` names it.",
   ], { id: "pol-latest", changed_by: "a.kim" }),
   differs("payments-api", "secret", "STRIPE_API_KEY", "different", [
     "The org's for production",
@@ -952,7 +952,6 @@ export function repositoryDifferencesRoute(path: string, search: string): Respon
     rows: counts ? [] : (q.get("state") === "left" ? left : here).filter(asked),
     left: [...leftBy].map(([repository, settings]) => ({ repository, settings })),
     left_total: leftBy.size,
-    elsewhere: { roles: 14, tokens: 5, service_account_roles: 1 },
   };
   return new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } });
 }

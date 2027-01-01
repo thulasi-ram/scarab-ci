@@ -3,7 +3,8 @@
 // Repository default (the repo scope every Environment falls back to), then
 // each Environment. Without a repo it is the org's list (Org settings ›
 // Secrets): the Org default, then the org's value for each Environment, each
-// line saying which repositories set their own in front of it. Inherited and
+// line saying which repositories set their own in front of it, and a value
+// saved there naming them once more: their Runs do not get it. Inherited and
 // unset Environments fold behind a "N more" line, so the list stays readable
 // with many Environments.
 //
@@ -27,6 +28,7 @@
 //   –  unset             resolves to nothing
 //   ⊘  unset on purpose  a marker for a gap that is meant to be there; advisory
 import { createResource, createSignal, createUniqueId, For, Show } from "solid-js";
+import { A } from "@solidjs/router";
 import {
   fetchOrgSecretMatrix,
   fetchSecretMatrix,
@@ -49,6 +51,7 @@ import {
   matrixFromNames,
   namesSetAt,
   orgKeysAt,
+  ownText,
   scopeColumns,
   scopeLabel,
   scopeLines,
@@ -57,6 +60,7 @@ import {
   statusAt,
   type SecretKeyRow,
 } from "../secret-keys";
+import { differencesHref } from "../repository-differences";
 import { me } from "../session";
 import { administers } from "../settings-nav";
 import BusyButton, { useBusy } from "./BusyButton";
@@ -155,6 +159,12 @@ export default function SecretKeyList(props: {
   const [checking, setChecking] = createSignal(false);
   const [silenceFor, setSilenceFor] = createSignal<string | null>(null);
   const silence = useWrite(() => refetch());
+  /** The last value saved for the org that repositories have their own of. */
+  const [behind, setBehind] = createSignal<{ name: string; own: string[] } | null>(null);
+  const saved = (name: string, own: string[]) => {
+    setBehind(own.length > 0 ? { name, own } : null);
+    void refetch();
+  };
 
   const toggleSilenced = (cell: Cell, on: boolean) => {
     setSilenceFor(cell.key);
@@ -370,6 +380,15 @@ export default function SecretKeyList(props: {
           />
         </div>
       </Show>
+      <Show when={behind()}>
+        {(b) => (
+          <p class="skey-partial" role="status">
+            <code class="mono">{b().name}</code> is saved. {ownText(b().own)}, so{" "}
+            {b().own.length === 1 ? "its" : "their"} Runs do not get this one. See{" "}
+            <A href={differencesHref(props.org, "secret")}>Repository differences</A>.
+          </p>
+        )}
+      </Show>
       <Show when={data.latest?.partial}>
         <p class="skey-partial">
           Only the {scopeLabel(REPO_DEFAULT_COLUMN, isOrg())}: the values per Environment could not
@@ -418,7 +437,7 @@ export default function SecretKeyList(props: {
           environments={envs()}
           environment={picked()}
           onClose={() => setCreating(false)}
-          onSaved={() => refetch()}
+          onSaved={saved}
         />
       </Show>
       <Show when={checking() && isOrg()}>
@@ -437,7 +456,7 @@ export default function SecretKeyList(props: {
             cell={cell()}
             row={rowOf(cell().key)}
             onClose={() => setEditing(null)}
-            onSaved={() => refetch()}
+            onSaved={saved}
           />
         )}
       </Show>
@@ -448,7 +467,7 @@ export default function SecretKeyList(props: {
             repo={props.repo}
             cell={cell()}
             onClose={() => setClearing(null)}
-            onSaved={() => refetch()}
+            onSaved={() => saved(cell().key, [])}
           />
         )}
       </Show>
@@ -481,11 +500,12 @@ function CellEditor(props: {
   cell: Cell;
   row: SecretKeyRow | undefined;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (name: string, own: string[]) => void;
 }) {
   const [value, setValue] = createSignal("");
+  let own: string[] = [];
   const write = useWrite(() => {
-    props.onSaved();
+    props.onSaved(props.cell.key, own);
     props.onClose();
   });
   const status = () => (props.row ? statusAt(props.row, props.cell.column) : "unset");
@@ -493,7 +513,9 @@ function CellEditor(props: {
   const scope = () => columnScope(props.org, props.repo, props.cell.column);
 
   const save = () =>
-    write.run("save", () => putSecret({ ...scope(), name: props.cell.key, value: value() }));
+    write.run("save", async () => {
+      own = await putSecret({ ...scope(), name: props.cell.key, value: value() });
+    });
   const clear = () => write.run("clear", () => deleteSecret(scope(), props.cell.key));
   const toggleSilenced = () => {
     const repo = props.repo;

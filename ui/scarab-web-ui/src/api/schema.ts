@@ -4167,6 +4167,9 @@ export interface paths {
          *     Project already holds under another spelling is overwritten in place. A
          *     `repo` that is no Project of the org is refused (409), since no Run
          *     would read its value.
+         *
+         *     A value of the org that some repositories have their own in front of is
+         *     stored, and answered with their names (200), since their Runs do not get it.
          */
         post: operations["put_secret"];
         /**
@@ -6028,21 +6031,6 @@ export interface components {
              *     `approvers` is empty.
              */
             wait_timer_s: number;
-        };
-        /** @description What gives access to one repository, which other pages list. */
-        ElsewhereDto: {
-            /** Format: int64 */
-            roles: number;
-            /**
-             * Format: int64
-             * @description Roles of service accounts.
-             */
-            service_account_roles: number;
-            /**
-             * Format: int64
-             * @description API tokens that work now.
-             */
-            tokens: number;
         };
         /** @description A cloud identity defined at one of an Environment's scopes. */
         EnvironmentCloudIdentityDto: {
@@ -8209,6 +8197,17 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /**
+         * @description `POST /v1/secrets` body when a value of the org was stored that some
+         *     repositories do not use.
+         */
+        OrgSecretStored: {
+            /**
+             * @description The enabled repositories with a value of their own in front of it, by
+             *     name: their Runs go on getting that one.
+             */
+            repositories_with_own: string[];
+        };
         /** @description `GET /v1/orgs/{org}/security/summary`. */
         OrgSecuritySummary: {
             /** Format: int64 */
@@ -10065,7 +10064,6 @@ export interface components {
         /** @description What an org's repositories set differently from it. */
         RepositoryDifferencesDto: {
             cloud_identities: components["schemas"]["PartState"];
-            elsewhere: components["schemas"]["ElsewhereDto"];
             /**
              * @description Repositories that are not enabled and have settings, by name; at most
              *     200.
@@ -20270,7 +20268,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not configured */
+            /** @description the server has no such org, or is not configured for this */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -24055,6 +24053,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description the org's secret stored; the repositories named have a value of their own in front of it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgSecretStored"];
+                };
+            };
             /** @description secret stored */
             204: {
                 headers: {
