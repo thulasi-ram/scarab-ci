@@ -45,6 +45,9 @@ documentation and source code. We did not run each of these and pull the plug.
 Seven tools, and each has an answer, though some are better documented than others. If you are choosing a CI, "it survives a server restart" shouldn't
 decide it.
 
+Surviving the restart is the easier part. With two servers, the old one can also
+[wake up after it has been replaced](/scarab-ci/articles/the-leader-that-came-back/).
+
 ## When the thing running your step dies
 
 This is the harder half. A spot node goes away, an agent gets upgraded, a Pod is evicted. Your `deploy.sh`

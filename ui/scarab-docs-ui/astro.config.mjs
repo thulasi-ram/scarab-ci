@@ -84,6 +84,7 @@ export default defineConfig({
             { label: 'Get Started', link: '/get-started/overview/' },
             { label: 'Usage', link: '/usage/pipeline-syntax/' },
             { label: 'Compare', link: '/compare/' },
+            { label: 'Chronicle', link: '/articles/' },
             { label: 'References', link: '/reference/api/' },
             // The public demo. Absolute URLs are passed through untouched by
             // the theme (it only rewrites relative links), so no base here.
@@ -157,11 +158,17 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Articles',
+          label: 'Chronicle',
           items: [
             { slug: 'articles' },
-            { slug: 'articles/ci-server-restart' },
+            // In the order things happened; the page footer's previous and next
+            // links follow it.
             { slug: 'articles/sharing-files-between-pods' },
+            { slug: 'articles/the-cache-rule' },
+            { slug: 'articles/deleting-the-deployment-tracker' },
+            { slug: 'articles/the-leader-that-came-back' },
+            { slug: 'articles/half-delivered-webhooks' },
+            { slug: 'articles/ci-server-restart' },
             { slug: 'articles/forgejo-ci-on-kubernetes' },
           ],
         },
