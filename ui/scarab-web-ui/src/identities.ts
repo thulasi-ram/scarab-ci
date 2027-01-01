@@ -43,6 +43,14 @@ export type LoginChoice = { href: string; label: string; primary: boolean };
  * button each, the default one first and primary — the one an unnamed login
  * would have used anyway.
  */
+/** Why the server sent the browser back without a session
+ * (`/?sign_in=access_removed`), in words; `null` for any other address. */
+export function signInRefusal(search: string): string | null {
+  return new URLSearchParams(search).get("sign_in") === "access_removed"
+    ? "Your access to this Scarab was removed. Ask an Owner."
+    : null;
+}
+
 export function loginChoices(all: ProviderLike[], next?: string): LoginChoice[] {
   const providers = all.filter(signsIn);
   // Where to land after the callback: a deep link — a step-up

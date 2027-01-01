@@ -15,7 +15,8 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
-use crate::auth::authorize_scoped;
+use crate::auth::still_allowed::until_refused;
+use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -39,7 +40,7 @@ pub(crate) async fn get_logs(
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     // Attempt ids repeat across steps ("a1"), so a run-wide cursor would be
     // ambiguous: this route sends ids but always replays from the start.
@@ -50,6 +51,7 @@ pub(crate) async fn get_logs(
         crate::logs::log_stream::Scope::Run,
         crate::logs::log_stream::Start::Full,
         !status.is_terminal(),
+        until_refused(st.clone(), caller, Action::Read, scope),
     )
     .await
 }
@@ -112,7 +114,7 @@ pub(crate) async fn get_step_logs(
     let run = RunId(id);
     let step = StepId(step);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let sr = st
         .db
@@ -159,6 +161,7 @@ pub(crate) async fn get_step_logs(
         },
         crate::logs::log_stream::start_of(cursor, q.tail),
         !status.is_terminal() && latest_in_scope,
+        until_refused(st.clone(), caller, Action::Read, scope),
     )
     .await
 }
@@ -442,7 +445,7 @@ pub(crate) async fn get_service_logs(
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
@@ -455,6 +458,7 @@ pub(crate) async fn get_service_logs(
         crate::logs::log_stream::Scope::Fixed { step, attempt },
         crate::logs::log_stream::start_of(cursor, q.tail),
         !status.is_terminal(),
+        until_refused(st.clone(), caller, Action::Read, scope),
     )
     .await
 }

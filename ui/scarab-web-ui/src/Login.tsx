@@ -14,17 +14,21 @@
 // is forge-agnostic), so the button says where you are going, not
 // who is at the other end. With SEVERAL the person has to choose,
 // so each gets a button naming it — the default one first.
-import { For, createResource } from "solid-js";
+import { For, Show, createResource } from "solid-js";
 import markInk from "./assets/brand/scarab.svg";
 import markCream from "./assets/brand/scarab-dark.svg";
 import { listAuthProviders } from "./api/client";
-import { loginChoices } from "./identities";
+import { loginChoices, signInRefusal } from "./identities";
 
 export default function Login() {
   const [providers] = createResource(listAuthProviders);
   // Come back to the page that needed the sign-in (a confirmation link, say).
+  const refusal = signInRefusal(window.location.search);
   const choices = () =>
-    loginChoices(providers() ?? [], window.location.pathname + window.location.search);
+    loginChoices(
+      providers() ?? [],
+      refusal ? undefined : window.location.pathname + window.location.search,
+    );
   return (
     <div class="login">
       <div class="login-card">
@@ -34,6 +38,11 @@ export default function Login() {
         <p class="login-sub">
           A run is durable state. Sign in to see them.
         </p>
+        <Show when={refusal}>
+          <p class="error" role="alert">
+            {refusal}
+          </p>
+        </Show>
         <div class="login-choices">
           <For each={choices()}>
             {(c) => (

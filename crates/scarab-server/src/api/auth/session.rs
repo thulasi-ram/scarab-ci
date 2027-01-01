@@ -7,10 +7,8 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-/// How long an issued session stays valid (24h).
-const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// Mint a fresh [`Session`] (opaque id + CSRF token, 24h TTL), stamped with
+/// Mint a fresh [`Session`] (opaque id + CSRF token) that lasts `ttl_ms`
+/// ([`CredentialLimits`](crate::base::config::CredentialLimits)), stamped with
 /// when the login completed and how (ADR-0073 §2): `login_kind` is
 /// [`scarab_identity::LoginKind::Browser`] for the OAuth callback and
 /// [`scarab_identity::LoginKind::Api`] for the API/CLI exchange — only a
@@ -23,12 +21,13 @@ pub(crate) fn mint_session(
     principal: Principal,
     now_ms: i64,
     login_kind: scarab_identity::LoginKind,
+    ttl_ms: i64,
 ) -> (Session, String) {
     let csrf = Uuid::new_v4().to_string();
     let session = Session {
         id: Uuid::new_v4().to_string(),
         principal,
-        expires_at: now_ms + SESSION_TTL_MS,
+        expires_at: now_ms + ttl_ms,
         csrf_hash: scarab_identity::csrf_hash(&csrf),
         created_at: now_ms,
         login_kind,
@@ -46,17 +45,19 @@ pub(crate) fn signed_in(st: &AppState, mut principal: Principal) -> Principal {
     principal
 }
 
-/// Append the login cookies (ADR-0049): the session cookie is `HttpOnly` +
+/// Append the login cookies (ADR-0049), which the browser drops when the
+/// session ends: the session cookie is `HttpOnly` +
 /// `Secure` + `SameSite=Lax` (script-unreadable); the CSRF cookie is
 /// deliberately script-READABLE — the UI double-submits it as `x-csrf-token`,
 /// which a cross-site attacker cannot do.
 pub(crate) fn set_session_cookies(headers: &mut HeaderMap, session: &Session, csrf: &str) {
+    let max_age = (session.expires_at - session.created_at) / 1000;
     for cookie in [
         format!(
-            "scarab_session={}; HttpOnly; Secure; Path=/; SameSite=Lax",
+            "scarab_session={}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age={max_age}",
             session.id
         ),
-        format!("scarab_csrf={csrf}; Secure; Path=/; SameSite=Lax"),
+        format!("scarab_csrf={csrf}; Secure; Path=/; SameSite=Lax; Max-Age={max_age}"),
     ] {
         if let Ok(v) = axum::http::HeaderValue::from_str(&cookie) {
             headers.append(axum::http::header::SET_COOKIE, v);

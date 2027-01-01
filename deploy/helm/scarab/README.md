@@ -144,6 +144,10 @@ first, then add the entry. At start the server logs a warning for each entry nob
 as. Someone taken off the list loses the role as soon as the servers run with the new list, also in a
 session they have open. Someone added to it signs in again to get it.
 
+`scarab.tokens.maxDays` (1 to 365, default 365) is the most days a new API token, a service account's
+token or a connected app lasts, and `scarab.sessions.maxHours` (1 to 24, default 24) how long a new session
+does. Tokens and sessions that exist keep their expiry.
+
 ### Plain OAuth2 vs OIDC (`scarab.oauth.issuer`)
 
 Leaving `scarab.oauth.issuer` empty is **plain OAuth2**: the provider returns no

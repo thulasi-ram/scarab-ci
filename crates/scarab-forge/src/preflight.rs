@@ -229,8 +229,9 @@ const GITHUB_REQUIREMENTS: &[ForgeRequirement] = &[
         name: "members",
         level: Some("read"),
         severity: Severity::Recommended,
-        why: "Needed to list org members who hold no role on the org's Members page. Without \
-              it a sign-in records no forge membership, and only people with a role are listed.",
+        why: "Needed to tell who is a member of the org. Without it Scarab cannot tell who left: \
+              their roles and API tokens stay until an admin takes them away. The Members page \
+              then lists only people with a role.",
     },
 ];
 

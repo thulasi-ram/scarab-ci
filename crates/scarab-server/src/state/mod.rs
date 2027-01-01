@@ -284,6 +284,11 @@ pub struct AppState {
     /// value; unset, reading needs a role, as it does for an operator who sets
     /// nothing.
     pub(crate) sign_in_reads: crate::base::config::SignInReads,
+    /// Removes a person from the whole install and lets them back in
+    /// (ADR-0111 §3). `None` without login, and then the routes answer 404.
+    pub(crate) person_access: Option<Arc<oauth::PersonAccess>>,
+    /// How long a new token and a new session last at most (ADR-0111 §6).
+    pub(crate) credential_limits: crate::base::config::CredentialLimits,
     /// Scarab's public base URL — where the outside world reaches this server.
     /// The forge-webhook callback every registered hook posts to
     /// (`{public_url}/webhooks/{forge}`, ADR-0046) is built from it, whether
@@ -497,6 +502,8 @@ impl AppState {
             identities: None,
             oauth_providers: Vec::new(),
             sign_in_reads: crate::base::config::SignInReads::default(),
+            person_access: None,
+            credential_limits: crate::base::config::CredentialLimits::default(),
             public_url: "http://localhost:8080".into(),
             ui_url: None,
             server_facts: ServerFacts::started_now(),
@@ -1353,6 +1360,18 @@ impl AppState {
         self
     }
 
+    /// Remove people from the whole install, and restore them (ADR-0111 §3).
+    pub fn with_person_access(mut self, access: Arc<oauth::PersonAccess>) -> Self {
+        self.person_access = Some(access);
+        self
+    }
+
+    /// How long a new token and a new session last at most (ADR-0111 §6).
+    pub fn with_credential_limits(mut self, limits: crate::base::config::CredentialLimits) -> Self {
+        self.credential_limits = limits;
+        self
+    }
+
     /// The sign-in provider `id` names, or the default
     /// ([`auth::login::sign_in_provider`]).
     pub(crate) fn sign_in_provider(
@@ -1472,6 +1491,7 @@ impl FromRef<AppState> for PluginState {
             sealer: st.sealer.clone(),
             plugins: st.plugins.clone(),
             plugin_policy: st.plugin_policy.clone(),
+            credential_limits: st.credential_limits,
             plugin_api_tokens: st.plugin_api_tokens.clone(),
             delegated_calls: st.delegated_calls.clone(),
             plugin_endpoint_limits: st.plugin_endpoint_limits.clone(),

@@ -326,7 +326,7 @@ async fn mint_personal_token(
     }
 
     let name = checked_token_name(&req.name)?;
-    let lifetime = checked_expiry(req.expires_in_days)?;
+    let lifetime = checked_expiry(st, req.expires_in_days)?;
     let role = crate::api::auth::parse_role_name(&req.role)?;
     let operations = token_operation_list(req.operations)?;
 
@@ -578,12 +578,14 @@ pub(super) fn checked_token_name(name: &str) -> Result<&str, ApiError> {
     }
 }
 
-/// How long a token of `days` lives, in ms, or 400: every token expires.
-pub(super) fn checked_expiry(days: u32) -> Result<i64, ApiError> {
-    if days == 0 || days > scarab_identity::MAX_API_TOKEN_DAYS {
+/// How long a token of `days` lives, in ms, or 400: every token expires, and
+/// within the operator's limit.
+pub(super) fn checked_expiry(st: &AppState, days: u32) -> Result<i64, ApiError> {
+    let most = st.credential_limits.token_days;
+    if days == 0 || days > most {
         return Err(ApiError::BadRequest(format!(
-            "`expires_in_days` must be 1..={} — a token with no expiry is the one shape this credential must never take",
-            scarab_identity::MAX_API_TOKEN_DAYS
+            "`expires_in_days` must be from 1 to {most}, the longest a token may last on this \
+             server"
         )));
     }
     Ok(i64::from(days) * MS_PER_DAY)

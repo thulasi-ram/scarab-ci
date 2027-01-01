@@ -1173,6 +1173,28 @@ impl ForgePort for GithubForge {
     /// `404` is "not a member" only when the org still answers under the
     /// name asked (`GET /orgs/{org}`), with `account_id` when it is known:
     /// otherwise it is an error.
+    async fn login_of(&self, account_id: &str) -> Result<Option<String>, ForgeError> {
+        let id: u64 = account_id
+            .parse()
+            .map_err(|_| ForgeError::Api(format!("`{account_id}` is no GitHub account id")))?;
+        let token = self.connection_token().await?;
+        let url = self.url(&format!("/user/{id}"));
+        let resp = self.send(|| self.client.get(&url), &token).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let account = ok_json(resp).await?;
+        let login = account.get("login").and_then(Value::as_str);
+        match login {
+            Some(login) if account.get("id").and_then(Value::as_u64) == Some(id) => {
+                Ok(Some(login.to_string()))
+            }
+            _ => Err(ForgeError::Api(format!(
+                "GitHub answered for another account than {id}"
+            ))),
+        }
+    }
+
     async fn is_org_member(
         &self,
         org: &str,

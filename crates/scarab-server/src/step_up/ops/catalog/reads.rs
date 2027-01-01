@@ -62,6 +62,14 @@ pub static RUN_FILES_READ: Op = read("run.files.read", "Download a Run's file in
 /// Role bindings, members, Principal search and the org's API tokens.
 pub static ACCESS_READ: Op = read("access.read", "Read role bindings, members and API tokens");
 
+/// Who has access to an org or to the whole install, with the names of
+/// everyone: its own operation, so a token that lists members cannot read it.
+pub static ACCESS_REVIEW_READ: Op = {
+    let mut op = read("access_review.read", "Read who has access, for a review");
+    op.recorded = Recorded::ByHandler;
+    op
+};
+
 /// Security events, their summary, leak check limits and a plugin's broker
 /// journal.
 pub static SECURITY_READ: Op = read("security.read", "Read security events");

@@ -4,8 +4,8 @@
 //! batches.
 
 use scarab_identity::{
-    ApiTokenStore, Principal, PrincipalToken, PrincipalTokenKind, Role, Scope, API_TOKEN_PREFIX,
-    SERVICE_ACCOUNT_TOKEN_PREFIX,
+    ApiTokenStore, Principal, PrincipalToken, PrincipalTokenKind, Role, Scope, ServiceAccountError,
+    API_TOKEN_PREFIX, SERVICE_ACCOUNT_TOKEN_PREFIX,
 };
 
 use crate::auth::roles::token_owner_roles;
@@ -177,7 +177,10 @@ pub(crate) async fn authenticate_api_token(
     }
     let service_account_roles = match held_by {
         TokenHolder::Person => None,
-        TokenHolder::ServiceAccount => Some(service_account_roles(st, &token).await?),
+        TokenHolder::ServiceAccount => {
+            let roles = service_account_roles(st, &token).await.ok().flatten();
+            Some(roles.ok_or(ApiError::Unauthorized)?)
+        }
     };
     // Observability, coarse and best-effort: a failure to record the use must
     // never fail the request that was being observed. Every request is
@@ -224,20 +227,19 @@ pub(crate) async fn authenticate_api_token(
     })
 }
 
-/// The roles of the service account that `token` belongs to, or 401 when it
+/// The roles of the service account that `token` belongs to now. `None` when it
 /// is disabled, deleted or of another org than the token.
-async fn service_account_roles(
+pub(super) async fn service_account_roles(
     st: &AuthPorts<'_>,
     token: &PrincipalToken,
-) -> Result<Vec<(Scope, Role)>, ApiError> {
-    let store = st.service_accounts.ok_or(ApiError::Unauthorized)?;
-    let account = store
-        .service_account(&token.owner_subject)
-        .await
-        .map_err(|_| ApiError::Unauthorized)?
+) -> Result<Option<Vec<(Scope, Role)>>, ServiceAccountError> {
+    let Some(store) = st.service_accounts else {
+        return Ok(None);
+    };
+    let account = store.service_account(&token.owner_subject).await?;
+    Ok(account
         .filter(|a| a.is_live() && a.org == token.scope.org())
-        .ok_or(ApiError::Unauthorized)?;
-    Ok(account.bound_roles())
+        .map(|a| a.bound_roles()))
 }
 
 /// May `token`, a person's, authenticate a request to the core API (ADR-0086

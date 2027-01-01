@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use scarab_identity::{
-    names_a_group, ApproverKind, IdentityStore, NamedApproverEntry, PrincipalRecord,
+    names_a_group, ApproverKind, IdentityError, IdentityStore, NamedApproverEntry, PrincipalRecord,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -115,6 +115,17 @@ impl People {
         store: Option<&dyn IdentityStore>,
         refs: impl IntoIterator<Item = &'a str>,
     ) -> People {
+        Self::read(store, refs).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "could not look up Principals for display");
+            Self::of(HashMap::new())
+        })
+    }
+
+    /// [`Self::lookup`] for a decision, which a store error stops.
+    pub(crate) async fn read<'a>(
+        store: Option<&dyn IdentityStore>,
+        refs: impl IntoIterator<Item = &'a str>,
+    ) -> Result<People, IdentityError> {
         let mut refs: Vec<String> = refs
             .into_iter()
             .filter(|r| !r.is_empty() && !names_a_group(r))
@@ -124,16 +135,15 @@ impl People {
         refs.dedup();
         let mut by_ref = HashMap::new();
         if let (Some(store), false) = (store, refs.is_empty()) {
-            match store.lookup_many(&refs).await {
-                Ok(found) => {
-                    for p in found {
-                        by_ref.insert(p.id.clone(), p.clone());
-                        by_ref.insert(p.handle.clone(), p);
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "could not look up Principals for display"),
+            for p in store.lookup_many(&refs).await? {
+                by_ref.insert(p.id.clone(), p.clone());
+                by_ref.insert(p.handle.clone(), p);
             }
         }
+        Ok(Self::of(by_ref))
+    }
+
+    fn of(by_ref: HashMap<String, PrincipalRecord>) -> People {
         People {
             by_ref,
             groups: HashMap::new(),
@@ -278,7 +288,7 @@ impl People {
 pub async fn principal_names(
     identities: Option<&dyn IdentityStore>,
     subject: &str,
-) -> Result<Vec<String>, scarab_identity::IdentityError> {
+) -> Result<Vec<String>, IdentityError> {
     let mut names = vec![subject.to_string()];
     if let Some(store) = identities {
         if let Some(p) = store.principal(subject).await? {

@@ -235,6 +235,73 @@
         ]
       }
     },
+    "/v1/access-review": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Who has access, for an access review",
+        "operationId": "access_review",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "only access to this org; without it, the whole install",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json` (the default) or `csv`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "as `text/csv` with `format=csv`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "an unknown format or parameter"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not an Admin of the org; or, without `org`, not an install-wide owner or an API token"
+          },
+          "404": {
+            "description": "no such org, or this server has no sign-in"
+          },
+          "413": {
+            "description": "more than 50,000 rows with `format=json` (`access_review_too_large`, JSON): ask for CSV, or name an org"
+          },
+          "503": {
+            "description": "the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/all-orgs-roles/{id}": {
       "put": {
         "tags": [
@@ -352,7 +419,7 @@
         "operationId": "oauth_callback",
         "responses": {
           "302": {
-            "description": "session + CSRF cookies set; redirect to the login's `next`, else /"
+            "description": "session + CSRF cookies set; redirect to the login's `next`, else /. A person whose access was removed gets no session and is sent to `/?sign_in=access_removed`"
           },
           "401": {
             "description": "state mismatch or bad code"
@@ -420,6 +487,9 @@
           },
           "401": {
             "description": "bad credential"
+          },
+          "403": {
+            "description": "the person's access to this Scarab was removed"
           },
           "404": {
             "description": "login not configured"
@@ -12210,6 +12280,185 @@
         ]
       }
     },
+    "/v1/principals/{id}/access": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "What removing a person's access would end",
+        "operationId": "person_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonAccessDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a service account, or a handle that names more than one person"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not an install-wide owner, or an API token"
+          },
+          "404": {
+            "description": "nobody holds that id or handle, or this server has no sign-in"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Remove a person's access everywhere",
+        "operationId": "remove_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "they have no access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRemovedDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a service account, or a handle that names more than one person"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "`step_up_required` (mode `action`); not an install-wide owner; or an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "nobody holds that id or handle, or this server has no sign-in"
+          },
+          "409": {
+            "description": "they are on the owners list (`scarab.oauth.owners`), or they are you"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "another change to the person went on for too long: nothing was changed, try again"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/principals/{id}/access/restore": {
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Let a removed person sign in again",
+        "operationId": "restore_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "restored"
+          },
+          "400": {
+            "description": "a service account, or a handle that names more than one person"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "`step_up_required` (mode `action`); not an install-wide owner; or an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "nobody holds that id or handle, or this server has no sign-in"
+          },
+          "409": {
+            "description": "their access is not removed"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "another change to the person went on for too long: nothing was changed, try again"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/principals/{id}/sessions": {
       "delete": {
         "tags": [
@@ -12266,6 +12515,47 @@
           },
           "503": {
             "description": "the people or the sessions could not be read or written; no session was ended"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/removed-people": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "People whose access was removed",
+        "operationId": "removed_people",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RemovedPersonDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not an install-wide owner, or an API token"
+          },
+          "404": {
+            "description": "this server has no sign-in"
           }
         },
         "security": [
@@ -14516,7 +14806,7 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient. Disabled (404) unless an attacher is wired (k8s executor only).",
+        "summary": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient, until the person may no longer hold it: that is checked again while\nthe shell is open. Disabled (404) unless an attacher is wired (k8s executor only).",
         "operationId": "attach_step",
         "parameters": [
           {
@@ -14624,7 +14914,7 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes. Disabled (404) unless a debug launcher is wired (k8s only).",
+        "summary": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes, as it does when the person loses access. Disabled (404)\nunless a debug launcher is wired (k8s only).",
         "operationId": "debug_pod_step",
         "parameters": [
           {
@@ -16010,7 +16300,8 @@
           "login",
           "github_app",
           "plugins",
-          "idempotent_starts"
+          "idempotent_starts",
+          "max_token_days"
         ],
         "properties": {
           "commit": {
@@ -16039,6 +16330,12 @@
             "type": "boolean",
             "description": "People sign in through an OAuth/OIDC provider."
           },
+          "max_token_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most days a new API token may last.",
+            "minimum": 0
+          },
           "plugins": {
             "type": "boolean",
             "description": "The plugin system is on."
@@ -16058,6 +16355,217 @@
           "version": {
             "type": "string",
             "description": "The server's version, e.g. `0.3.2`."
+          }
+        }
+      },
+      "AccessRemovedDto": {
+        "type": "object",
+        "description": "What a removal ended.",
+        "required": [
+          "sessions",
+          "tokens",
+          "connected_apps",
+          "roles",
+          "passkeys",
+          "finished",
+          "named_in"
+        ],
+        "properties": {
+          "connected_apps": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "finished": {
+            "type": "boolean",
+            "description": "`false`: a list may still name the person. They have no access all the\nsame; sending the request again does the rest."
+          },
+          "named_in": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedInDto"
+            },
+            "description": "The lists that still name the person, those `kept` on purpose included.\nEmpty when they could not be read, and then `finished` is `false`."
+          },
+          "passkeys": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "roles": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Roles in orgs and repositories.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "API tokens, those of connected apps included.",
+            "minimum": 0
+          }
+        }
+      },
+      "AccessReviewDto": {
+        "type": "object",
+        "description": "An access review.",
+        "required": [
+          "read_at",
+          "rows"
+        ],
+        "properties": {
+          "org": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent: the whole install."
+          },
+          "read_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessReviewRow"
+            }
+          }
+        }
+      },
+      "AccessReviewRow": {
+        "type": "object",
+        "description": "One grant, or one place that names somebody. An absent field is one that\nScarab does not store, or that the kind does not have.",
+        "required": [
+          "kind",
+          "accounts",
+          "removed"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`provider:login` of each linked account."
+          },
+          "contact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The handle of who answers for the service account."
+          },
+          "created_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "given_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The handle of who gave it. A role in an org or a repository has none:\nthe security events have who gave it, and when."
+          },
+          "handle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their handle; or what the row names where there is no person."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`install_owner` | `all_orgs_role` | `org_role` | `repository_role` |\n`approver` | `group_member` | `maintainer` | `api_token` |\n`connected_app` | `service_account_role` | `service_account_token` |\n`reads_without_role`."
+          },
+          "last_sign_in": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms, as every time here."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group's, token's, app's or service account's name."
+          },
+          "org": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent: every org."
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where it came from: `native` (given in Scarab), `import:<provider>` (a\nforge's collaborators), `owners_list`, `forge_team`, and so on."
+          },
+          "person_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's or service account's id. Absent for an owners entry nobody\nhas signed in with, a group on an approver list, and a team member who\nnever signed in."
+          },
+          "read_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the forge listed the team's members."
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "An install-wide owner removed the person: the row gives nothing."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -20287,6 +20795,29 @@
           }
         }
       },
+      "HeldRoleDto": {
+        "type": "object",
+        "description": "A role a person holds.",
+        "required": [
+          "org",
+          "role"
+        ],
+        "properties": {
+          "org": {
+            "type": "string"
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for a role in the org itself."
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
       "IdentityMergeDto": {
         "type": "object",
         "description": "A merge waiting for a passkey of the Principal it folds in.",
@@ -22037,6 +22568,45 @@
           }
         }
       },
+      "NamedInDto": {
+        "type": "object",
+        "description": "A list that names a person.",
+        "required": [
+          "org",
+          "place",
+          "name",
+          "only_one",
+          "kept"
+        ],
+        "properties": {
+          "kept": {
+            "type": "boolean",
+            "description": "The entry stays on purpose: the last approver of an environment, which\nwould need no approval without one, or whom a service account names to\nask. `false` after a removal: it is still to be done."
+          },
+          "name": {
+            "type": "string",
+            "description": "The environment's, group's or service account's name."
+          },
+          "only_one": {
+            "type": "boolean",
+            "description": "Nobody else is on the list."
+          },
+          "org": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "description": "`approver` | `group_member` | `maintainer` |\n`service_account_contact`."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository whose own approver list it is."
+          }
+        }
+      },
       "OpSummary": {
         "type": "object",
         "description": "What a human is asked to confirm: the server-rendered, redacted\ndescription of one operation (shown in the 403, on the confirm page and\nin the event log).",
@@ -22984,6 +23554,83 @@
           "registry_credential",
           "forge_credentials"
         ]
+      },
+      "PersonAccessDto": {
+        "type": "object",
+        "description": "What a person has, and what removing them would end.",
+        "required": [
+          "person",
+          "sessions",
+          "tokens",
+          "connected_apps",
+          "passkeys",
+          "roles",
+          "only_owner_of",
+          "named_in"
+        ],
+        "properties": {
+          "all_orgs_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their role on all orgs, if any."
+          },
+          "cannot_remove": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why they cannot be removed: they are on the owners list, or the caller."
+          },
+          "connected_apps": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "named_in": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedInDto"
+            }
+          },
+          "only_owner_of": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Orgs that will have no owner of their own."
+          },
+          "passkeys": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonDto"
+          },
+          "removed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When their access was removed (unix ms); absent while they have it."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldRoleDto"
+            }
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "API tokens, those of agents included."
+          }
+        }
       },
       "PersonDto": {
         "type": "object",
@@ -25768,6 +26415,36 @@
         },
         "additionalProperties": false
       },
+      "RemovedPersonDto": {
+        "type": "object",
+        "description": "A person whose access was removed.",
+        "required": [
+          "person",
+          "removed_at",
+          "removed_by",
+          "named_in"
+        ],
+        "properties": {
+          "named_in": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedInDto"
+            },
+            "description": "The lists that still name them, read now."
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonDto"
+          },
+          "removed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "removed_by": {
+            "$ref": "#/components/schemas/PersonDto"
+          }
+        }
+      },
       "RenderedSpecDto": {
         "type": "object",
         "description": "A Step's image, command and env as its launch renders them.",
@@ -27621,7 +28298,7 @@
               "string",
               "null"
             ],
-            "description": "Why it was refused: `provider_denied`, `no_login_started`,\n`state_mismatch`, `link_only_provider`, `code_refused` or\n`provider_failed`."
+            "description": "Why it was refused: `provider_denied`, `no_login_started`,\n`state_mismatch`, `link_only_provider`, `code_refused`,\n`access_removed` or `provider_failed`."
           },
           "seq": {
             "type": "integer",

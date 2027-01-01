@@ -393,3 +393,60 @@ test("a global administrator ends a member's sessions from their page", async ({
   await expect(page.getByText(/^Has signed in/)).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+// Kills: Remove access offered to an org's own admin or on your own page; a
+// dialog that does not say what goes or that the login provider must block
+// them; a removal whose clean-up stopped half way and looks finished; a
+// removed person nobody can bring back.
+test("an owner removes a person everywhere, finishes it, and restores them", async ({ page }) => {
+  const errors = collectErrors(page);
+  const manage = async (person: string, query = "") => {
+    await page.goto(`/orgs/acme/settings/members${query}`);
+    const row = page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: person });
+    await row.getByRole("link", { name: "Manage" }).click();
+    await expect(page.getByText("Sign-in", { exact: true })).toBeVisible();
+  };
+  const open = page.getByRole("button", { name: "Remove access" });
+  await manage("Jordan Lee", "?org_role=admin");
+  await expect(open).toHaveCount(0);
+  await manage("Avery Kim");
+  await expect(open).toBeDisabled();
+  await expect(page.getByText("You cannot remove your own access.")).toBeVisible();
+
+  await manage("Morgan Diaz");
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Remove Morgan Diaz's access everywhere?" });
+  await expect(dialog.getByRole("listitem")).toHaveText([
+    "their roles in acme",
+    "2 sessions",
+    "1 API token",
+    "1 passkey",
+    /^They are the only approver of acme\/production\./,
+  ]);
+  await expect(dialog.getByText(/Block them at the login provider too/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Remove access" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/^Not finished: still named as member of the group/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Finish" }).click();
+  await expect(page.getByText(/^Not finished/)).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Members", exact: true }).first().click();
+  await page.getByRole("tab", { name: "Removed people" }).click();
+  const row = page.getByRole("table", { name: "Removed people" }).getByRole("row").filter({ hasText: "Morgan Diaz" });
+  await expect(row).toContainText("approver of acme/production");
+  await row.getByRole("link", { name: "Manage" }).click();
+  await page.getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByText(/^Morgan Diaz can sign in again/)).toBeVisible();
+  await expect(open).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test("an admin saves who has access to the org as a file", async ({ page }) => {
+  await page.goto("/orgs/acme/settings/members?org_role=admin");
+  await expect(page.getByRole("tab", { name: "Removed people" })).toHaveCount(0);
+  const saved = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download access review" }).click();
+  expect((await saved).suggestedFilename()).toBe("scarab-access-acme-2026-07-01.csv");
+});

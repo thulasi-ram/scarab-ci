@@ -1,6 +1,9 @@
 //! A terminal on a Step: attach to its running container, and the debug Pod
 //! started from its inputs.
 
+use std::future::Future;
+use std::time::Duration;
+
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -8,11 +11,13 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use futures::stream::StreamExt;
-use futures::SinkExt;
+use futures::{Sink, SinkExt, Stream};
 use scarab_engine::{Db, DbError, ExecError, RunId, StepId, StepRun, StepStatus};
 use scarab_identity::Action;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::auth::authorize_scoped;
+use crate::auth::authorize_scoped_caller;
+use crate::auth::still_allowed::until_refused;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -22,7 +27,8 @@ use crate::state::AppState;
 /// surface. Only a running step has a live Pod (they are `restartPolicy: Never`
 /// and gone once done), so a terminal/pending step is refused. Bridges the
 /// Pod's TTY to the socket: client text/binary → shell stdin, shell output →
-/// client. Disabled (404) unless an attacher is wired (k8s executor only).
+/// client, until the person may no longer hold it: that is checked again while
+/// the shell is open. Disabled (404) unless an attacher is wired (k8s executor only).
 #[utoipa::path(
     get,
     path = "/v1/runs/{id}/steps/{step}/attach",
@@ -44,7 +50,8 @@ pub(crate) async fn attach_step(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
     // After the role check: a request that is no upgrade is refused for its
     // role first, like every other read of a Run.
     let ws = match ws {
@@ -71,7 +78,7 @@ pub(crate) async fn attach_step(
         .map_err(|e| ApiError::BadRequest(shell_failed(&sr, "attach failed", &e)))?;
     Ok(ws
         .protocols([WS_PROTOCOL])
-        .on_upgrade(move |socket| bridge_attach(socket, io)))
+        .on_upgrade(move |socket| bridge_attach(socket, io, refused)))
 }
 
 /// What the person who asked for a shell of `sr` is told of `e`: a refusal's
@@ -88,29 +95,67 @@ fn shell_failed(sr: &StepRun, failed: &str, e: &ExecError) -> String {
     }
 }
 
-/// Pump bytes both ways between a WebSocket and an attached step shell until
-/// either end closes. `_process` in the `AttachIo` keeps the Pod exec alive for
-/// the lifetime of this task.
-async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (mut ws_tx, mut ws_rx) = socket.split();
+/// [`pump`] between a WebSocket and an attached step shell. `_process` in the
+/// `AttachIo` keeps the Pod exec alive until it ends.
+async fn bridge_attach(
+    socket: WebSocket,
+    io: scarab_executor_k8s::AttachIo,
+    refused: impl Future<Output = ()>,
+) {
+    let (ws_tx, ws_rx) = socket.split();
     let scarab_executor_k8s::AttachIo {
-        mut output,
-        mut input,
+        output,
+        input,
         _process,
     } = io;
+    pump(ws_tx, ws_rx, output, input, refused).await;
+    drop(_process);
+}
+
+/// How long the client has to take the word that its shell is closed.
+const CLOSING_WAIT: Duration = Duration::from_secs(5);
+
+/// Carry bytes both ways between a client and a shell until either end closes,
+/// or the person is `refused` the shell they hold. That ends it also while a
+/// client that reads nothing, or a shell that does, holds up the bytes.
+async fn pump<E>(
+    mut to_client: impl Sink<Message> + Unpin,
+    from_client: impl Stream<Item = Result<Message, E>> + Unpin,
+    output: impl AsyncRead + Unpin,
+    input: impl AsyncWrite + Unpin,
+    refused: impl Future<Output = ()>,
+) {
+    tokio::select! {
+        () = refused => {}
+        () = carry(&mut to_client, from_client, output, input) => return,
+    }
+    let why = "\r\nclosed: you may not hold this shell any more\r\n";
+    let closing = async {
+        let _ = to_client.send(Message::Text(why.into())).await;
+        let _ = to_client.send(Message::Close(None)).await;
+    };
+    let _ = tokio::time::timeout(CLOSING_WAIT, closing).await;
+}
+
+async fn carry<E>(
+    to_client: &mut (impl Sink<Message> + Unpin),
+    mut from_client: impl Stream<Item = Result<Message, E>> + Unpin,
+    mut output: impl AsyncRead + Unpin,
+    mut input: impl AsyncWrite + Unpin,
+) {
     let mut buf = [0u8; 8192];
     loop {
         tokio::select! {
             read = output.read(&mut buf) => match read {
                 Ok(0) | Err(_) => break, // shell exited or stream error
                 Ok(n) => {
-                    if ws_tx.send(Message::Binary(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
+                    let bytes = Bytes::copy_from_slice(&buf[..n]);
+                    if to_client.send(Message::Binary(bytes)).await.is_err() {
                         break;
                     }
                 }
             },
-            msg = ws_rx.next() => match msg {
+            msg = from_client.next() => match msg {
                 Some(Ok(Message::Text(t))) => {
                     if input.write_all(t.as_bytes()).await.is_err() { break; }
                     let _ = input.flush().await;
@@ -124,8 +169,6 @@ async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
             },
         }
     }
-    // Hold the exec process until the pump ends.
-    drop(_process);
 }
 
 /// WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its
@@ -133,7 +176,8 @@ async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
 /// running `sleep` so the operator can shell in and debug. The
 /// live-attach surface needs a still-running step; this one works after the fact.
 /// Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-/// the socket closes. Disabled (404) unless a debug launcher is wired (k8s only).
+/// the socket closes, as it does when the person loses access. Disabled (404)
+/// unless a debug launcher is wired (k8s only).
 #[utoipa::path(
     get,
     path = "/v1/runs/{id}/steps/{step}/debug-pod",
@@ -155,7 +199,8 @@ pub(crate) async fn debug_pod_step(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
     // After the role check: a request that is no upgrade is refused for its
     // role first, like every other read of a Run.
     let ws = match ws {
@@ -210,7 +255,7 @@ pub(crate) async fn debug_pod_step(
                     match launcher.attach_debug(&dp.name).await {
                         Ok(io) => {
                             let _ = socket.send(Message::Text("\r\n".into())).await;
-                            bridge_attach(socket, io).await;
+                            bridge_attach(socket, io, refused).await;
                         }
                         Err(e) => {
                             let why = shell_failed(&sr, "attach failed", &e);
@@ -277,10 +322,10 @@ async fn debug_pod_plan(
 pub const WS_PROTOCOL: &str = "scarab.v1";
 
 #[cfg(test)]
-mod debug_pod_tests {
-    use super::{debug_pod_plan, shell_failed, ApiError, ExecError, StepRun};
+mod tests {
+    use super::*;
     use scarab_engine::stores::*;
-    use scarab_engine::{RunId, StepId, StepSpec, Timestamp};
+    use scarab_engine::{StepSpec, Timestamp};
     use scarab_testkit::InMemoryDb;
 
     /// The debug Pod starts the image the Step launched with: its stored
@@ -358,5 +403,43 @@ mod debug_pod_tests {
             raw.contains("server's log") && !raw.contains("10.0.0.1"),
             "{raw}"
         );
+    }
+
+    /// The shell prints, then the person loses access: once with a client that
+    /// reads, once with one that stopped reading.
+    /// Kills: a refusal that leaves the shell open, one that says nothing to
+    /// the person, and one that waits for a client to read.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_shell_closes_also_when_the_client_reads_nothing() {
+        for reads in [true, false] {
+            let (to_client, mut client) = futures::channel::mpsc::channel::<Message>(0);
+            let (_typed, from_client) = futures::channel::mpsc::channel::<Result<Message, ()>>(0);
+            let (mut shell, held) = tokio::io::duplex(64);
+            let (output, input) = tokio::io::split(held);
+            let (refuse, refused) = tokio::sync::oneshot::channel::<()>();
+            let refused = async { drop(refused.await) };
+            let pumped = tokio::spawn(pump(to_client, from_client, output, input, refused));
+            for _ in 0..3 {
+                shell.write_all(b"$ ").await.unwrap();
+                if reads {
+                    let said = client.next().await.unwrap();
+                    assert_eq!(said, Message::Binary(Bytes::from_static(b"$ ")));
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(!pumped.is_finished());
+
+            refuse.send(()).unwrap();
+            if reads {
+                let Message::Text(why) = client.next().await.unwrap() else {
+                    panic!("the person is not told why");
+                };
+                assert!(why.contains("closed:"), "{why}");
+                assert_eq!(client.next().await, Some(Message::Close(None)));
+            }
+            let ended = tokio::time::timeout(Duration::from_secs(6), pumped).await;
+            ended.expect("the shell stays open").unwrap();
+            assert_eq!(shell.read(&mut [0; 8]).await.unwrap(), 0);
+        }
     }
 }

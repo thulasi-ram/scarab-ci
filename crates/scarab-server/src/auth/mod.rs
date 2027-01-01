@@ -27,6 +27,7 @@ pub(crate) mod preset;
 pub(crate) mod roles;
 pub(crate) mod session;
 pub(crate) mod sign_ins;
+pub(crate) mod still_allowed;
 pub(crate) mod tokens;
 
 pub(crate) use caller::{Caller, SessionFacts, SessionSecret};

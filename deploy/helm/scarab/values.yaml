@@ -782,6 +782,17 @@ scarab:
   # warnings, instead of refusing. NEVER set in production — every caller
   # becomes a synthetic Owner. Mutually exclusive with scarab.oauth above.
   devInsecure: false
+  # How long new credentials last at most. Ones that exist keep their expiry, so
+  # a lower value holds for all of them only once those have run out; the access
+  # review (GET /v1/access-review) shows which last longer.
+  tokens:
+    # Days, 1 to 365: API tokens, agents' and service accounts' tokens, and
+    # connected apps, which never last more than 90 (SCARAB_MAX_TOKEN_DAYS).
+    maxDays: 365
+  sessions:
+    # Hours from the sign-in, 1 to 24 (SCARAB_MAX_SESSION_HOURS). Then the
+    # person signs in again.
+    maxHours: 24
 
   # Results-egress sidecar image injected into step Pods (ADR-0042). Only used
   # once the results token is set — `secrets.resultsTokenSecret`, or a

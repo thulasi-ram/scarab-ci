@@ -26,7 +26,7 @@ use scarab_project::{ApproverGroup, ApproverRules, EffectiveProtection, UnreadGr
 
 use crate::base::approvers::forge_teams::{problem, too_old, ForgeTeams, NotJudged, TeamsRead};
 use crate::base::error::ApiError;
-use crate::base::orgs::resolve_typed_subject;
+use crate::base::orgs::typed_person;
 use crate::base::people::{canonical_protection, NamedGroup, NamedTeam, People, ShowsPeople};
 
 /// The stores that say who the approvers are.
@@ -307,7 +307,20 @@ impl Approvers<'_> {
                 return Err(ApiError::BadRequest("an approver must not be empty".into()));
             }
             let id = if !names_a_group(entry) {
-                resolve_typed_subject(self.identities, entry).await?
+                let person = typed_person(self.identities, entry).await?;
+                // A list that named them already is saved as it is: the
+                // entry never counts.
+                if [entry, &person.id, &person.handle]
+                    .iter()
+                    .any(|name| stored.contains(name))
+                {
+                    if person.removed {
+                        tracing::warn!(%org, person = %person.handle, "an approver list names a person whose access was removed; their approval never counts");
+                    }
+                } else {
+                    person.refuse_removed()?;
+                }
+                person.id
             } else if known.contains(entry)
                 || (stored.contains(entry) && NamedApproverEntry::parse_waiting(entry).is_some())
             {

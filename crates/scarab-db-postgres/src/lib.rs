@@ -84,6 +84,13 @@ pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::{run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
+pub use identity::access::review::{
+    AccessGrant, AccessReview, AccessReviewOf, OwnerCandidate, ReviewedPerson,
+};
+pub use identity::access::{
+    AccessChange, AccessEnded, AccessHeld, AccessRemoval, NamedIn, OrgAccessEnded, Place,
+    RemovedPerson,
+};
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
@@ -211,6 +218,9 @@ pub struct PostgresDb {
     /// [`LEADER_TX_BOUND_MS`](scarab_engine::LEADER_TX_BOUND_MS) unless a
     /// test shortens it. See [`PostgresDb::begin_fenced`].
     leader_tx_bound: std::time::Duration,
+    /// How long a removal or a restore waits for a sign-in or a mint that
+    /// holds the person.
+    person_lock_wait: std::time::Duration,
 }
 
 /// How long a lease takeover waits for the holder's in-flight fenced
@@ -233,7 +243,15 @@ impl PostgresDb {
         Self {
             pool,
             leader_tx_bound: std::time::Duration::from_millis(scarab_engine::LEADER_TX_BOUND_MS),
+            person_lock_wait: std::time::Duration::from_secs(5),
         }
+    }
+
+    /// Override how long a removal waits for the person's row (tests that hold
+    /// it on purpose).
+    pub fn with_person_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.person_lock_wait = wait;
+        self
     }
 
     /// The connection pool, for tests that seed rows the ports never write
@@ -1751,7 +1769,12 @@ pub(crate) fn role_from_str(s: &str) -> Option<scarab_identity::Role> {
 }
 
 pub(crate) fn identity_err(e: sqlx::Error) -> scarab_identity::IdentityError {
-    scarab_identity::IdentityError::Issuance(e.to_string())
+    match &e {
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(LOCK_NOT_AVAILABLE) => {
+            scarab_identity::IdentityError::Busy
+        }
+        _ => scarab_identity::IdentityError::Issuance(e.to_string()),
+    }
 }
 
 /// A sqlx error as the plugin store reports it. No connection free in time

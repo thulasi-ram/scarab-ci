@@ -33,6 +33,10 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 /// the CLI (or `security setup`'s wait) forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The longest a file the server writes may take: longer than the server's own
+/// limit of 10 minutes.
+const FILE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+
 #[derive(Debug, Subcommand)]
 pub enum SecurityCommand {
     /// Make sure you hold a passkey: if not, log in in a browser, enroll one,
@@ -119,6 +123,34 @@ impl Api {
             f.print(path, &self.base);
             1
         })
+    }
+
+    /// GET `path` and return the body as it is, a file the server wrote. Any
+    /// failure is printed and comes back as the exit code 1.
+    pub async fn get_file(&self, path: &str) -> Result<String, i32> {
+        let url = self.url(path);
+        let mut req = self.client.get(&url).timeout(FILE_TIMEOUT);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        let read = async {
+            let resp = req.send().await?;
+            Ok::<_, reqwest::Error>((resp.status().as_u16(), resp.text().await?))
+        };
+        match read.await {
+            Ok((200..=299, text)) => Ok(text),
+            Ok((status, text)) => {
+                print_failure(&format!("GET {path}"), &self.base, status, &text);
+                Err(1)
+            }
+            Err(e) => {
+                eprintln!(
+                    "error: {}",
+                    sanitize(&format!("request to {url} failed: {e}"))
+                );
+                Err(1)
+            }
+        }
     }
 
     /// POST `body` to `path` and parse the JSON answer. Any failure is

@@ -907,7 +907,7 @@ async fn authorization_code_grant(
         role: code.role,
         created_at: now,
         last_used_at: now,
-        expires_at: now + OAUTH_GRANT_MAX_LIFETIME_MS,
+        expires_at: now + OAUTH_GRANT_MAX_LIFETIME_MS.min(st.credential_limits.token_ms()),
         generation: 0,
         rotated_at: None,
         access_token_id: None,

@@ -48,9 +48,11 @@ mod forge_orgs;
 mod left_org;
 mod member_checks;
 mod org_listing;
+mod person_access;
 use forge_orgs::ForgeOrgMemberships;
 pub use left_org::LeftOrg;
 pub use org_listing::{ListingPass, OrgMemberListing, LISTING_EVERY, ORG_LISTING_LEASE};
+pub use person_access::PersonAccess;
 
 /// Percent-encode a query value (RFC 3986: everything but unreserved).
 pub(crate) fn percent_encode(v: &str) -> String {
@@ -410,6 +412,9 @@ pub struct OAuthAuthenticator {
     /// What a sign-in takes away from someone the forge says left an org
     /// (flow audit 0.14.0 M9). `None` = nothing is taken away.
     left_org: Option<Arc<LeftOrg>>,
+    /// Brings back a removed person whom the owners list names. `None` =
+    /// whoever was removed stays out.
+    person_access: Option<Arc<PersonAccess>>,
 }
 
 impl OAuthAuthenticator {
@@ -428,6 +433,7 @@ impl OAuthAuthenticator {
             identities: None,
             forge_org_memberships: None,
             left_org: None,
+            person_access: None,
         }
     }
 
@@ -492,6 +498,13 @@ impl OAuthAuthenticator {
     /// membership row for, take away what they held there ([`LeftOrg`]).
     pub fn with_left_org(mut self, left_org: Arc<LeftOrg>) -> Self {
         self.left_org = Some(left_org);
+        self
+    }
+
+    /// A sign-in of a removed person whom the owners list names restores them
+    /// ([`PersonAccess`]).
+    pub fn with_person_access(mut self, access: Arc<PersonAccess>) -> Self {
+        self.person_access = Some(access);
         self
     }
 
@@ -788,29 +801,37 @@ impl OAuthAuthenticator {
 
     /// Map a provider identity to a [`Principal`], pinned through the identity
     /// store when one is wired (ADR-0069). Its `subject` is the Principal's
-    /// id and `handle` its handle (ADR-0080).
+    /// id and `handle` its handle (ADR-0080). A person whose access was removed
+    /// is refused, unless the owners list names them (ADR-0111 §3).
     async fn principal_for(
         &self,
         identity: &ProviderIdentity,
         legacy: &str,
     ) -> Result<Principal, IdentityError> {
         let base = self.base_handle(identity, legacy);
-        let (id, handle, aliases) = match &self.identities {
-            Some(store) => {
-                let p = store
-                    .sign_in(identity, &base, self.placeholder_rule(), now_ms())
-                    .await?;
-                let aliases: Vec<String> = store
-                    .aliases_of(&p.id)
-                    .await?
-                    .into_iter()
-                    .flat_map(|a| [a.id, a.handle])
-                    .collect();
-                (p.id, p.handle, aliases)
-            }
-            None => (base.clone(), base, Vec::new()),
+        let Some(store) = &self.identities else {
+            return Ok(self.principal_with(base.clone(), base, identity, &[]));
         };
-        Ok(self.principal_with(id, handle, identity, &aliases))
+        let sign_in = || store.sign_in(identity, &base, self.placeholder_rule(), now_ms());
+        let person = sign_in().await?;
+        let aliases: Vec<String> = store
+            .aliases_of(&person.id)
+            .await?
+            .into_iter()
+            .flat_map(|a| [a.id, a.handle])
+            .collect();
+        let removed = person.removed_at.is_some();
+        let principal = self.principal_with(person.id, person.handle, identity, &aliases);
+        if removed {
+            let named = principal.roles.contains(&Role::Owner);
+            let Some(access) = self.person_access.as_ref().filter(|_| named) else {
+                return Err(IdentityError::AccessRemoved);
+            };
+            access.readmit_owner(&principal.subject, now_ms()).await?;
+            // The first one recorded nothing about a removed person.
+            sign_in().await?;
+        }
+        Ok(principal)
     }
 
     /// `aliases`: the ids and handles of Principals folded into this one by a
@@ -895,7 +916,18 @@ impl OAuthAuthenticator {
     /// `names`: the Principal's id and handle (and its aliases'); an entry
     /// matches either form (ADR-0080 §4).
     fn is_owner(&self, names: &[&str], verified_email: Option<&str>) -> bool {
-        self.cfg.owners.iter().any(|o| {
+        self.entries_name(&self.cfg.owners, names, verified_email)
+    }
+
+    /// Whether one of the owners `entries` names somebody of these names, or
+    /// whose email this provider verified.
+    pub(crate) fn entries_name(
+        &self,
+        entries: &[String],
+        names: &[&str],
+        verified_email: Option<&str>,
+    ) -> bool {
+        entries.iter().any(|o| {
             names.contains(&o.as_str())
                 || verified_email.is_some_and(|email| {
                     let (provider, addr) = owner_entry_email(o);

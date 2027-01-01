@@ -33,6 +33,10 @@
 //! transaction, so a removal the log cannot record is not made. A removal
 //! or an event that fails is logged; the caller keeps the person's
 //! membership row, so the next listing or sign-in tries again.
+//!
+//! When an install-wide Owner removes a person ([`super::person_access`]),
+//! their roles and tokens are gone already, and [`LeftOrg::off_lists`] takes
+//! them off the lists by the same rules.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,6 +55,9 @@ use scarab_project::{
 /// changes was last updated by.
 pub const LEFT_ORG_CALLER: &str = "server:forge_membership";
 
+/// The same, for a person an install-wide Owner removed.
+pub(super) const REMOVED_BY_OWNER_CALLER: &str = "server:access_removed";
+
 /// How often a governance write is tried again when an admin's write lands
 /// between its read and its write.
 const ATTEMPTS: usize = 3;
@@ -62,6 +69,9 @@ pub enum FoundBy {
     Listing,
     /// The forge's answer at the person's sign-in.
     SignIn,
+    /// No forge: an install-wide Owner removed the person, at `since`. Asked
+    /// again, an entry that is kept is recorded once.
+    RemovedByOwner { since: i64 },
 }
 
 impl FoundBy {
@@ -69,6 +79,14 @@ impl FoundBy {
         match self {
             FoundBy::Listing => "listing",
             FoundBy::SignIn => "sign_in",
+            FoundBy::RemovedByOwner { .. } => "removed_by_owner",
+        }
+    }
+
+    fn caller(self) -> &'static str {
+        match self {
+            FoundBy::Listing | FoundBy::SignIn => LEFT_ORG_CALLER,
+            FoundBy::RemovedByOwner { .. } => REMOVED_BY_OWNER_CALLER,
         }
     }
 }
@@ -83,7 +101,8 @@ pub struct LeftOrg {
 struct Leaver<'a> {
     org: &'a str,
     principal: &'a str,
-    provider: &'a str,
+    /// The login provider whose forge said so; `None` for one removed here.
+    provider: Option<&'a str>,
     found_by: FoundBy,
     now_ms: i64,
 }
@@ -93,7 +112,9 @@ impl Leaver<'_> {
     /// the person.
     fn event(&self, kind: &str, target: String, mut detail: serde_json::Value) -> SecurityEvent {
         detail["found_by"] = self.found_by.as_str().into();
-        detail["provider"] = self.provider.into();
+        if let Some(provider) = self.provider {
+            detail["provider"] = provider.into();
+        }
         SecurityEvent {
             seq: 0,
             id: uuid::Uuid::new_v4().simple().to_string(),
@@ -101,7 +122,7 @@ impl Leaver<'_> {
             at: self.now_ms,
             kind: kind.to_string(),
             subject: self.principal.to_string(),
-            caller: LEFT_ORG_CALLER.to_string(),
+            caller: self.found_by.caller().to_string(),
             op: None,
             target: Some(target),
             confirmation_id: None,
@@ -135,7 +156,7 @@ impl LeftOrg {
         let who = Leaver {
             org,
             principal,
-            provider,
+            provider: Some(provider),
             found_by,
             now_ms,
         };
@@ -150,11 +171,30 @@ impl LeftOrg {
             }
         };
         let bindings = self.bindings(&who, &names).await;
-        let approvers = self.approvers(&who).await;
-        let groups = self.groups(&who).await;
-        let maintains = self.maintains(&who).await;
+        let lists = self.lists(&who).await;
         let tokens = self.tokens(&who).await;
-        bindings && approvers && groups && maintains && tokens
+        bindings && lists && tokens
+    }
+
+    /// An install-wide Owner removed `principal` at `since`: take them off
+    /// `org`'s approver lists and groups, and end what they maintain there.
+    /// What fails is logged, and is done by asking again.
+    pub(super) async fn off_lists(&self, org: &str, principal: &str, since: i64, now_ms: i64) {
+        let who = Leaver {
+            org,
+            principal,
+            provider: None,
+            found_by: FoundBy::RemovedByOwner { since },
+            now_ms,
+        };
+        self.lists(&who).await;
+    }
+
+    async fn lists(&self, who: &Leaver<'_>) -> bool {
+        let approvers = self.approvers(who).await;
+        let groups = self.groups(who).await;
+        let maintains = self.maintains(who).await;
+        approvers && groups && maintains
     }
 
     async fn bindings(&self, who: &Leaver<'_>, names: &[String]) -> bool {
@@ -296,7 +336,7 @@ impl LeftOrg {
                 environment.to_string(),
                 serde_json::json!({ "list": "baseline" }),
             );
-            match self.rewrite(list, from, &kept, &event, who.now_ms).await {
+            match self.rewrite(who, list, from, &kept, &event).await {
                 Ok(true) => return true,
                 Ok(false) => continue,
                 Err(()) => return false,
@@ -381,7 +421,7 @@ impl LeftOrg {
                 environment.to_string(),
                 detail,
             );
-            match self.rewrite(list, from, &kept, &event, who.now_ms).await {
+            match self.rewrite(who, list, from, &kept, &event).await {
                 Ok(true) => return true,
                 Ok(false) => continue,
                 Err(()) => return false,
@@ -404,15 +444,15 @@ impl LeftOrg {
     /// `Ok(false)` when what is stored changed since it was read.
     async fn rewrite(
         &self,
+        who: &Leaver<'_>,
         list: ApproverList<'_>,
         from: &[String],
         kept: &[String],
         event: &SecurityEvent,
-        now_ms: i64,
     ) -> Result<bool, ()> {
         match self
             .db
-            .rewrite_approvers_recorded(list, from, kept, LEFT_ORG_CALLER, now_ms, event)
+            .rewrite_approvers_recorded(list, from, kept, who.found_by.caller(), who.now_ms, event)
             .await
         {
             Ok(written) => Ok(written),
@@ -433,6 +473,16 @@ impl LeftOrg {
             environment.to_string(),
             detail,
         );
+        if let FoundBy::RemovedByOwner { since } = who.found_by {
+            match self.db.recorded_since(&event, since).await {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(org = who.org, principal = who.principal, environment, error = %e, "left org: could not read whether an approver kept is recorded");
+                    return false;
+                }
+            }
+        }
         match OrgSecurityEventLog::append(self.db.as_ref(), &event).await {
             Ok(_) => true,
             Err(e) => {

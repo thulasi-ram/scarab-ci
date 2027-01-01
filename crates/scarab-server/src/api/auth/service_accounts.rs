@@ -694,7 +694,7 @@ pub(crate) async fn mint_service_account_token(
     let change = Change::by_admin(&st, &headers, &org, known, op).await?;
     let account = change.account(&id).await?;
     let name = checked_token_name(&body.name)?;
-    let lifetime = checked_expiry(body.expires_in_days)?;
+    let lifetime = checked_expiry(&st, body.expires_in_days)?;
     let operations = token_operation_list(Some(body.operations))?.unwrap_or_default();
     if let Some(refused) = operations
         .iter()

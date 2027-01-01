@@ -15,7 +15,7 @@ use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::logged_call;
 use crate::base::orgs::{
     canonical_org_of, note_org, rbac_scope, refuse_reserved_org, resolve_typed_subject,
-    stored_project_name, KnownOrg,
+    stored_project_name, typed_person, KnownOrg,
 };
 use crate::base::people;
 use crate::state::AppState;
@@ -258,9 +258,15 @@ async fn change_role(
     }
 }
 
-/// A role store's failure: a 500, which a client may try again.
+/// A role store's failure: a 500, which a client may try again. A person who
+/// was removed meanwhile is a 409.
 fn db_error(e: scarab_identity::IdentityError) -> ApiError {
-    ApiError::Db(DbError::Other(e.to_string()))
+    match e {
+        scarab_identity::IdentityError::AccessRemoved | scarab_identity::IdentityError::Busy => {
+            e.into()
+        }
+        failed => ApiError::Db(DbError::Other(failed.to_string())),
+    }
 }
 
 /// The org `typed` names ([`canonical_org_of`]; `known` when the step-up guard
@@ -481,7 +487,7 @@ pub(crate) async fn delete_binding(
         None => scarab_identity::Scope::Org(org),
     };
     // A handle or an id (ADR-0080 §2); the row is keyed by the id.
-    let subject = resolve_typed_subject(st.identities.as_deref(), &q.subject).await?;
+    let subject = typed_person(st.identities.as_deref(), &q.subject).await?.id;
     change_role(&st, &caller, subject, scope, None).await
 }
 
@@ -594,7 +600,7 @@ pub(crate) async fn import_bindings(
             email_verified: false,
             display_name: None,
         };
-        let principal = identities
+        let person = identities
             .pin(
                 &identity,
                 &provider.base_handle_for_forge_account(&identity),
@@ -602,8 +608,8 @@ pub(crate) async fn import_bindings(
                 now,
             )
             .await
-            .map_err(ApiError::from)?
-            .id;
+            .map_err(ApiError::from)?;
+        let principal = person.id;
         match seeds.iter_mut().find(|(s, _)| *s == principal) {
             Some((_, r)) => *r = (*r).max(role),
             None => seeds.push((principal, role)),
@@ -620,6 +626,8 @@ pub(crate) async fn import_bindings(
     Ok(Json(
         seeds
             .into_iter()
+            // The import gave a removed person nothing.
+            .filter(|(s, _)| people.get(s).is_none_or(|p| p.removed_at.is_none()))
             .map(|(subject, role)| {
                 binding_dto(
                     &people,

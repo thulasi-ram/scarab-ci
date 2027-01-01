@@ -3,13 +3,13 @@
 // it does not close by accident while the value is on screen.
 import { createSignal, Show } from "solid-js";
 import { mintServiceAccountToken, type MintedToken, type ServiceAccount } from "../api/client";
-import { DEFAULT_TOKEN_DAYS, lifetimeError, operationsError } from "../api-tokens";
+import { operationsError } from "../api-tokens";
 import { absTime } from "../fmt";
 import { SERVICE_ACCOUNT_OPERATION_CHOICES } from "../service-accounts";
 import BusyButton, { useAction } from "./BusyButton";
 import { Field, Input } from "./Field";
 import Modal, { ModalMessage } from "./Modal";
-import { LifetimeField, OperationPicks, TokenSecret, TokenSecretActions } from "./TokenForm";
+import { createLifetime, LifetimeField, OperationPicks, TokenSecret, TokenSecretActions } from "./TokenForm";
 
 export default function ServiceAccountToken(props: {
   org: string;
@@ -18,21 +18,21 @@ export default function ServiceAccountToken(props: {
   onClose: () => void;
 }) {
   const [name, setName] = createSignal("");
-  const [days, setDays] = createSignal(DEFAULT_TOKEN_DAYS);
+  const lifetime = createLifetime();
   const [ops, setOps] = createSignal<string[]>([]);
   const [minted, setMinted] = createSignal<MintedToken | null>(null);
   const minting = useAction(async () => {
     setMinted(
       await mintServiceAccountToken(props.org, props.account.id, {
         name: name().trim(),
-        expires_in_days: days(),
+        expires_in_days: lifetime.days(),
         operations: [...ops()].sort(),
       }),
     );
     props.onMinted();
   });
   const ready = () =>
-    name().trim() !== "" && lifetimeError(days()) === null && operationsError(true, ops()) === null;
+    name().trim() !== "" && lifetime.error() === null && operationsError(true, ops()) === null;
   return (
     <Modal
       eyebrow={props.account.handle}
@@ -79,7 +79,7 @@ export default function ServiceAccountToken(props: {
             <Field label="Name" required help="Tells this token from its others.">
               <Input autofocus placeholder="status page" value={name()} onValue={setName} />
             </Field>
-            <LifetimeField days={days()} onDays={setDays} />
+            <LifetimeField lifetime={lifetime} />
             <Field label="Operations" required help="Every other request it makes is refused.">
               <OperationPicks choices={SERVICE_ACCOUNT_OPERATION_CHOICES} picked={ops()} onPicked={setOps} />
             </Field>

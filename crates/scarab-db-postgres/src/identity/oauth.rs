@@ -10,6 +10,7 @@ use scarab_identity::{
     OAuthClientMetadataHost, OAuthGrant, OAuthStore, PrincipalToken,
 };
 
+use super::refuse_removed;
 use crate::security_events::record_change;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
@@ -324,6 +325,8 @@ impl OAuthStore for PostgresDb {
         code: &OAuthAuthorizationCode,
         code_hash: &str,
     ) -> Result<(), IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        refuse_removed(&mut tx, &[&code.principal_subject]).await?;
         sqlx::query(&format!(
             "INSERT INTO oauth_authorization_codes (code_hash, {CODE_COLUMNS})
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
@@ -343,10 +346,10 @@ impl OAuthStore for PostgresDb {
         .bind(code.expires_at)
         .bind(&code.grant_id)
         .bind(&code.endpoint_path)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
-        Ok(())
+        tx.commit().await.map_err(identity_err)
     }
 
     async fn consume_authorization_code(
@@ -438,6 +441,7 @@ impl OAuthStore for PostgresDb {
         {
             return Ok(false);
         }
+        refuse_removed(&mut tx, &[&grant.principal_subject]).await?;
         sqlx::query(&format!(
             "INSERT INTO oauth_grants ({GRANT_COLUMNS})
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
@@ -478,6 +482,8 @@ impl OAuthStore for PostgresDb {
     ) -> Result<(), IdentityError> {
         // The columns `ApiTokenStore::put` writes, and the grant's id.
         let (org, project) = scope_cols(&token.scope);
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        refuse_removed(&mut tx, &[&token.owner_subject]).await?;
         sqlx::query(
             "INSERT INTO api_tokens
                  (id, token_hash, name, owner_subject, scope_org, scope_project,
@@ -500,10 +506,10 @@ impl OAuthStore for PostgresDb {
         .bind(&token.audience)
         .bind(&token.oauth_client)
         .bind(grant_id)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
-        Ok(())
+        tx.commit().await.map_err(identity_err)
     }
 
     async fn oauth_grant(&self, id: &str) -> Result<Option<OAuthGrant>, IdentityError> {

@@ -406,6 +406,33 @@ fn route_list(routes: Routes) -> Routes {
             &ops::SESSIONS_END,
             crate::api::auth::end_sessions::end_sessions_of_person,
         )
+        // Ending a person's access to the install, and giving it back
+        // (ADR-0111 §3).
+        .get(
+            "/v1/principals/{id}/access",
+            &ops::ACCESS_READ,
+            crate::api::auth::access::removal::person_access,
+        )
+        .delete(
+            "/v1/principals/{id}/access",
+            &ops::PERSON_REMOVE,
+            crate::api::auth::access::removal::remove_person,
+        )
+        .post(
+            "/v1/principals/{id}/access/restore",
+            &ops::PERSON_RESTORE,
+            crate::api::auth::access::removal::restore_person,
+        )
+        .get(
+            "/v1/removed-people",
+            &ops::ACCESS_READ,
+            crate::api::auth::access::removal::removed_people,
+        )
+        .get(
+            "/v1/access-review",
+            &ops::ACCESS_REVIEW_READ,
+            crate::api::auth::access::review::access_review,
+        )
         // The roles people hold on all orgs (ADR-0111 §2).
         .put(
             "/v1/all-orgs-roles/{id}",

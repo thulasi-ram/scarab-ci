@@ -103,6 +103,7 @@ import {
   servedEnvironment,
 } from "./environments";
 import { groupsRoute } from "./people/groups";
+import { personAccessRoute } from "./people/access";
 import { serviceAccountsRoute } from "./people/service-accounts";
 import {
   ARGOCD_SOURCE_PATH,
@@ -175,6 +176,7 @@ export function route(pathname: string, search: string, method: string, body = "
       github_app: true,
       plugins: true,
       idempotent_starts: true,
+      max_token_days: 365,
     });
   }
   // Ahead of the library routes, which answer every other repo's refused
@@ -289,6 +291,8 @@ export function route(pathname: string, search: string, method: string, body = "
       ),
     );
   }
+  const personAccess = personAccessRoute(method, p, search);
+  if (personAccess) return personAccess;
   const serviceAccounts = serviceAccountsRoute(method, p, search, body);
   if (serviceAccounts) return serviceAccounts;
   const groups = groupsRoute(method, p, body, orgEnvironments, overlays);

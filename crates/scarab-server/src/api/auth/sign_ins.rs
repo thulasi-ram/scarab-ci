@@ -49,8 +49,8 @@ pub struct SignInDto {
     /// `browser`, or `api` (`POST /v1/auth/login`).
     pub login_kind: Option<String>,
     /// Why it was refused: `provider_denied`, `no_login_started`,
-    /// `state_mismatch`, `link_only_provider`, `code_refused` or
-    /// `provider_failed`.
+    /// `state_mismatch`, `link_only_provider`, `code_refused`,
+    /// `access_removed` or `provider_failed`.
     pub reason: Option<String>,
     /// How many sign-ins the row stands for: more than 1 when refusals were
     /// counted together.

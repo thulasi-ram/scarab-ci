@@ -6,7 +6,7 @@
 //!
 //! Real router, real Postgres (identities, role bindings, governance,
 //! tokens, the security log, the membership rows, the lease), and the
-//! background listing on a host with six GitHub org connections. GitHub is
+//! background listing on a host with two GitHub org connections. GitHub is
 //! the stub of [`super::org_members`] over real HTTP, the one true external.
 //!
 //! Before the fix the listing dropped the person's membership row and
@@ -23,11 +23,12 @@ use super::org_members::{
     app_pem, forge, github_orgs, oauth_config, sign_in, Forge, FORGEJO_TOKEN,
 };
 use crate::common::{approve_body, fresh_pg, seed_principal};
+use crate::step_up_harness::{owner, provider_with_owners};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    gate_approvers, Db, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    gate_approvers, Db, DeployContext, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
 };
 use scarab_forge::ForgeConnectionStore;
 use scarab_identity::{
@@ -39,7 +40,9 @@ use scarab_project::{
     EnvironmentMaintainerStore,
 };
 use scarab_server::forge::router::RegistryForge;
-use scarab_server::oauth::{LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberListing};
+use scarab_server::oauth::{
+    LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberListing, PersonAccess,
+};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeExecutor, FakeSecrets, InMemoryObjectStore, InMemorySessions,
@@ -129,15 +132,14 @@ impl World {
     }
 }
 
-/// Six GitHub orgs on the stub forge (so acme is listed in the
-/// background), all stored in Postgres; Ada and Bob pinned to their GitHub
+/// Two GitHub orgs on the stub forge, both stored in Postgres; Ada and Bob pinned to their GitHub
 /// accounts; the router with role bindings in Postgres; Environment `prod`
 /// of acme, eligible for `web`, with baseline approvers `baseline` and an
 /// overlay for `web` with approvers `overlay`.
 async fn world(baseline: &[&str], overlay: &[&str]) -> Option<World> {
     let (tdb, pg) = fresh_pg().await?;
     let f = forge().await;
-    for c in github_orgs(&f, 6) {
+    for c in github_orgs(&f, 2) {
         pg.put_connection(&c).await.unwrap();
     }
     seed_principal(&pg, "default", &ADA.to_string(), "ada").await;
@@ -168,7 +170,8 @@ async fn world(baseline: &[&str], overlay: &[&str]) -> Option<World> {
     let auth = Arc::new(
         FakeAuthenticator::new()
             .with_credential("ada-code", principal("ada"))
-            .with_credential("bob-code", principal("bob")),
+            .with_credential("bob-code", principal("bob"))
+            .with_credential("root-code", owner("root")),
     );
     let app = router(
         AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
@@ -177,7 +180,9 @@ async fn world(baseline: &[&str], overlay: &[&str]) -> Option<World> {
             .with_identities(pg.clone())
             .with_org_environments(pg.clone())
             .with_environment_governance(pg.clone())
-            .with_forge_connections(pg.clone()),
+            .with_forge_connections(pg.clone())
+            .with_oauth_login(provider_with_owners(&["root", "ada@example.com"]))
+            .with_person_access(Arc::new(PersonAccess::new(pg.clone()))),
     );
     Some(World {
         _tdb: tdb,
@@ -265,6 +270,21 @@ async fn waiting_run(pg: &PostgresDb, id: &str) -> RunId {
     run
 }
 
+/// [`waiting_run`], its gate an approval of a deploy into `prod`.
+async fn deploy_waiting_on_prod(pg: &PostgresDb, id: &str) -> RunId {
+    let run = waiting_run(pg, id).await;
+    let ctx = DeployContext {
+        org: "acme".into(),
+        project: "web".into(),
+        environment: "prod".into(),
+        git_ref: "refs/heads/main".into(),
+        locked_out: false,
+        environment_id: None,
+    };
+    pg.set_run_deploy_context(&run, &ctx).await.unwrap();
+    run
+}
+
 /// `session` approves the gate of `run`.
 async fn approve(w: &World, session: &str, run: &RunId) -> (StatusCode, String) {
     let body = approve_body(w.pg.as_ref(), run, "gate").await;
@@ -323,7 +343,8 @@ async fn token(pg: &PostgresDb, id: &str, owner: &str) {
 /// waiting, her approval unrecorded), her imported binding is gone and the
 /// granted one stays, she is off the baseline and the overlay approver
 /// lists, and her token is revoked, each in acme's log. Bob, still listed,
-/// keeps everything. An empty listing before that takes nothing away.
+/// keeps everything. An empty listing and a partial one before that take
+/// nothing away.
 /// Kills: a listing that drops the membership row and leaves the roles.
 #[tokio::test]
 async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles() {
@@ -357,7 +378,7 @@ async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles(
     token(&w.pg, "t-bob", "bob").await;
     w.acme_lists(vec![ADA, BOB]);
     let pass = w.pass().await;
-    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+    assert_eq!((pass.listed, pass.failed), (2, 0), "{pass:?}");
 
     // Before she leaves, her approval releases a gate.
     let ada = login(&w.app, "ada-code").await;
@@ -369,12 +390,19 @@ async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles(
     // An empty listing is a broken answer: nothing is taken away.
     w.acme_lists(vec![]);
     let pass = w.pass().await;
-    assert_eq!((pass.listed, pass.failed), (5, 1), "{pass:?}");
+    assert_eq!((pass.listed, pass.failed), (1, 1), "{pass:?}");
+    assert_eq!(w.bindings_of("ada").await.len(), 2);
+
+    // So is one that stops half way: the page with her may be the lost one.
+    let lost = Err(StatusCode::INTERNAL_SERVER_ERROR);
+    w.forge.lists("acme", vec![Ok(vec![BOB]), lost]);
+    let pass = w.pass().await;
+    assert_eq!((pass.listed, pass.failed), (1, 1), "{pass:?}");
     assert_eq!(w.bindings_of("ada").await.len(), 2);
 
     w.acme_lists(vec![BOB]);
     let pass = w.pass().await;
-    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+    assert_eq!((pass.listed, pass.failed), (2, 0), "{pass:?}");
 
     let after = waiting_run(&w.pg, "r-after").await;
     let (status, body) = approve(&w, &ada, &after).await;
@@ -1427,4 +1455,189 @@ async fn a_removal_whose_event_cannot_be_recorded_is_not_made() {
             ("left_org.token_revoked".to_string(), "t-ada".to_string()),
         ]
     );
+}
+
+/// Ada signed in to acme while GitHub was still listing its members, from
+/// pages read before she joined: her row is newer than the listing's start, so
+/// she keeps what she has. The next listing that leaves her out takes it.
+/// Kills: a listing that takes away what somebody was given while it ran.
+#[tokio::test]
+async fn a_sign_in_during_the_listing_is_kept_until_the_next_one() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    token(&w.pg, "t-ada", "ada").await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    sqlx::query("UPDATE forge_org_memberships SET seen_at = 10000001 WHERE principal_id = 'ada'")
+        .execute(w.pg.pool_for_tests())
+        .await
+        .unwrap();
+
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    assert_eq!(w.baseline_approvers().await, ["ada", "bob"]);
+    assert_eq!(w.events_about("ada").await, []);
+
+    assert_eq!(w.listing.pass(|| 20_000_000).await.failed, 0);
+    assert_eq!(w.baseline_approvers().await, ["bob"]);
+}
+
+/// GitHub's pages shifted while they were read, and ada fell between two of
+/// them. Asked about by name, GitHub says that she is a member, then fails,
+/// then limits the calls, and at last says that she is not one.
+/// Kills: a listing that is enough by itself to take away what somebody has;
+/// and a failed check taken for a "no".
+#[tokio::test]
+async fn someone_the_listing_left_out_is_asked_about_before_anything_is_taken() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    token(&w.pg, "t-ada", "ada").await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    w.acme_lists(vec![BOB]);
+    for says in [
+        StatusCode::NO_CONTENT,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        w.forge.says("acme", "ada", says);
+        w.pass().await;
+        assert_eq!(w.baseline_approvers().await, ["ada", "bob"], "{says}");
+        assert_eq!(w.events_about("ada").await, [], "{says}");
+    }
+    w.forge.says("acme", "ada", StatusCode::NOT_FOUND);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["bob"]);
+}
+
+/// Ada renamed her account, and somebody else has her old login. The listing
+/// leaves her out, first by a page that shifted and then because she left.
+/// Kills: a member who loses everything under a login that is no longer hers;
+/// and a leaver who keeps everything because a member took hers.
+#[tokio::test]
+async fn someone_who_renamed_their_account_is_asked_about_under_the_new_login() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    w.forge.has_login(ADA, "ada-new");
+    w.forge.says("acme", "ada-new", StatusCode::NO_CONTENT);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["ada", "bob"]);
+
+    w.forge.says("acme", "ada-new", StatusCode::NOT_FOUND);
+    w.forge.says("acme", "ada", StatusCode::NO_CONTENT);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["bob"]);
+}
+
+/// Ada and bob leave acme at once, and a pass asks about one person.
+/// Kills: a pass that asks GitHub about each of them, however many, and uses up
+/// the calls that Runs need; and one that forgets those it did not ask about.
+#[tokio::test]
+async fn a_pass_asks_about_so_many_leavers_and_the_next_one_goes_on() {
+    let Some(mut w) = world(&[], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.listing = w.listing.with_leaver_checks(1);
+    let pg = w.pg.clone();
+    let left = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM forge_org_memberships WHERE org = 'acme'",
+        )
+        .fetch_one(pg.pool_for_tests())
+        .await
+        .unwrap()
+    };
+    w.acme_lists(vec![ADA, BOB]);
+    w.pass().await;
+    assert_eq!(left().await, 2);
+    // Somebody who never signed in here is left.
+    w.acme_lists(vec![99]);
+    w.pass().await;
+    assert_eq!(left().await, 1);
+    w.pass().await;
+    assert_eq!(left().await, 0);
+}
+
+/// `prod` asks for 2 approvals of ada and bob. One gate has both. On the
+/// other ada has approved when an owner removes her access. She is still on the
+/// list, since acme's clean-up failed, and bob's approval does not open the
+/// gate.
+/// The owners list names an address, as an entry no approval can be checked
+/// against, so whoever is on the approver list passes the rule on roles. Her
+/// account on the login provider then gets that address, which is not her
+/// signing in.
+/// Kills: an approval that counts for somebody who has no access, by her place
+/// on the list or by the rule on owners; and a removal that closes what was
+/// already approved.
+#[tokio::test]
+async fn an_approval_given_before_the_removal_does_not_open_a_gate_after_it() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    seed_principal(&w.pg, "default", "1", "root").await;
+    require_approvals(&w.pg, 2).await;
+    for who in ["ada", "bob"] {
+        let binding = Binding {
+            subject: who.into(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Member,
+        };
+        w.pg.grant(&binding, BindingOrigin::Native).await.unwrap();
+    }
+    let ada = login(&w.app, "ada-code").await;
+    let bob = login(&w.app, "bob-code").await;
+    let open = deploy_waiting_on_prod(&w.pg, "r-open").await;
+    let waits = deploy_waiting_on_prod(&w.pg, "r-waits").await;
+    for (run, who) in [(&open, &ada), (&open, &bob), (&waits, &ada)] {
+        let (status, body) = approve(&w, who, run).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    assert_eq!(gate_status(&w.pg, &open).await, StepStatus::Succeeded);
+
+    // The clean-up of acme fails, so nothing but the removal speaks against
+    // her approval.
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_event() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'down'; END $$;
+         CREATE TRIGGER refuse_event BEFORE INSERT ON org_security_events FOR EACH ROW
+             WHEN (NEW.kind LIKE 'left_org.approver%') EXECUTE FUNCTION refuse_event();",
+    )
+    .execute(w.pg.pool_for_tests())
+    .await
+    .unwrap();
+    let root = login(&w.app, "root-code").await;
+    let removal = Request::delete("/v1/principals/ada/access")
+        .header("authorization", format!("Bearer {root}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = w.app.clone().oneshot(removal).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(w.baseline_approvers().await, ["ada", "bob"]);
+    sqlx::query(
+        "UPDATE principal_identities SET email = 'ada@example.com', email_verified = TRUE
+          WHERE principal_id = 'ada'",
+    )
+    .execute(w.pg.pool_for_tests())
+    .await
+    .unwrap();
+
+    let (status, body) = approve(&w, &bob, &waits).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["released"], false, "{body}");
+    assert_eq!(answer["approvals"], serde_json::json!(["bob"]), "{body}");
+    assert_eq!(gate_status(&w.pg, &waits).await, StepStatus::Pending);
+    assert_eq!(gate_status(&w.pg, &open).await, StepStatus::Succeeded);
 }

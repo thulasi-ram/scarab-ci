@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/access-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who has access, for an access review */
+        get: operations["access_review"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/all-orgs-roles/{id}": {
         parameters: {
             query?: never;
@@ -2986,6 +3003,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/principals/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What removing a person's access would end */
+        get: operations["person_access"];
+        put?: never;
+        post?: never;
+        /** Remove a person's access everywhere */
+        delete: operations["remove_person"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/principals/{id}/access/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Let a removed person sign in again */
+        post: operations["restore_person"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/principals/{id}/sessions": {
         parameters: {
             query?: never;
@@ -2998,6 +3050,23 @@ export interface paths {
         post?: never;
         /** End every session of a person */
         delete: operations["end_sessions_of_person"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/removed-people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** People whose access was removed */
+        get: operations["removed_people"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3794,7 +3863,8 @@ export interface paths {
          *     surface. Only a running step has a live Pod (they are `restartPolicy: Never`
          *     and gone once done), so a terminal/pending step is refused. Bridges the
          *     Pod's TTY to the socket: client text/binary → shell stdin, shell output →
-         *     client. Disabled (404) unless an attacher is wired (k8s executor only).
+         *     client, until the person may no longer hold it: that is checked again while
+         *     the shell is open. Disabled (404) unless an attacher is wired (k8s executor only).
          */
         get: operations["attach_step"];
         put?: never;
@@ -3840,7 +3910,8 @@ export interface paths {
          *     running `sleep` so the operator can shell in and debug. The
          *     live-attach surface needs a still-running step; this one works after the fact.
          *     Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-         *     the socket closes. Disabled (404) unless a debug launcher is wired (k8s only).
+         *     the socket closes, as it does when the person loses access. Disabled (404)
+         *     unless a debug launcher is wired (k8s only).
          */
         get: operations["debug_pod_step"];
         put?: never;
@@ -4246,6 +4317,11 @@ export interface components {
             idempotent_starts: boolean;
             /** @description People sign in through an OAuth/OIDC provider. */
             login: boolean;
+            /**
+             * Format: int32
+             * @description The most days a new API token may last.
+             */
+            max_token_days: number;
             /** @description The plugin system is on. */
             plugins: boolean;
             /**
@@ -4260,6 +4336,106 @@ export interface components {
             started_at: number;
             /** @description The server's version, e.g. `0.3.2`. */
             version: string;
+        };
+        /** @description What a removal ended. */
+        AccessRemovedDto: {
+            /** Format: int64 */
+            connected_apps: number;
+            /**
+             * @description `false`: a list may still name the person. They have no access all the
+             *     same; sending the request again does the rest.
+             */
+            finished: boolean;
+            /**
+             * @description The lists that still name the person, those `kept` on purpose included.
+             *     Empty when they could not be read, and then `finished` is `false`.
+             */
+            named_in: components["schemas"]["NamedInDto"][];
+            /** Format: int64 */
+            passkeys: number;
+            /**
+             * Format: int64
+             * @description Roles in orgs and repositories.
+             */
+            roles: number;
+            /** Format: int64 */
+            sessions: number;
+            /**
+             * Format: int64
+             * @description API tokens, those of connected apps included.
+             */
+            tokens: number;
+        };
+        /** @description An access review. */
+        AccessReviewDto: {
+            /** @description Absent: the whole install. */
+            org?: string | null;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            read_at: number;
+            rows: components["schemas"]["AccessReviewRow"][];
+        };
+        /**
+         * @description One grant, or one place that names somebody. An absent field is one that
+         *     Scarab does not store, or that the kind does not have.
+         */
+        AccessReviewRow: {
+            /** @description `provider:login` of each linked account. */
+            accounts: string[];
+            /** @description The handle of who answers for the service account. */
+            contact?: string | null;
+            /** Format: int64 */
+            created_at?: number | null;
+            environment?: string | null;
+            /** Format: int64 */
+            expires_at?: number | null;
+            /**
+             * @description The handle of who gave it. A role in an org or a repository has none:
+             *     the security events have who gave it, and when.
+             */
+            given_by?: string | null;
+            /** @description Their handle; or what the row names where there is no person. */
+            handle?: string | null;
+            /**
+             * @description `install_owner` | `all_orgs_role` | `org_role` | `repository_role` |
+             *     `approver` | `group_member` | `maintainer` | `api_token` |
+             *     `connected_app` | `service_account_role` | `service_account_token` |
+             *     `reads_without_role`.
+             */
+            kind: string;
+            /**
+             * Format: int64
+             * @description Unix ms, as every time here.
+             */
+            last_sign_in?: number | null;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /** @description The group's, token's, app's or service account's name. */
+            name?: string | null;
+            /** @description Absent: every org. */
+            org?: string | null;
+            /**
+             * @description Where it came from: `native` (given in Scarab), `import:<provider>` (a
+             *     forge's collaborators), `owners_list`, `forge_team`, and so on.
+             */
+            origin?: string | null;
+            /**
+             * @description The person's or service account's id. Absent for an owners entry nobody
+             *     has signed in with, a group on an approver list, and a team member who
+             *     never signed in.
+             */
+            person_id?: string | null;
+            /**
+             * Format: int64
+             * @description When the forge listed the team's members.
+             */
+            read_at?: number | null;
+            /** @description An install-wide owner removed the person: the row gives nothing. */
+            removed: boolean;
+            repository?: string | null;
+            role?: string | null;
         };
         /** @description `POST /v1/orgs/{org}/forge-groups` body. */
         AddForgeGroupRequest: {
@@ -6657,6 +6833,13 @@ export interface components {
              */
             since: number;
         };
+        /** @description A role a person holds. */
+        HeldRoleDto: {
+            org: string;
+            /** @description Absent for a role in the org itself. */
+            repository?: string | null;
+            role: string;
+        };
         /** @description A merge waiting for a passkey of the Principal it folds in. */
         IdentityMergeDto: {
             /** Format: int64 */
@@ -7630,6 +7813,27 @@ export interface components {
             outcome: components["schemas"]["MoveOutcome"];
             owner: string;
         };
+        /** @description A list that names a person. */
+        NamedInDto: {
+            /**
+             * @description The entry stays on purpose: the last approver of an environment, which
+             *     would need no approval without one, or whom a service account names to
+             *     ask. `false` after a removal: it is still to be done.
+             */
+            kept: boolean;
+            /** @description The environment's, group's or service account's name. */
+            name: string;
+            /** @description Nobody else is on the list. */
+            only_one: boolean;
+            org: string;
+            /**
+             * @description `approver` | `group_member` | `maintainer` |
+             *     `service_account_contact`.
+             */
+            place: string;
+            /** @description The repository whose own approver list it is. */
+            repository?: string | null;
+        };
         /**
          * @description What a human is asked to confirm: the server-rendered, redacted
          *     description of one operation (shown in the 403, on the confirm page and
@@ -8121,6 +8325,34 @@ export interface components {
          * @enum {string}
          */
         PermissionKindDto: "cloud_identity" | "secret" | "build_sandbox" | "registry_credential" | "forge_credentials";
+        /** @description What a person has, and what removing them would end. */
+        PersonAccessDto: {
+            /** @description Their role on all orgs, if any. */
+            all_orgs_role?: string | null;
+            /** @description Why they cannot be removed: they are on the owners list, or the caller. */
+            cannot_remove?: string | null;
+            /** Format: int64 */
+            connected_apps: number;
+            named_in: components["schemas"]["NamedInDto"][];
+            /** @description Orgs that will have no owner of their own. */
+            only_owner_of: string[];
+            /** Format: int64 */
+            passkeys: number;
+            person: components["schemas"]["PersonDto"];
+            /**
+             * Format: int64
+             * @description When their access was removed (unix ms); absent while they have it.
+             */
+            removed_at?: number | null;
+            roles: components["schemas"]["HeldRoleDto"][];
+            /** Format: int64 */
+            sessions: number;
+            /**
+             * Format: int64
+             * @description API tokens, those of agents included.
+             */
+            tokens: number;
+        };
         /** @description A person as an API response names them. */
         PersonDto: {
             display_name?: string | null;
@@ -9602,6 +9834,18 @@ export interface components {
              */
             reason: string;
         };
+        /** @description A person whose access was removed. */
+        RemovedPersonDto: {
+            /** @description The lists that still name them, read now. */
+            named_in: components["schemas"]["NamedInDto"][];
+            person: components["schemas"]["PersonDto"];
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            removed_at: number;
+            removed_by: components["schemas"]["PersonDto"];
+        };
         /** @description A Step's image, command and env as its launch renders them. */
         RenderedSpecDto: {
             command: string[];
@@ -10603,8 +10847,8 @@ export interface components {
             provider?: string | null;
             /**
              * @description Why it was refused: `provider_denied`, `no_login_started`,
-             *     `state_mismatch`, `link_only_provider`, `code_refused` or
-             *     `provider_failed`.
+             *     `state_mismatch`, `link_only_provider`, `code_refused`,
+             *     `access_removed` or `provider_failed`.
              */
             reason?: string | null;
             /**
@@ -11683,6 +11927,73 @@ export interface operations {
             };
         };
     };
+    access_review: {
+        parameters: {
+            query?: {
+                /** @description only access to this org; without it, the whole install */
+                org?: string;
+                /** @description `json` (the default) or `csv` */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description as `text/csv` with `format=csv` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessReviewDto"];
+                };
+            };
+            /** @description an unknown format or parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an Admin of the org; or, without `org`, not an install-wide owner or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such org, or this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description more than 50,000 rows with `format=json` (`access_review_too_large`, JSON): ask for CSV, or name an org */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     put_all_orgs_role: {
         parameters: {
             query?: never;
@@ -11803,7 +12114,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description session + CSRF cookies set; redirect to the login's `next`, else / */
+            /** @description session + CSRF cookies set; redirect to the login's `next`, else /. A person whose access was removed gets no session and is sent to `/?sign_in=access_removed` */
             302: {
                 headers: {
                     [name: string]: unknown;
@@ -11875,6 +12186,13 @@ export interface operations {
             };
             /** @description bad credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the person's access to this Scarab was removed */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21041,6 +21359,202 @@ export interface operations {
             };
         };
     };
+    person_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonAccessDto"];
+                };
+            };
+            /** @description a service account, or a handle that names more than one person */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an install-wide owner, or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description nobody holds that id or handle, or this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description they have no access */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRemovedDto"];
+                };
+            };
+            /** @description a service account, or a handle that names more than one person */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `step_up_required` (mode `action`); not an install-wide owner; or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description nobody holds that id or handle, or this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description they are on the owners list (`scarab.oauth.owners`), or they are you */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another change to the person went on for too long: nothing was changed, try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description restored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a service account, or a handle that names more than one person */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `step_up_required` (mode `action`); not an install-wide owner; or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description nobody holds that id or handle, or this server has no sign-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description their access is not removed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another change to the person went on for too long: nothing was changed, try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     end_sessions_of_person: {
         parameters: {
             query?: never;
@@ -21107,6 +21621,46 @@ export interface operations {
             };
             /** @description the people or the sessions could not be read or written; no session was ended */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    removed_people: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemovedPersonDto"][];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an install-wide owner, or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server has no sign-in */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -22,6 +22,7 @@ use scarab_identity::{
     StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
 };
 
+use super::refuse_removed;
 use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, PostgresDb};
 
@@ -363,6 +364,8 @@ impl PasskeyStore for PostgresDb {
     }
 
     async fn insert(&self, passkey: &Passkey) -> Result<(), IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        refuse_removed(&mut tx, &[&passkey.principal]).await?;
         sqlx::query(
             "INSERT INTO passkeys
                  (id, principal_id, credential_id, public_key_cose, alg, sign_count, label,
@@ -386,7 +389,7 @@ impl PasskeyStore for PostgresDb {
         .bind(passkey.last_used_at)
         .bind(passkey.clone_suspected_at)
         .bind(&passkey.user_handle)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION) => {
@@ -394,7 +397,7 @@ impl PasskeyStore for PostgresDb {
             }
             _ => identity_err(e),
         })?;
-        Ok(())
+        tx.commit().await.map_err(identity_err)
     }
 
     async fn record_use(

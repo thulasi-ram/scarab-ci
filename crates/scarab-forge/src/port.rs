@@ -330,6 +330,13 @@ pub trait ForgePort: Send + Sync {
         Err(ForgeError::Unsupported("reading an account".into()))
     }
 
+    /// The login now of the person with the forge account id `account_id`, which
+    /// stays theirs when they rename the account. `None`: the forge has no such
+    /// account, or does not show it.
+    async fn login_of(&self, _account_id: &str) -> Result<Option<String>, ForgeError> {
+        Err(ForgeError::Unsupported("reading a person's account".into()))
+    }
+
     /// Whether the forge account `user` (a login) is a member of the org
     /// account `org`, asked with this connection's own credential (git-bug
     /// 205c39b). `account_id` is the forge's immutable id of the org the

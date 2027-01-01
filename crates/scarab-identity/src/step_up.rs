@@ -780,6 +780,20 @@ pub mod security_event_kind {
         /// The server ended the grant that let a person who left the org change
         /// an Environment's protection rules. The target is the Environment.
         LEFT_ORG_ENVIRONMENT_MAINTAINER_REMOVED = "left_org.environment_maintainer_removed";
+        /// An install-wide Owner removed the person's access to every org
+        /// (ADR-0111 §3), and with it the roles and API tokens they had in this
+        /// one. The detail holds how many of each.
+        LEFT_ORG_ACCESS_REMOVED = "left_org.access_removed";
+        /// An install-wide Owner removed a person's access to the whole
+        /// install. The target is the person's id; the detail counts what ended.
+        PERSON_REMOVED = "person.removed";
+        /// The person may sign in again: an Owner restored them, or they were
+        /// put on the owners list (caller `server:owners_list`). They hold
+        /// nothing until somebody gives them a role.
+        PERSON_RESTORED = "person.restored";
+        /// Someone read or exported who has access: to an org, or without one to
+        /// the whole install. The detail holds the format and how many rows.
+        ACCESS_REVIEW_READ = "access_review.read";
         /// An org admin created, renamed or deleted a member group (ADR-0098).
         /// The target is its name; the detail holds its id, and for a rename the
         /// old name.

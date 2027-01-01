@@ -31,11 +31,29 @@ release.yml uses that version's section as the GitHub Release text. See
   - To keep it as it was, set `scarab.oauth.signInReads: everyone` before you upgrade.
 
   [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `crates/scarab-db-postgres/rollback/0189_revert.sql`.
+- **People who left a GitHub org long ago lose what the forge gave them within about six hours of the upgrade.** Scarab now asks GitHub
+  every 6 hours who is in each org, and about each person who is missing by name, also on a host with 5 or fewer org connections, where it asked only when a person signed in. Somebody
+  who is no longer in the org loses the roles a re-sync gave them there, their API tokens for the org and their places on approver lists
+  and in groups. Roles an admin gave stay. Nothing gives these back by itself. The org's security events list each one.
+  [Who is a member](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#who-is-a-member).
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0190_revert.sql`, then `0189_revert.sql`, in
+  `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
+  first. They hold no role or token there, and are removed again after the next upgrade.
   Everyone who signs in reads every org again on 0.37. Roles on all orgs do nothing there, and are back after the next upgrade.
 
 ### Features
 
+- **Remove a person everywhere.** When somebody leaves, an owner of the server ends their access in one step, with a passkey: sessions, API
+  tokens, connected apps, passkeys and roles in every org, and then their places on approver lists and in groups. They cannot sign in
+  until an owner restores them. An open debug shell or followed log closes within about 30 seconds, as it now does after a sign-out or a
+  lost role too. Service accounts go on.
+  [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
+- **List who has access.** **Download access review** on the Members page, or `scarab access export`, gives one row for each role,
+  approver, group member, token, connected app and service account of an org, or of the whole server, as CSV or JSON.
+  [List who has access](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#list-who-has-access).
+- **Shorter tokens and sessions.** `scarab.tokens.maxDays` is the longest a new token may last, and `scarab.sessions.maxHours` how long a
+  new session does. The defaults are the limits of today, 365 days and 24 hours.
+  [Limit how long tokens and sessions last](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#limit-how-long-tokens-and-sessions-last).
 - **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
   page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
   write approves, this Admin included.

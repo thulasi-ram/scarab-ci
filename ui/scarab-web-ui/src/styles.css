@@ -5367,6 +5367,8 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dlg-text { margin: 0; font: var(--t-body); line-height: 1.5; color: var(--sage); }
 .dlg-text p { margin: 0; }
 .dlg-text p + p { margin-top: 8px; }
+.dlg-text ul { margin: 6px 0 0; padding-left: 18px; }
+.dlg-text ul + p { margin-top: 8px; }
 
 /* The confirm button of a destructive dialog: a solid danger fill. */
 .btn-destroy {

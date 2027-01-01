@@ -17,6 +17,8 @@ use crate::base::error::{ApiError, StrictJson};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
+const OWNER_ONLY: &str = "only an install-wide owner, signed in, gives or takes a role on all orgs";
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PutAllOrgsRoleRequest {
@@ -32,24 +34,26 @@ fn stores(st: &AppState) -> Result<(&dyn RbacStore, &dyn IdentityStore), ApiErro
     }
 }
 
-/// The caller, who administers the install. An API token is scoped to one org,
-/// and never does.
-async fn install_owner(
+/// The caller, who administers the install; anybody else is told `refusal`. An
+/// API token is scoped to one org, and never does.
+pub(super) async fn install_owner(
     st: &AppState,
     headers: &HeaderMap,
     action: Action,
+    refusal: &str,
 ) -> Result<Caller, ApiError> {
     let caller = authenticate(st, headers, action).await?;
     if !caller.may_globally(Action::Administer) {
-        return Err(ApiError::Denied(
-            "only an install-wide owner, signed in, gives or takes a role on all orgs".into(),
-        ));
+        return Err(ApiError::Denied(refusal.into()));
     }
     Ok(caller)
 }
 
 /// The Principal `who` names, by id or handle; 404 for a name nobody holds.
-async fn named(store: &dyn IdentityStore, who: &str) -> Result<PrincipalRecord, ApiError> {
+pub(super) async fn named(
+    store: &dyn IdentityStore,
+    who: &str,
+) -> Result<PrincipalRecord, ApiError> {
     let unknown = || ApiError::NotFoundWith(format!("`{who}` is not a Scarab user"));
     let id = scarab_identity::resolve_principal(store, who)
         .await?
@@ -82,7 +86,7 @@ pub(crate) async fn put_all_orgs_role(
     Path(who): Path<String>,
     StrictJson(body): StrictJson<PutAllOrgsRoleRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let caller = install_owner(&st, &headers, Action::Administer).await?;
+    let caller = install_owner(&st, &headers, Action::Administer, OWNER_ONLY).await?;
     let (rbac, identities) = stores(&st)?;
     let role = parse_role_name(&body.role)?;
     if !AllOrgsRole::may_be(role) {
@@ -152,7 +156,7 @@ pub(crate) async fn delete_all_orgs_role(
     headers: HeaderMap,
     Path(who): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    install_owner(&st, &headers, Action::Administer).await?;
+    install_owner(&st, &headers, Action::Administer, OWNER_ONLY).await?;
     let (rbac, identities) = stores(&st)?;
     let person = named(identities, &who).await?;
     let held = rbac.all_orgs_role_of(&person.id).await?;

@@ -56,6 +56,8 @@ pub(super) struct Forge {
     user: Arc<Mutex<serde_json::Value>>,
     /// GitHub's answer to `/orgs/{org}/members/{login}`; 404 when unset.
     members: Arc<Mutex<HashMap<(String, String), StatusCode>>>,
+    /// The login now of an account id (`/user/{id}`); 404 when unset.
+    renamed: Arc<Mutex<HashMap<u64, String>>>,
     /// Forgejo's answer to `/api/v1/user/orgs`, served in pages.
     user_orgs: Arc<Mutex<serde_json::Value>>,
     /// The most orgs Forgejo puts on one page, whatever `limit` asks for
@@ -159,6 +161,11 @@ impl Forge {
             .insert(name.into(), (id, current.into()));
     }
 
+    /// The account `id` has the login `login` now.
+    pub(super) fn has_login(&self, id: u64, login: &str) {
+        self.renamed.lock().unwrap().insert(id, login.into());
+    }
+
     pub(super) fn says(&self, org: &str, login: &str, status: StatusCode) {
         self.members
             .lock()
@@ -174,6 +181,7 @@ pub(super) async fn forge() -> Forge {
         base: format!("http://{}", listener.local_addr().unwrap()),
         user: Arc::new(Mutex::new(serde_json::Value::Null)),
         members: Arc::new(Mutex::new(HashMap::new())),
+        renamed: Arc::new(Mutex::new(HashMap::new())),
         user_orgs: Arc::new(Mutex::new(serde_json::json!([]))),
         forgejo_page_cap: Arc::new(Mutex::new(50)),
         forgejo_orgs: Arc::new(Mutex::new(HashMap::new())),
@@ -190,6 +198,7 @@ pub(super) async fn forge() -> Forge {
         repo_reads: Arc::new(AtomicUsize::new(0)),
     };
     let (user, members, user_orgs) = (f.user.clone(), f.members.clone(), f.user_orgs.clone());
+    let renamed = f.renamed.clone();
     let installations = f.installations.clone();
     let (installations2, listings, no_members_read) = (
         f.installations.clone(),
@@ -215,6 +224,17 @@ pub(super) async fn forge() -> Forge {
             get(move || {
                 let user = user.clone();
                 async move { axum::Json(user.lock().unwrap().clone()) }
+            }),
+        )
+        .route(
+            "/user/{id}",
+            get(move |Path(id): Path<u64>| async move {
+                match renamed.lock().unwrap().get(&id) {
+                    Some(login) => {
+                        axum::Json(serde_json::json!({ "id": id, "login": login })).into_response()
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
             }),
         )
         .route(
@@ -347,6 +367,10 @@ pub(super) async fn forge() -> Forge {
                                 )],
                             )
                                 .into_response();
+                        }
+                        if status == StatusCode::TOO_MANY_REQUESTS {
+                            // Asked again at once, until the tries run out.
+                            return (status, [("retry-after", "0")]).into_response();
                         }
                         status.into_response()
                     }
@@ -1058,10 +1082,12 @@ async fn a_failed_listing_keeps_the_orgs_rows() {
     assert!(member_ids(&app, &boss, "org3").await.is_empty());
 }
 
-/// Five GitHub orgs on the host: no background listing, and each sign-in
-/// asks GitHub about every org, so a 404 drops the row at once.
+/// Five GitHub orgs on the host: each sign-in asks GitHub about every org, so
+/// a 404 drops the row at once, and the background listing runs too.
+/// Kills: a listing that leaves out the hosts with few orgs, where somebody who
+/// left and never signs in again kept everything.
 #[tokio::test]
-async fn up_to_five_orgs_are_checked_at_each_sign_in() {
+async fn up_to_five_orgs_are_checked_at_each_sign_in_and_listed() {
     let f = forge().await;
     let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 5)).await;
     let boss = boss(&f, &app).await;
@@ -1079,9 +1105,13 @@ async fn up_to_five_orgs_are_checked_at_each_sign_in() {
     assert_eq!(f.checks.load(Ordering::SeqCst) - before, 5);
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
 
-    let pass = listing("replica-a").pass(|| 5_000).await;
-    assert_eq!((pass.listed, pass.failed), (0, 0));
-    assert_eq!(f.lists.load(Ordering::SeqCst), 0);
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await.len(), 1);
+    f.lists("acme", vec![Ok(vec![12])]);
+    let pass = listing("replica-a").pass(|| wall_ms() + 60_000).await;
+    assert_eq!((pass.listed, pass.failed), (5, 0));
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
 }
 
 /// Six GitHub orgs on the host: a person with no row for any of them is
@@ -1294,13 +1324,11 @@ async fn a_sign_in_drops_the_row_of_an_org_whose_app_is_not_installed() {
 }
 
 /// The same org, and Ada, who left acme, never signs in again: the next
-/// listing pass removes acme's rows, on a host with up to five orgs (where
-/// nothing else is listed) and on a busier one. globex, which has an
-/// installation, keeps her: listed on the busy host, untouched on the
-/// small one.
+/// listing pass removes acme's rows, on a host with few orgs and on a busier
+/// one. globex, which has an installation and lists her, keeps her.
 #[tokio::test]
 async fn a_listing_pass_drops_the_rows_of_an_org_whose_app_is_not_installed() {
-    for (n, listed) in [(2, 0), (6, 5)] {
+    for (n, listed) in [(2, 1), (6, 5)] {
         let f = forge().await;
         let (app, listing, db) =
             served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, n)).await;

@@ -12,6 +12,7 @@ use scarab_identity::{
     SignInRecord,
 };
 
+use super::refuse_removed;
 use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
 use crate::{identity_err, PostgresDb};
 
@@ -25,7 +26,10 @@ async fn insert(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Resul
 }
 
 /// [`insert`], in a transaction whose lock timeout is set.
-async fn append(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Result<(), sqlx::Error> {
+pub(super) async fn append(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &SignInRecord,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sign_ins
              (at, kind, principal_id, provider, login_kind, reason, count, session_hash,
@@ -70,7 +74,8 @@ async fn append_or_log(
     }
 }
 
-/// Store `session`, and its row in the log.
+/// Store `session`, and its row in the log. Refused for a person whose access
+/// was removed since they were looked up.
 pub(super) async fn start_session(
     pool: &PgPool,
     session: &Session,
@@ -79,6 +84,7 @@ pub(super) async fn start_session(
     let principal = serde_json::to_value(&session.principal)
         .map_err(|e| IdentityError::Issuance(e.to_string()))?;
     let mut tx = pool.begin().await.map_err(identity_err)?;
+    refuse_removed(&mut tx, &[&session.principal.subject]).await?;
     sqlx::query(
         "INSERT INTO sessions (id, principal, csrf, expires_at, created_at, login_kind)
          VALUES ($1, $2, $3, $4, $5, $6)

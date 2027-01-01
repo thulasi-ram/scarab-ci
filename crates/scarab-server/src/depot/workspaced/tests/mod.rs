@@ -594,6 +594,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         plugins: crate::base::config::PluginsConfig::off(),
         step_up: crate::base::config::StepUpMode::Off,
         sign_in_reads: Default::default(),
+        credential_limits: Default::default(),
         oauth_server: None,
         event_webhook: None,
     }

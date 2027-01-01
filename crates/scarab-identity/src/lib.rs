@@ -965,6 +965,10 @@ pub struct PrincipalRecord {
     /// A person, or a service account (ADR-0110 §2).
     #[serde(default)]
     pub kind: PrincipalKind,
+    /// When an install-wide Owner removed the person's access (ADR-0111 §3).
+    /// While set they cannot sign in, and nothing of theirs works.
+    #[serde(default)]
+    pub removed_at: Option<i64>,
 }
 
 /// A Principal as a search returns it (ADR-0069 §3): enough for an admin to
@@ -1475,6 +1479,14 @@ pub enum IdentityError {
     /// with. Carries the provider id.
     #[error("`{0}` is link-only: nobody signs in with it")]
     LinkOnly(String),
+    /// An install-wide Owner removed the person's access: they cannot sign in,
+    /// and no credential is made for them.
+    #[error("your access to this Scarab was removed; ask an owner to restore it")]
+    AccessRemoved,
+    /// Another change held what this one needs for longer than it waits.
+    /// Nothing was written.
+    #[error("another change to the same person or org is being made; nothing was changed, try again in a moment")]
+    Busy,
 }
 
 /// Inbound login via OAuth / OIDC.

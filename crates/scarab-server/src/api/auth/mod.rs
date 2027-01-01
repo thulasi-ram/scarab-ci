@@ -1,5 +1,6 @@
 //! Sign-in, identities, roles and API tokens.
 
+pub mod access;
 pub mod all_orgs;
 pub mod end_sessions;
 pub mod identities;

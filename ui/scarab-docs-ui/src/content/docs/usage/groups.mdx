@@ -115,7 +115,7 @@ an approval gate, and the end of a wait timer, checks that the approvals still m
 the members of that moment. If they do not, the Step or the gate fails and says to rerun the gate.
 A Step that is already running goes on, and keeps its cloud identity.
 
-When someone leaves the org, Scarab takes them out of its groups
+When someone leaves the org, or an owner [removes their access](/scarab-ci/usage/access-reviews/#remove-a-person), Scarab takes them out of its groups
 and records it in the org's security log as `left_org.group_member_removed`. If they come back, an
 admin adds them again.
 

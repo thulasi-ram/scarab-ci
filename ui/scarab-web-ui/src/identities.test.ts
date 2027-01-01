@@ -9,6 +9,7 @@ import {
   linkNotice,
   linkable,
   loginChoices,
+  signInRefusal,
   memberHref,
   memberRepoRoles,
   memberRows,
@@ -49,6 +50,13 @@ describe("grantableRoles", () => {
   it("leaves out owner while the viewer's own role is not known", () => {
     expect(grantableRoles([undefined])).toEqual(["viewer", "member", "admin"]);
   });
+});
+
+// Kills: a removed person sent round the login again with no word why.
+it("a sign-in refused because the person was removed says so, and nothing else does", () => {
+  expect(signInRefusal("?sign_in=access_removed")).toContain("removed");
+  expect(signInRefusal("?sign_in=x")).toBeNull();
+  expect(signInRefusal("")).toBeNull();
 });
 
 describe("loginChoices", () => {

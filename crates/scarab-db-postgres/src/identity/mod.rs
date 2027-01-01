@@ -2,6 +2,8 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// Ending a person's access to the whole install, and giving it back.
+pub(crate) mod access;
 /// Deletes the sessions and the API tokens that ended, and old mint keys.
 mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
@@ -18,15 +20,9 @@ mod leak_checks;
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 pub(crate) mod oauth;
-/// `DelegatedCallStore` (ADR-0086 §3, §4): PluginApi's handles and its
-/// journal of delegated calls.
-mod plugin_delegated_calls;
-/// `PluginEndpointAddressStore` (ADR-0102): the readable addresses of Plugin
-/// endpoints.
-mod plugin_endpoint_addresses;
-/// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
-/// page in a frame with.
-mod plugin_frame_sessions;
+/// What the plugin endpoints keep: calls made for a person, the addresses
+/// plugins are reached at, and the sessions of their pages.
+mod plugins;
 /// `RbacStore`: the roles people hold in an org, in a repository and on all
 /// orgs (ADR-0111).
 mod roles;
@@ -77,7 +73,10 @@ impl scarab_identity::SessionStore for PostgresDb {
         id: &str,
     ) -> Result<Option<scarab_identity::Session>, scarab_identity::IdentityError> {
         let row = sqlx::query(
-            "SELECT principal, csrf, expires_at, created_at, login_kind FROM sessions WHERE id = $1",
+            "SELECT principal, csrf, expires_at, created_at, login_kind FROM sessions
+              WHERE id = $1 AND NOT EXISTS (
+                    SELECT 1 FROM principals p
+                     WHERE p.id = principal->>'subject' AND p.removed_at IS NOT NULL)",
         )
         .bind(scarab_identity::session_id_hash(id))
         .fetch_optional(self.pool())
@@ -100,11 +99,16 @@ impl scarab_identity::SessionStore for PostgresDb {
         &self,
         id_hash: &str,
     ) -> Result<Option<scarab_identity::SessionBinding>, scarab_identity::IdentityError> {
-        let row = sqlx::query("SELECT principal, expires_at FROM sessions WHERE id = $1")
-            .bind(id_hash)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        let row = sqlx::query(
+            "SELECT principal, expires_at FROM sessions
+              WHERE id = $1 AND NOT EXISTS (
+                    SELECT 1 FROM principals p
+                     WHERE p.id = principal->>'subject' AND p.removed_at IS NOT NULL)",
+        )
+        .bind(id_hash)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
         let Some(row) = row else { return Ok(None) };
         Ok(Some(scarab_identity::SessionBinding {
             principal: stored_principal(&row)?,
@@ -136,6 +140,26 @@ impl scarab_identity::SessionStore for PostgresDb {
 // ---------------------------------------------------------------------------
 // What `roles` and the operator grant share.
 // ---------------------------------------------------------------------------
+
+/// Refuse with [`scarab_identity::IdentityError::AccessRemoved`] when any of `principals` was
+/// removed, and hold off a removal of each until the transaction ends. An id
+/// with no record is nobody's that could have been removed.
+pub(crate) async fn refuse_removed(
+    conn: &mut sqlx::PgConnection,
+    principals: &[&str],
+) -> Result<(), scarab_identity::IdentityError> {
+    let removed: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT removed_at FROM principals WHERE id = ANY($1) ORDER BY id FOR SHARE",
+    )
+    .bind(principals)
+    .fetch_all(conn)
+    .await
+    .map_err(identity_err)?;
+    if removed.iter().any(Option::is_some) {
+        return Err(scarab_identity::IdentityError::AccessRemoved);
+    }
+    Ok(())
+}
 
 /// Holds the transaction's lock on `org`'s native role changes until it
 /// ends, so whether a change leaves the Org an Owner is decided on rows no
@@ -176,6 +200,7 @@ impl PostgresDb {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         // It takes turns with the changes people make to the Org's roles.
         lock_org_roles(&mut tx, org).await?;
+        refuse_removed(&mut tx, &[&binding.subject]).await?;
         insert_security_event(&mut *tx, event)
             .await
             .map_err(identity_err)?;
@@ -269,7 +294,9 @@ fn api_token_from_row(r: &sqlx::postgres::PgRow) -> Option<scarab_identity::ApiT
 const MAX_PRINCIPAL_SUFFIX: u32 = 10_000;
 
 /// The columns [`principal_from_row`] reads.
-const PRINCIPAL_COLS: &str = "id, handle, display_name, created_at, claimed_at, merged_into, kind";
+const PRINCIPAL_COLS: &str =
+    "id, handle, display_name, created_at, claimed_at, merged_into, kind, \
+                              removed_at";
 
 fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRecord {
     scarab_identity::PrincipalRecord {
@@ -280,7 +307,45 @@ fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRe
         claimed_at: r.get("claimed_at"),
         merged_into: r.get("merged_into"),
         kind: PrincipalKind::parse(&r.get::<String, _>("kind")),
+        removed_at: r.get("removed_at"),
     }
+}
+
+/// Lock what a merge of `from` into `into` writes before any other row, in the
+/// order of [`access`]: the roles of the orgs `from` is in, which it answers,
+/// and both Principals. Refused when either was removed.
+async fn lock_for_merge(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    from: &str,
+    into: &str,
+) -> Result<Vec<String>, scarab_identity::IdentityError> {
+    let orgs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT org FROM rbac_bindings WHERE subject = $1 ORDER BY org",
+    )
+    .bind(from)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    for org in &orgs {
+        lock_org_roles(tx, org).await?;
+    }
+    // For update at once: the merge writes `from`, and a share lock raised
+    // later can wait for another link that holds one too.
+    let removed: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT removed_at FROM principals WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind([from, into])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    if removed.iter().any(Option::is_some) {
+        return Err(scarab_identity::IdentityError::Conflict(
+            "access to this Scarab was removed for the person who holds that account, so it \
+             cannot be linked; ask an owner"
+                .into(),
+        ));
+    }
+    Ok(orgs)
 }
 
 /// The `caller` of the security events an account link writes.
@@ -304,24 +369,16 @@ const IDENTITY_LINK_CALLER: &str = "server:identity_link";
 /// - **forge org memberships** of `from` move, the later `seen_at` kept;
 /// - `from` itself is marked `merged_into` and kept, so its id is never minted
 ///   again. History (event `by`, `approved_by`) is not rewritten.
+///
+/// `orgs` are those [`lock_for_merge`] locked.
 async fn merge_principal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     from: &str,
     into: &str,
+    orgs: &[String],
     now_ms: i64,
 ) -> Result<Vec<String>, scarab_identity::IdentityError> {
-    // The locks a role change takes, before any row's, in one order.
-    let orgs: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT org FROM rbac_bindings WHERE subject = $1 ORDER BY org",
-    )
-    .bind(from)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(identity_err)?;
-    for org in &orgs {
-        lock_org_roles(tx, org).await?;
-    }
-    let maintained = environment_maintainers::counted_before_link(tx, &orgs, from, into)
+    let maintained = environment_maintainers::counted_before_link(tx, orgs, from, into)
         .await
         .map_err(identity_err)?;
     let rows = sqlx::query(
@@ -570,16 +627,21 @@ impl PostgresDb {
         // between our lookup and our insert, our mint rolls back and the
         // second lookup finds theirs. Converging on ONE Principal is the point.
         for _ in 0..2 {
-            let pinned: Option<String> = sqlx::query_scalar(
-                "SELECT principal_id FROM principal_identities
-                 WHERE provider = $1 AND external_id = $2",
+            let pinned: Option<(String, bool)> = sqlx::query_as(
+                "SELECT i.principal_id, p.removed_at IS NOT NULL
+                 FROM principal_identities i JOIN principals p ON p.id = i.principal_id
+                 WHERE i.provider = $1 AND i.external_id = $2",
             )
             .bind(&identity.provider)
             .bind(&identity.external_id)
             .fetch_optional(self.pool())
             .await
             .map_err(identity_err)?;
-            if let Some(id) = pinned {
+            if let Some((id, removed)) = pinned {
+                // Nobody signs in as them, so nothing is refreshed.
+                if removed {
+                    return self.principal_required(&id).await;
+                }
                 if !claim {
                     sqlx::query(
                         "UPDATE principal_identities SET handle = $3
@@ -844,6 +906,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
         }
         let outcome = match holder {
             None => {
+                refuse_removed(&mut tx, &[principal]).await?;
                 sqlx::query(
                     "INSERT INTO principal_identities
                          (provider, external_id, principal_id, handle, email, email_verified,
@@ -863,6 +926,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
                 scarab_identity::LinkOutcome::Attached
             }
             Some(from) => {
+                let orgs = lock_for_merge(&mut tx, &from, principal).await?;
                 let held: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM principal_identities WHERE principal_id = $1",
                 )
@@ -902,7 +966,8 @@ impl scarab_identity::IdentityStore for PostgresDb {
                         from_handle,
                     });
                 }
-                let removed_passkeys = merge_principal(&mut tx, &from, principal, now_ms).await?;
+                let removed_passkeys =
+                    merge_principal(&mut tx, &from, principal, &orgs, now_ms).await?;
                 // The DELETE removed a passkey the check did not see (enrolled
                 // in between): the decision above was made without it, so
                 // nothing changes (git-bug 1a81c63).
@@ -1132,6 +1197,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
             "SELECT p.id, p.handle, p.display_name, p.claimed_at FROM principals p
              WHERE p.merged_into IS NULL
                AND p.kind = 'person'
+               AND p.removed_at IS NULL
                AND p.id = ANY($3)
                AND (p.handle ILIKE $1 || '%'
                     OR p.display_name ILIKE '%' || $1 || '%'
@@ -1344,15 +1410,22 @@ const API_TOKEN_COLS: &str = "id, name, owner_subject, scope_org, scope_project,
                               expires_at, created_by, created_at, last_used_at, use_count, \
                               revoked_at, kind, operations, audience, oauth_client";
 
+/// Whether the owner of a row of `api_tokens` may still act. A token is revoked
+/// when its owner is removed; this is for one that an older server made since.
+const OWNER_NOT_REMOVED: &str = "NOT EXISTS (SELECT 1 FROM principals p
+                                 WHERE p.id = owner_subject AND p.removed_at IS NOT NULL)";
+
 /// Insert `token` under `hash`. No upsert: a token id is minted fresh and a
 /// hash is unique by construction, so a conflict here means a CSPRNG collision
 /// or a bug — either way the right answer is to fail, not to overwrite a live
-/// credential's row with a different one.
+/// credential's row with a different one. Refused when its owner, or whoever
+/// made it, was removed.
 async fn insert_api_token(
-    db: impl sqlx::PgExecutor<'_>,
+    db: &mut sqlx::PgConnection,
     token: &scarab_identity::ApiToken,
     hash: &str,
 ) -> Result<(), scarab_identity::IdentityError> {
+    refuse_removed(&mut *db, &[&token.owner_subject, &token.created_by]).await?;
     let (org, project) = scope_cols(&token.scope);
     sqlx::query(
         "INSERT INTO api_tokens
@@ -1388,7 +1461,9 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         token: &scarab_identity::ApiToken,
         hash: &str,
     ) -> Result<(), scarab_identity::IdentityError> {
-        insert_api_token(self.pool(), token, hash).await
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        insert_api_token(&mut tx, token, hash).await?;
+        tx.commit().await.map_err(identity_err)
     }
 
     async fn put_keyed(
@@ -1400,7 +1475,7 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         // A second request with the key waits at the key's row for this
         // transaction to end.
-        insert_api_token(&mut *tx, token, hash).await?;
+        insert_api_token(&mut tx, token, hash).await?;
         let claimed = sqlx::query(
             "INSERT INTO api_token_mint_keys (mint_key, mint_request, token_id)
              VALUES ($1, $2, $3) ON CONFLICT (mint_key) DO NOTHING",
@@ -1491,10 +1566,11 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         // never finds it.
         let row = sqlx::query(&format!(
             "SELECT {API_TOKEN_COLS} FROM api_tokens
-              WHERE (token_hash = $1 AND operations IS NULL AND kind = 'issued'
-                     AND audience IS NULL)
-                 OR (token_hash = $2 AND (operations IS NOT NULL OR kind <> 'issued'
-                     OR audience IS NOT NULL))"
+              WHERE ((token_hash = $1 AND operations IS NULL AND kind = 'issued'
+                      AND audience IS NULL)
+                  OR (token_hash = $2 AND (operations IS NOT NULL OR kind <> 'issued'
+                      OR audience IS NOT NULL)))
+                AND {OWNER_NOT_REMOVED}"
         ))
         .bind(plain_hash)
         .bind(restricted_hash)
@@ -1509,7 +1585,7 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         id: &str,
     ) -> Result<Option<scarab_identity::ApiToken>, scarab_identity::IdentityError> {
         let row = sqlx::query(&format!(
-            "SELECT {API_TOKEN_COLS} FROM api_tokens WHERE id = $1"
+            "SELECT {API_TOKEN_COLS} FROM api_tokens WHERE id = $1 AND {OWNER_NOT_REMOVED}"
         ))
         .bind(id)
         .fetch_optional(self.pool())

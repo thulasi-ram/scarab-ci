@@ -31,7 +31,7 @@ When you mint a token you choose:
 - **Role ceiling**: Reader, Writer, Admin or Owner (see [Roles](#roles)), never higher than the role
   you hold in that scope. On every request the token gets the lower of its ceiling and the role you hold
   at that moment, so when your access is removed, your tokens lose it too.
-- **Lifetime**: 1 to 365 days. There is no token that never expires.
+- **Lifetime**: 1 to 365 days, or fewer where the server has [a lower limit](/scarab-ci/usage/access-reviews/#limit-how-long-tokens-and-sessions-last). There is no token that never expires.
 - **Operations** (optional): the operations the token may use, such as `run.read` and
   `step.logs.read`. Every other request it makes is refused with `403 operation_not_granted`. A
   token with no list may use every operation its role allows, as every token minted before 0.9
@@ -39,6 +39,7 @@ When you mint a token you choose:
 
 A token that expired or was revoked stays in the lists for 30 days, then Scarab deletes it.
 [Ending someone's sessions](/scarab-ci/get-started/deploy-helm/#ending-sessions) does not revoke their tokens.
+[Removing their access](/scarab-ci/usage/access-reviews/#remove-a-person) does.
 
 Minting needs a passkey confirmation each time, and a token cannot mint tokens. The plaintext is
 shown once, in the mint response. Scarab stores only its SHA-256, so a lost token is replaced,
@@ -169,6 +170,6 @@ calls it had not written yet.
 
 ## Not available yet
 
-An org policy that decides who may issue tokens, and which scopes and lifetimes they may choose,
+An org policy that decides who may issue tokens, and which scopes they may choose,
 is not built yet. Until it is, anyone with a role in an org or project, Readers included, may
-issue a token there up to that role, for up to 365 days.
+issue a token there up to that role, for as long as the server's limit allows.

@@ -30,10 +30,47 @@ pub(crate) async fn resolve_typed_subject(
     identities: Option<&dyn scarab_identity::IdentityStore>,
     subject: &str,
 ) -> Result<String, ApiError> {
+    let person = typed_person(identities, subject).await?;
+    person.refuse_removed()?;
+    Ok(person.id)
+}
+
+/// Who a typed subject names.
+pub(crate) struct TypedPerson {
+    pub id: String,
+    pub handle: String,
+    /// An install-wide Owner removed their access.
+    pub removed: bool,
+}
+
+impl TypedPerson {
+    /// 409 for a person whose access was removed: nothing new names them.
+    pub(crate) fn refuse_removed(&self) -> Result<(), ApiError> {
+        if self.removed {
+            return Err(ApiError::Conflict(format!(
+                "access to this Scarab was removed for `{}`; an owner can restore it under \
+                 Organization settings › Members › Removed people",
+                self.handle
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// [`resolve_typed_subject`] for a write that may name a removed person: one
+/// that takes something from them, or keeps an entry that is there.
+pub(crate) async fn typed_person(
+    identities: Option<&dyn scarab_identity::IdentityStore>,
+    subject: &str,
+) -> Result<TypedPerson, ApiError> {
     let Some(store) = identities else {
-        return Ok(subject.to_string());
+        return Ok(TypedPerson {
+            id: subject.to_string(),
+            handle: subject.to_string(),
+            removed: false,
+        });
     };
-    scarab_identity::resolve_principal(store, subject)
+    let found = scarab_identity::resolve_principal_record(store, subject)
         .await?
         .ok_or_else(|| {
             ApiError::BadRequest(format!(
@@ -41,7 +78,12 @@ pub(crate) async fn resolve_typed_subject(
                  from the forge (POST /v1/repos/{{org}}/{{repo}}/bindings/import), before \
                  a role or an approval can name them (ADR-0069)"
             ))
-        })
+        })?;
+    Ok(TypedPerson {
+        id: found.id,
+        handle: found.handle,
+        removed: found.removed_at.is_some(),
+    })
 }
 
 /// Build a [`SecretScope`] from the flat org/repo/environment selector
