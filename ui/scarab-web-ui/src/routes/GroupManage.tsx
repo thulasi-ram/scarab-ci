@@ -27,7 +27,7 @@ import { DetailRow, DetailRows } from "../components/DetailRows";
 import { Field, Input } from "../components/Field";
 import { UsedBy } from "../components/Groups";
 import Icon from "../components/Icon";
-import { PersonCell } from "../components/Members";
+import PersonCell from "../components/PersonCell";
 import Modal, { ModalMessage } from "../components/Modal";
 import Pill from "../components/Pill";
 import PrincipalSearch from "../components/PrincipalSearch";

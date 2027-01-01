@@ -47,8 +47,6 @@ import {
   type TokenSort,
 } from "../api/client";
 import {
-  DEFAULT_TOKEN_DAYS,
-  lifetimeError,
   mintableOrgs,
   operationChoices,
   operationsError,
@@ -68,7 +66,7 @@ import Modal, { ModalMessage, ModalSection } from "./Modal";
 import BusyButton, { useAction } from "./BusyButton";
 import { Checkbox, Field, Input, Select } from "./Field";
 import PageAction from "./PageAction";
-import { LifetimeField, OperationPicks, TokenSecret, TokenSecretActions } from "./TokenForm";
+import { createLifetime, LifetimeField, OperationPicks, TokenSecret, TokenSecretActions } from "./TokenForm";
 import { RevokeToken, TokenTable } from "./TokenTable";
 
 /** What the panel says when the server has no token store. */
@@ -271,7 +269,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
   // changed later.
   const [usedBy, setUsedBy] = createSignal<TokenUser | null>(null);
   const [role, setRole] = createSignal<TokenRole>("viewer");
-  const [days, setDays] = createSignal(DEFAULT_TOKEN_DAYS);
+  const lifetime = createLifetime();
   const [limited, setLimited] = createSignal(false);
   const [ops, setOps] = createSignal<string[]>([]);
   const [error, setError] = createSignal<string | null>(null);
@@ -302,7 +300,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
       .map((p) => p.project)
       .sort();
 
-  const lifetimeProblem = () => lifetimeError(days());
+  const lifetimeProblem = () => lifetime.error();
   const operationsProblem = () => operationsError(limited(), ops());
   const pickUser = (user: TokenUser) => {
     setUsedBy(user);
@@ -322,7 +320,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
       org: org().trim(),
       name: name().trim(),
       role: role(),
-      expires_in_days: days(),
+      expires_in_days: lifetime.days(),
       used_by: usedBy()!,
       ...(project() ? { project: project() } : {}),
       // Sorted: unticking and ticking one again asks for the same token.
@@ -459,7 +457,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
                   </For>
                 </Select>
               </Field>
-              <LifetimeField days={days()} onDays={setDays} />
+              <LifetimeField lifetime={lifetime} />
               <Field
                 label="Operations"
                 help={limited() ? "Every other request it makes is refused." : "Every operation its role allows."}

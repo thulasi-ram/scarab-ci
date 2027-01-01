@@ -76,7 +76,7 @@ import DisableRepository, { type DisableTarget } from "./DisableRepository";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Select } from "./Field";
 import PrincipalSearch from "./PrincipalSearch";
-import { PersonCell } from "./Members";
+import PersonCell from "./PersonCell";
 import CloudIdentities from "./CloudIdentities";
 import PolicyLists from "./PolicyLists";
 import SecretKeyList from "./SecretKeyList";

@@ -8,6 +8,7 @@ import {
   expiryLabel,
   isLive,
   lifetimeError,
+  lifetimePresets,
   MAX_TOKEN_DAYS,
   scopeLabel,
   sortTokens,
@@ -127,6 +128,15 @@ describe("lifetimeError", () => {
     expect(lifetimeError(1)).toBeNull();
     expect(lifetimeError(MAX_TOKEN_DAYS)).toBeNull();
     expect(lifetimeError(MAX_TOKEN_DAYS + 1)).toBeTruthy();
+  });
+
+  // Kills: a form that offers 365 days on a server that refuses more than 30.
+  it("goes up to what the server allows", () => {
+    expect(lifetimeError(30, 30)).toBeNull();
+    expect(lifetimeError(31, 30)).toContain("30 days");
+    expect(lifetimePresets(365)).toEqual([30, 90, 365]);
+    expect(lifetimePresets(60)).toEqual([30, 60]);
+    expect(lifetimePresets(7)).toEqual([7]);
   });
 
   it("rejects a fractional day", () => {

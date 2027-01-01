@@ -1,18 +1,29 @@
 // The parts every form that creates a token shares: how long it lives, the
 // operations it is limited to, and its value, which is shown once.
-import { createSignal, For } from "solid-js";
-import { lifetimeError, MAX_TOKEN_DAYS, type OperationChoice } from "../api-tokens";
+import { createResource, createSignal, For } from "solid-js";
+import { aboutServer } from "../api/client";
+import { DEFAULT_TOKEN_DAYS, lifetimeError, lifetimePresets, MAX_TOKEN_DAYS, type OperationChoice } from "../api-tokens";
 import { Checkbox, Field, Input } from "./Field";
 import Icon from "./Icon";
 
+/** How many days the new token lives, and the most this server allows. */
+export function createLifetime() {
+  const [about] = createResource(() => aboutServer().catch(() => null));
+  const [picked, setDays] = createSignal<number | null>(null);
+  const most = () => about()?.max_token_days ?? MAX_TOKEN_DAYS;
+  const days = () => picked() ?? Math.min(DEFAULT_TOKEN_DAYS, most());
+  return { days, setDays, most, error: () => lifetimeError(days(), most()) };
+}
+
 /** How many days the token lives. */
-export function LifetimeField(props: { days: number; onDays: (days: number) => void }) {
+export function LifetimeField(props: { lifetime: ReturnType<typeof createLifetime> }) {
+  const { days, setDays, most, error } = props.lifetime;
   return (
     <Field
       label="Expires in"
       required
-      help={`1 to ${MAX_TOKEN_DAYS} days.`}
-      error={lifetimeError(props.days)}
+      help={`1 to ${most()} days.`}
+      error={error()}
     >
       <div class="tok-life">
         <Input
@@ -20,16 +31,16 @@ export function LifetimeField(props: { days: number; onDays: (days: number) => v
           class="tok-days"
           inputmode="numeric"
           suffix="days"
-          value={String(props.days)}
-          onValue={(v) => props.onDays(Number(v))}
+          value={String(days())}
+          onValue={(v) => setDays(Number(v))}
         />
-        <For each={[30, 90, 365]}>
+        <For each={lifetimePresets(most())}>
           {(d) => (
             <button
               class="btn btn-ghost btn-sm"
               type="button"
-              classList={{ "tok-preset-on": props.days === d }}
-              onClick={() => props.onDays(d)}
+              classList={{ "tok-preset-on": days() === d }}
+              onClick={() => setDays(d)}
             >
               {d}d
             </button>

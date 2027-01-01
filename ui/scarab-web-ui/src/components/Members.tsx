@@ -21,7 +21,9 @@
 // A switch above the table (`?view=signed-in`) shows instead the people who
 // signed in and opened this org in the last 90 days and hold no role in it,
 // newest first, each with when they last opened it and Grant role. The Grant
-// role dialog's picker offers the same people first.
+// role dialog's picker offers the same people first. An owner of the server
+// has a third view, the people whose access was removed (`?view=removed`).
+// Download access review saves who has access to the org as a CSV file.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A, useSearchParams } from "@solidjs/router";
 import { grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
@@ -38,21 +40,25 @@ import {
   type SuggestedPerson,
 } from "../identities";
 import { me } from "../session";
+import AccessReviewDownload from "./AccessReviewDownload";
 import Icon from "./Icon";
-import Chips from "./Chips";
 import BusyButton, { useAction } from "./BusyButton";
 import { RowAction } from "./DetailRows";
 import Modal, { ModalMessage } from "./Modal";
 import PageAction from "./PageAction";
 import { Checkbox, Field, Select } from "./Field";
 import PrincipalSearch from "./PrincipalSearch";
+import PersonCell from "./PersonCell";
 import Pill from "./Pill";
+import RemovedPeople from "./RemovedPeople";
 
 type Person = { id: string; handle: string };
 
 export default function Members(props: { org: string }) {
   const [search, setSearch] = useSearchParams<{ view?: string }>();
   const signedIn = () => search.view === "signed-in";
+  const removed = () => search.view === "removed" && me()?.global_admin === true;
+  const listed = () => !signedIn() && !removed();
   const [members, { refetch }] = createResource(() => listMembers(props.org));
   const [visitors, { refetch: refetchVisitors }] = createResource(() => listVisitors(props.org));
   // `true` = the dialog with no one picked; a person = Grant role from their row.
@@ -84,6 +90,7 @@ export default function Members(props: { org: string }) {
     <>
       <Show when={available()}>
         <PageAction>
+          <AccessReviewDownload org={props.org} label="Download access review" />
           <button class="btn btn-primary btn-sm" onClick={() => setGranting(true)}>
             <Icon icon="plus" size={14} /> Grant role
           </button>
@@ -95,8 +102,8 @@ export default function Members(props: { org: string }) {
             type="button"
             role="tab"
             class="mem-switch-opt"
-            classList={{ on: !signedIn() }}
-            aria-selected={!signedIn()}
+            classList={{ on: listed() }}
+            aria-selected={listed()}
             onClick={() => setSearch({ view: undefined })}
           >
             Members <span class="tok-count">{memberCount()}</span>
@@ -111,8 +118,20 @@ export default function Members(props: { org: string }) {
           >
             Signed in, no role <span class="tok-count">{visitorCount()}</span>
           </button>
+          <Show when={me()?.global_admin}>
+            <button
+              type="button"
+              role="tab"
+              class="mem-switch-opt"
+              classList={{ on: removed() }}
+              aria-selected={removed()}
+              onClick={() => setSearch({ view: "removed" })}
+            >
+              Removed people
+            </button>
+          </Show>
         </div>
-        <Show when={!signedIn() && forgeColumn()}>
+        <Show when={listed() && forgeColumn()}>
           <Checkbox
             checked={noForge()}
             onChecked={setNoForge}
@@ -122,6 +141,9 @@ export default function Members(props: { org: string }) {
               </span>
             }
           />
+        </Show>
+        <Show when={removed()}>
+          <AccessReviewDownload org={null} label="Download review of every org" />
         </Show>
       </div>
       <div class="panel">
@@ -144,7 +166,11 @@ export default function Members(props: { org: string }) {
             />
           </Show>
 
-          <Show when={!signedIn()}>
+          <Show when={removed()}>
+            <RemovedPeople org={props.org} />
+          </Show>
+
+          <Show when={listed()}>
             <Show when={!members.loading || members()} fallback={<p class="empty">loading…</p>}>
               <Show
                 when={members.error || members() !== null}
@@ -462,36 +488,5 @@ function SignedInPeople(props: {
         </Show>
       </Show>
     </Show>
-  );
-}
-
-const NOT_SIGNED_IN = [
-  {
-    label: "not signed in yet",
-    tone: "muted" as const,
-    title: "Imported from the forge; becomes theirs when they sign in with that forge account",
-  },
-];
-
-/** A person in a table cell: their name (a link to `href` when given), the
- *  handle people type, and "not signed in yet" for a user a forge
- *  re-sync created. Members and a repository's Access both use it. */
-export function PersonCell(props: { display: string; handle: string; pending: boolean; href?: string }) {
-  return (
-    <>
-      <span class="person-line">
-        <Show when={props.href} fallback={<span class="person-name">{props.display}</span>}>
-          {(href) => (
-            <A class="person-name oenv-link" href={href()}>
-              {props.display}
-            </A>
-          )}
-        </Show>
-        <Show when={props.pending}>
-          <Chips chips={NOT_SIGNED_IN} />
-        </Show>
-      </span>
-      <span class="person-id mono">{props.handle}</span>
-    </>
   );
 }

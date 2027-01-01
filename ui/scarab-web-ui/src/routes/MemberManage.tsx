@@ -10,8 +10,9 @@
 // role gets the same page, with Grant role. The roles offered go up to the
 // viewer's own; a role above it is shown and cannot be changed here. A global
 // administrator can also sign the person out everywhere (for oneself that is
-// on Account › Security), and give or take a role on all orgs; an org admin
-// sees that role and cannot change it.
+// on Account › Security), give or take a role on all orgs, and remove the
+// person from the whole server or restore them; an org admin sees the role on
+// all orgs and cannot change it.
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { endSessionsOf, getMember, giveAllOrgsRole, grantRole, revokeRole, takeAllOrgsRole } from "../api/client";
@@ -24,6 +25,7 @@ import BusyButton, { useAction } from "../components/BusyButton";
 import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
 import { DetailRow, DetailRows } from "../components/DetailRows";
 import { Select } from "../components/Field";
+import PersonAccessRow from "../components/PersonAccess";
 import Pill from "../components/Pill";
 import { Section } from "../components/Section";
 
@@ -240,6 +242,9 @@ function Member(props: {
           </DetailRow>
           <Show when={r().allOrgsRole || (me()?.global_admin && !r().pending)}>
             <AllOrgsRole row={r()} onChanged={props.onChanged} />
+          </Show>
+          <Show when={me()?.global_admin}>
+            <PersonAccessRow id={r().id} display={r().display} onChanged={props.onChanged} />
           </Show>
         </DetailRows>
       </div>

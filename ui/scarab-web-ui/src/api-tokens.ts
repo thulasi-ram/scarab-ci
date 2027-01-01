@@ -89,15 +89,20 @@ export function sortTokens<T extends TokenLike>(tokens: readonly T[], now: numbe
   );
 }
 
-/** The longest lifetime the server will mint (`MAX_API_TOKEN_DAYS`). Mirrored
- * here so the form can refuse locally with the same number the 400 would quote;
- * the server remains the one that enforces it. */
+/** The longest lifetime any server will mint. A server may allow less: it says
+ * so in `/v1/about` (`max_token_days`), and refuses more. */
 export const MAX_TOKEN_DAYS = 365;
 
 /** The lifetime a token gets unless someone says otherwise. A quarter: long
  * enough that rotating is not a weekly chore, short enough that an abandoned
  * credential dies on its own. */
 export const DEFAULT_TOKEN_DAYS = 90;
+
+/** The lifetimes the form offers with one press, on a server that allows
+ * `most` days. */
+export function lifetimePresets(most: number): number[] {
+  return [...new Set([30, 90, 365].map((d) => Math.min(d, most)))];
+}
 
 /**
  * Why this lifetime cannot be minted, or `null` if it can.
@@ -106,10 +111,10 @@ export const DEFAULT_TOKEN_DAYS = 90;
  * records what a credential with no verb and no expiry cost this repo once, and
  * the server makes both fields required so that shape cannot be minted twice.
  */
-export function lifetimeError(days: number): string | null {
+export function lifetimeError(days: number, most = MAX_TOKEN_DAYS): string | null {
   if (!Number.isInteger(days)) return "Lifetime must be a whole number of days.";
   if (days < 1) return "A token must expire — there is no unlimited lifetime.";
-  if (days > MAX_TOKEN_DAYS) return `The longest a token may live is ${MAX_TOKEN_DAYS} days.`;
+  if (days > most) return `The longest a token may live is ${most} ${most === 1 ? "day" : "days"}.`;
   return null;
 }
 

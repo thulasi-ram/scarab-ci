@@ -262,6 +262,64 @@ export async function takeAllOrgsRole(id: string): Promise<void> {
   if (!response.ok) throw new Error(errorText(error) || `could not take the role (${response.status})`);
 }
 
+/** What a person has across the server, and why they cannot be removed if
+ * they cannot (`GET /v1/principals/{id}/access`); for an owner of the server. */
+export type PersonAccess = components["schemas"]["PersonAccessDto"];
+/** A list that names a person. */
+export type NamedIn = components["schemas"]["NamedInDto"];
+/** What a removal ended, and the lists that still name the person. */
+export type AccessRemoved = components["schemas"]["AccessRemovedDto"];
+export type RemovedPerson = components["schemas"]["RemovedPersonDto"];
+
+export async function personAccess(id: string): Promise<PersonAccess> {
+  const { data, error, response } = await api.GET("/v1/principals/{id}/access", {
+    params: { path: { id } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not read their access (${response.status})`);
+  return data;
+}
+
+/** End a person's access to the whole server
+ * (`DELETE /v1/principals/{id}/access`); asks for a passkey. Sent again it
+ * finishes what a first one left. */
+export async function removePerson(id: string): Promise<AccessRemoved> {
+  const { data, error, response } = await api.DELETE("/v1/principals/{id}/access", {
+    params: { path: { id } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not remove their access (${response.status})`);
+  return data;
+}
+
+/** Let a removed person sign in again, with no role
+ * (`POST /v1/principals/{id}/access/restore`); asks for a passkey. */
+export async function restorePerson(id: string): Promise<void> {
+  const { error, response } = await api.POST("/v1/principals/{id}/access/restore", {
+    params: { path: { id } },
+  });
+  if (!response.ok) throw new Error(errorText(error) || `could not restore their access (${response.status})`);
+}
+
+/** Everyone whose access was removed (`GET /v1/removed-people`). */
+export async function removedPeople(): Promise<RemovedPerson[]> {
+  const { data, error, response } = await api.GET("/v1/removed-people");
+  if (error || !data) throw new Error(errorText(error) || `could not load the removed people (${response.status})`);
+  return data;
+}
+
+/** The address of an access review: of one org, or of the whole server. */
+export function accessReviewPath(org: string | null, format: "csv" | "json"): string {
+  const q = new URLSearchParams(org === null ? { format } : { org, format });
+  return `/v1/access-review?${q}`;
+}
+
+/** Who has access to `org`, or to the whole server with `null`, as the CSV
+ * file the server names (`GET /v1/access-review`). */
+export async function accessReviewCsv(org: string | null): Promise<{ name: string; file: Blob }> {
+  const res = await send(accessReviewPath(org, "csv"), "GET");
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
+  return { name: name ?? "scarab-access.csv", file: await res.blob() };
+}
+
 /** One row of an org's Members list (`GET /v1/orgs/{org}/members`): a
  * person who holds a role in the org, or whom the forge listed as a member
  * of an account the org's connections serve when they last signed in, with
