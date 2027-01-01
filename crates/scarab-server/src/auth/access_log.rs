@@ -17,8 +17,8 @@
 //!   counted.
 //! - The query string is never in it: a handler that reads a name from it
 //!   passes that one value. No header is in it but the request's id.
-//! - An email address is never in it, and a Principal's id can be one
-//!   (`oidc:amy@example.com`): [`without_addresses`].
+//! - An email address is not in it in clear, and a Principal's id can hold one
+//!   (`oidc:amy@example.com`): [`hashing_parts`].
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -159,7 +159,10 @@ fn write(read: &SensitiveRead, noted: Noted, status: StatusCode) {
         named.map(|(_, value)| value.clone())
     };
     let cut = |value: Option<String>, most: usize| {
-        value.map(|v| without_addresses(&v).chars().take(most).collect::<String>())
+        value.map(|v| {
+            let v = hashing_parts(&v, has_address);
+            v.chars().take(most).collect::<String>()
+        })
     };
     let name = |value: Option<String>| cut(value, MAX_NAME_CHARS);
     let org = name(noted.org.or_else(|| param(&["org"])));
@@ -168,6 +171,8 @@ fn write(read: &SensitiveRead, noted: Noted, status: StatusCode) {
     let step = name(noted.step.or_else(|| param(&["step"])));
     let attempt = name(noted.attempt);
     let object = name(noted.object.or_else(|| param(&["name", "service"])));
+    // No version is in a Principal's id, so any `@` is an address's.
+    let principal = principal.map(|id| hashing_parts(&id, |part| part.contains('@')));
     let principal = name(principal);
     let request_id = cut(read.request_id.clone(), MAX_REQUEST_ID_CHARS);
     // Outside the request's span while the line is written: the formatter adds
@@ -196,13 +201,15 @@ fn write(read: &SensitiveRead, noted: Noted, status: StatusCode) {
     span.with_subscriber(|(id, log)| log.enter(id));
 }
 
-/// `text` with each part between slashes that holds an email address replaced
-/// by `<address:…>`: the first 12 hex digits of the part's SHA-256. Two people
-/// stay two, and whoever knows an id can find its lines.
-fn without_addresses(text: &str) -> String {
+/// `text` with each part between slashes that `is_address` says is an email
+/// address replaced by `<address:…>`: the first 12 hex digits of the part's
+/// SHA-256. Two people stay two, and whoever knows an id can find its lines. It
+/// keeps an address from being read in passing and from no more: whoever has a
+/// list of addresses can try each.
+fn hashing_parts(text: &str, is_address: impl Fn(&str) -> bool) -> String {
     let parts: Vec<String> = text
         .split('/')
-        .map(|part| match has_address(part) {
+        .map(|part| match is_address(part) {
             true => format!(
                 "<address:{}>",
                 &scarab_storage::sha256_hex(part.as_bytes())[..12]
@@ -214,12 +221,18 @@ fn without_addresses(text: &str) -> String {
 }
 
 /// Is there an `@` with a domain after it? A package's version
-/// (`left-pad@1.3.0.tgz`) is not one.
+/// (`left-pad@1.3.0.tgz`) is not one: it starts with two numbers, where a domain
+/// can start with one (`163.com`).
 fn has_address(part: &str) -> bool {
     part.match_indices('@').any(|(at, _)| {
         let domain = &part[at + 1..];
-        let version = domain.trim_start_matches(|c: char| c.is_ascii_digit());
-        let is_version = version.len() < domain.len() && version.starts_with('.');
+        let mut labels = domain.split('.');
+        let first = labels.next().unwrap_or_default();
+        let is_version = !first.is_empty()
+            && first.bytes().all(|b| b.is_ascii_digit())
+            && labels
+                .next()
+                .is_some_and(|second| second.starts_with(|c: char| c.is_ascii_digit()));
         domain.contains('.') && !is_version
     })
 }

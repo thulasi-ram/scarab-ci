@@ -192,8 +192,7 @@ async fn refused_unauthenticated(h: &Harness) -> u64 {
 }
 
 /// Kills: the request's URI in a line, its own or the one of the request's
-/// span; a line break in a file's name that
-/// makes a second line; the email address that an OIDC login's Principal id
+/// span; a line break in a file's name that makes a second line; the email address that an OIDC login's Principal id
 /// can be, or that a file is named after.
 #[tokio::test]
 async fn a_line_holds_no_query_and_no_secret() {
@@ -221,11 +220,37 @@ async fn a_line_holds_no_query_and_no_secret() {
         let principal = wrote[0]["fields"]["principal"].as_str().unwrap();
         assert!(principal.starts_with("<address:"), "{text}");
     }
-    let uri = "/v1/runs/r1/artifacts/mail/bob@example.com.txt";
-    open(&h, cookie_req("GET", uri, None, &amy)).await;
-    let line = lines.take_lines()[0].to_string();
-    assert!(line.contains("mail/<address:"), "{line}");
-    assert!(!line.contains("bob@"), "{line}");
+    // A domain can start with a number, as a version does.
+    for (id, file) in [
+        ("oidc:amy@163.com", "bob@example.com.txt"),
+        ("oidc:amy@1.2", "bob@163.com"),
+    ] {
+        let amy = h.browser_session(owner(id)).await;
+        let uri = format!("/v1/runs/r1/artifacts/mail/{file}");
+        open(&h, cookie_req("GET", &uri, None, &amy)).await;
+        let line = lines.take_lines()[0].to_string();
+        assert!(line.contains("mail/<address:"), "{line}");
+        assert!(line.contains(r#""principal":"<address:"#), "{line}");
+        assert!(!line.contains("bob@") && !line.contains("amy@"), "{line}");
+    }
+}
+
+/// Kills: a HEAD that is answered like the GET of its route, and leaves no line.
+#[tokio::test]
+async fn a_head_of_a_sensitive_route_has_its_line() {
+    let (lines, _guard) = Lines::catch();
+    let h = harness(AccessLog::Sensitive).await;
+    let amy = h.browser_session(owner("amy")).await;
+    let uri = "/v1/runs/r1/artifacts";
+    assert_eq!(
+        open(&h, cookie_req("HEAD", uri, None, &amy)).await,
+        StatusCode::OK
+    );
+    let wrote = lines.take();
+    assert_eq!(wrote.len(), 1, "{wrote:?}");
+    assert_eq!(wrote[0]["method"], "HEAD");
+    assert_eq!(wrote[0]["op"], "run.artifacts.read");
+    assert_eq!(wrote[0]["principal"], "amy");
 }
 
 /// Kills: a stream opened again after a drop that looks like another reader.
