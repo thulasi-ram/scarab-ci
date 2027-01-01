@@ -891,9 +891,21 @@ async fn requests_past_the_connection_s_limit_are_429_before_any_read() {
     h.finish().await;
 }
 
+/// `scarab_plugin_journal_lost_total`, as this process shows it.
+fn journal_lost() -> u64 {
+    let mut out = String::new();
+    scarab_server::metrics::render(&mut out);
+    let value = out
+        .lines()
+        .find_map(|l| l.strip_prefix("scarab_plugin_journal_lost_total "));
+    value.expect("the counter is there").parse().unwrap()
+}
+
 /// With the journal writer stuck (its table locked) the queue fills, and
 /// the broker refuses to forward rather than forward what it cannot journal
 /// — and every request it did forward is on record once the writer moves.
+/// A request it refuses meanwhile has no row, and is counted.
+/// Kills: a refusal dropped for want of room, and counted nowhere.
 #[tokio::test]
 async fn a_full_journal_refuses_to_forward_and_nothing_forwarded_goes_unjournaled() {
     let Some(h) = harness_with(|st| st.with_broker_journal_queue(4)).await else {
@@ -912,8 +924,10 @@ async fn a_full_journal_refuses_to_forward_and_nothing_forwarded_goes_unjournale
     let mut refused = false;
     for _ in 0..32 {
         let before = up.seen().len();
+        let lost = journal_lost();
         let (status, headers, _) = send(&h.broker, plugin_get(&token, "/api/version")).await;
         if status == StatusCode::SERVICE_UNAVAILABLE {
+            assert!(journal_lost() > lost, "the 503 is not counted");
             assert!(headers.get("retry-after").is_some());
             assert_eq!(up.seen().len(), before, "a 503 reached the upstream");
             refused = true;
@@ -923,6 +937,10 @@ async fn a_full_journal_refuses_to_forward_and_nothing_forwarded_goes_unjournale
         forwarded += 1;
     }
     assert!(refused, "the journal queue never filled");
+    let lost = journal_lost();
+    let (status, _, _) = send(&h.broker, plugin_get(&token, "/no/such/rule")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(journal_lost() > lost, "the refusal is not counted");
     assert_eq!(up.seen().len(), forwarded);
     lock.rollback().await.unwrap();
 

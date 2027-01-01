@@ -405,7 +405,7 @@ scarab_security_events_lost_total {}
 # HELP scarab_sign_in_records_lost_total Sign-ins, sign-outs and refused sign-ins the sign-in log did not take.
 # TYPE scarab_sign_in_records_lost_total counter
 scarab_sign_in_records_lost_total {}
-# HELP scarab_plugin_journal_lost_total Calls by and for plugins whose record was not written to a journal.
+# HELP scarab_plugin_journal_lost_total Records of what plugins called, or were refused, that were not written to a journal.
 # TYPE scarab_plugin_journal_lost_total counter
 scarab_plugin_journal_lost_total {}
 # HELP scarab_access_refused_unauthenticated_total Sensitive reads refused for want of a valid credential. Counted while SCARAB_ACCESS_LOG is sensitive.

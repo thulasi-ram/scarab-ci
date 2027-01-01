@@ -80,13 +80,16 @@ pub(crate) async fn record_change(
     match append_within_lock_timeout(&mut savepoint, event).await {
         Ok(_) => savepoint.commit().await,
         Err(e) => {
+            // When this fails too, the connection is gone and the change with
+            // it: nothing was done that has no event.
+            savepoint.rollback().await?;
             EventLog::Security.count_lost();
             tracing::error!(
                 error = %e,
                 event = %event.for_server_log(),
                 "a change is made and the security event log did not take its event"
             );
-            savepoint.rollback().await
+            Ok(())
         }
     }
 }

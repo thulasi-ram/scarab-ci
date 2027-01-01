@@ -62,6 +62,8 @@ async fn append_or_log(
     match insert(&mut savepoint, row).await {
         Ok(()) => savepoint.commit().await,
         Err(e) => {
+            // When this fails too, `tx` is gone: no session started or ended.
+            savepoint.rollback().await?;
             EventLog::SignIns.count_lost();
             tracing::error!(
                 error = %e,
@@ -71,7 +73,7 @@ async fn append_or_log(
                 at = row.at,
                 "the sign-in log did not take a row; the session itself is not affected"
             );
-            savepoint.rollback().await
+            Ok(())
         }
     }
 }

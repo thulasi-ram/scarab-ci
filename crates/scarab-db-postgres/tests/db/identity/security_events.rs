@@ -926,6 +926,33 @@ async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening(
     tdb.cleanup().await;
 }
 
+/// The connection dies at the append, as in a failover: the revoke answers with
+/// an error, nothing is revoked, and no event is counted as lost.
+/// Kills: the count, and the log's "a change is made", before the rollback to
+/// the savepoint is known to have worked.
+#[tokio::test]
+async fn a_change_that_dies_with_its_connection_counts_no_lost_event() {
+    let Some((tdb, db, bob)) = world().await else {
+        return;
+    };
+    for statement in [
+        "CREATE FUNCTION test_die_at_event() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$",
+        "CREATE TRIGGER test_die_at_event BEFORE INSERT ON org_security_events
+         FOR EACH ROW EXECUTE FUNCTION test_die_at_event()",
+    ] {
+        sqlx::query(statement).execute(&tdb.pool).await.unwrap();
+    }
+    let lost = EventLog::Security.lost();
+    let record = ChangeRecord::best_effort(change_of("token.revoke", "revoke"));
+    let died = run(&db, &bob, "token.revoke", Some(&record)).await;
+    assert!(died.is_err(), "{died:?}");
+    assert_eq!(EventLog::Security.lost(), lost, "nothing was revoked");
+    // It was not: this one revokes it.
+    assert!(run(&db, &bob, "token.revoke", None).await.unwrap());
+    tdb.cleanup().await;
+}
+
 /// While another session holds the log, a revoke answers without its event,
 /// and an append of the guard's fails instead of holding a connection.
 /// Kills: an append with no lock timeout.

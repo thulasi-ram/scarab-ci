@@ -62,7 +62,8 @@ impl EventLog {
     /// How many rows this process could not write while what they record was
     /// done. Whoever logs such an error counts it ([`count_lost`](Self::count_lost)).
     /// A change that is refused when its row cannot be written loses none, and a
-    /// process killed between the two counts nothing.
+    /// process killed between the two counts nothing. It is counted before the
+    /// transaction commits: a commit that then fails is counted too.
     pub fn lost(self) -> u64 {
         LOST[self as usize].load(Ordering::Relaxed)
     }
