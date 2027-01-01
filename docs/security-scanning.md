@@ -53,6 +53,46 @@ backlog (see the first report), and failing every PR on it would teach people
 to ignore the job. On a pull request, GitHub code scanning marks the alerts
 that PR adds, so new problems still show up in review.
 
+## The published images
+
+The scanners above read the checkout. `scripts/sec/image_scan.sh` runs Trivy on
+a built image, by digest and for both platforms: its Debian or Alpine packages,
+and the Rust crates that
+[cargo-auditable](https://github.com/rust-secure-code/cargo-auditable) lists in
+each binary. It fails on a **critical finding that has a fix**, and on an image
+it could not scan. Findings without a fix do not fail, because we could do
+nothing about them.
+
+| When | Where a failure shows | Is the image public by then? |
+|---|---|---|
+| a push to main (`image.yml`, job `scan`) | a warning on the run; `edge` is published | yes |
+| a `v*` tag (same job) | the `image` run of the tag is red | Only by digest and as `sha-<commit>`. No version tag, `latest`, chart or GitHub Release names it, and it is not signed |
+| Mondays, on the newest release (`image-scan.yml`) | the `image-scan` run is red, and GitHub mails the person who last edited its schedule | yes, since the release |
+
+The table of findings is in the run's job summary. `just check images <tag>` runs
+the same scan from your machine, and a manual run of `image-scan` takes a tag.
+
+To fix one: bump the base image or the crate, and release. An exemption goes in
+`.trivyignore.yaml`, with its reason.
+
+## Base images
+
+Each `FROM` in `docker/` names a tag and the digest of its multi-arch index, so a
+build gets the base we looked at and not the one pushed an hour ago. Dependabot
+opens a pull request for a newer digest or tag once a week, when it is at least
+14 days old (`.github/dependabot.yml`). The pull request builds the images.
+
+Two limits. A base that is rebuilt every week is often younger than 14 days when
+Dependabot looks, so its pin moves less often. And a fix in a base does not
+wait for Dependabot when the weekly scan reports it: take the digest from
+
+```sh
+docker buildx imagetools inspect debian:bookworm-slim --format '{{.Manifest.Digest}}'
+```
+
+and change every Dockerfile that names it. `docker/runtime` has to have the same
+Debian base as `docker/server`.
+
 ## Where to read the results
 
 - **The report.** Locally, `target/sec/report.html`. In CI, the
@@ -92,5 +132,8 @@ follow from the March 2026 Trivy incident, when an attacker moved 76 of
 `trivy-action`'s 77 tags to their own code (CVE-2026-33634): a tag can be
 moved, a hash cannot.
 
-To bump a scanner, pick a release at least two weeks old, change the version
+The same script pins Syft and cosign, which `image.yml` uses for the SBOMs and
+signatures of a release.
+
+To bump a tool, pick a release at least two weeks old, change the version
 and both hashes in `tools.sh`, and run `just check sec`.

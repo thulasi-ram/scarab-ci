@@ -1,18 +1,30 @@
 # The GitHub Release for a `v*` tag.
 #
 # The Release text is the tag's section of CHANGELOG.md, then the install
-# lines (scripts/changelog.py notes), then GitHub's list of merged pull
-# requests. The job fails before it creates anything when CHANGELOG.md has no
-# section for the tag. `just release <version>` runs the same extraction
-# before you tag (docs/RELEASING.md).
+# lines and the digest of every image and of the chart
+# (scripts/changelog.py notes), then GitHub's list of merged pull requests. The
+# SBOMs are its assets. `just release <version>` runs the same extraction before
+# you tag (docs/RELEASING.md).
 #
-# Tags only: no pull request runs this. One small job, standard-library
-# Python, no build.
+# image.yml calls this as its last job on a tag. The digests exist once its jobs
+# have pushed and signed, so `needs:` gives the order, and a release whose
+# images failed the scan or the build gets no Release. image.yml checks that
+# CHANGELOG.md has the section before it builds anything.
+#
+# One small job, standard-library Python, no build.
 name: release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      images:
+        description: 'JSON object, image name to manifest list digest'
+        required: true
+        type: string
+      chart:
+        description: Digest of the Helm chart
+        required: true
+        type: string
 
 # No token permissions by default; each job asks for what it uses.
 permissions: {}
@@ -34,20 +46,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # image.yml's `scan` job uploaded them in this same run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-*
+          path: sbom
+          merge-multiple: true
       - name: Test the changelog reader
         run: python3 -I scripts/test_changelog.py
-      - name: Write the release notes from CHANGELOG.md
+      - name: Write the release notes
+        env:
+          IMAGES: ${{ inputs.images }}
+          CHART: ${{ inputs.chart }}
         run: |
           set -euo pipefail
-          python3 -I scripts/changelog.py notes "$TAG" > release-notes.md
+          jq -n --argjson images "$IMAGES" --arg chart "$CHART" '{images: $images, chart: $chart}' > digests.json
+          python3 -I scripts/changelog.py notes "$TAG" digests.json > release-notes.md
           cat release-notes.md
       - name: Create the Release
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # scarab-server-linux-amd64.cdx.json -> scarab-server-0.37.0-linux-amd64.cdx.json
+          for f in sbom/*.cdx.json; do
+            name=$(basename "$f")
+            case "$name" in
+              *-linux-*) new="${name%-linux-*}-${TAG#v}-linux-${name##*-linux-}" ;;
+              *) new="${name%.cdx.json}-${TAG#v}.cdx.json" ;;
+            esac
+            mv "$f" "sbom/$new"
+          done
+          if ! body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null); then
             # --generate-notes appends GitHub's pull request list to the file's text.
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --notes-file release-notes.md --generate-notes
-          else
-            echo "::notice::$TAG already has a Release; its text is left as it is"
+              --notes-file release-notes.md --generate-notes sbom/*.cdx.json
+            exit 0
           fi
+          # A re-run. The Release may have been edited by hand, so its text stays
+          # as it is; it must not go on naming digests the tag no longer has.
+          for digest in $(jq -r '.images[], .chart' digests.json); do
+            if [[ "$body" != *"$digest"* ]]; then
+              echo "::error::$TAG already has a Release, and its text does not name $digest. Replace its Digests table with the one this job printed"
+              exit 1
+            fi
+          done
+          # After the check, so the SBOMs are always those of the digests in the text.
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber sbom/*.cdx.json
+          echo "::notice::$TAG already has a Release; its text is left as it is"

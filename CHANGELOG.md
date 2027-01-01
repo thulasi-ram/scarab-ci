@@ -40,6 +40,10 @@ release.yml uses that version's section as the GitHub Release text. See
   page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
   write approves, this Admin included.
   [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+- **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
+  SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
+  that an image came from our release workflow. Earlier releases have none of this.
+  [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
 ### Documentation
 
@@ -51,6 +55,13 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.
+- **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
+
+### Dependency
+
+- The results sidecar is built on Alpine 3.23. Alpine 3.21, its base until now, gets no more security fixes.
+- The base images are pinned by digest, and the published images are scanned for known CVEs: before a release gets its version tag, and
+  every week after it. A critical finding that has a fix stops the release. `just check images <tag>` runs the same scan.
 
 ## [0.37.0] - 2027-01-01
 

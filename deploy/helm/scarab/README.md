@@ -25,6 +25,10 @@ helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
   --version 0.37.0 --namespace scarab --create-namespace -f values.yaml
 ```
 
+The images and the chart are signed by that workflow. The installation docs
+have the commands that check them, and say how to pin the four images by digest:
+[Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
+
 From a checkout, point at the directory instead (and pin `image.tag`, because the
 in-tree `appVersion` may be ahead of the last release):
 

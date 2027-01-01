@@ -53,7 +53,7 @@ if notes=$(python3 -I scripts/changelog.py notes "$version"); then
   printf '%s\n' "$notes"
   record PASS changelog "[$version] gives a $(printf '%s\n' "$notes" | wc -l | tr -d ' ')-line Release text"
 else
-  record FAIL changelog "CHANGELOG.md has no [$version] section; release.yml fails on the tag without it"
+  record FAIL changelog "CHANGELOG.md has no [$version] section; image.yml fails on the tag without it"
 fi
 
 section "docs links"

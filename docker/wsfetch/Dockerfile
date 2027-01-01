@@ -33,7 +33,7 @@
 # rules rather than growing a second copy of them.
 
 # --- builder ---------------------------------------------------------------
-FROM rust:1-bookworm AS chef
+FROM rust:1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8 AS chef
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
@@ -45,6 +45,14 @@ WORKDIR /src
 COPY rust-toolchain.toml ./
 RUN rustc --version
 RUN cargo install cargo-chef --locked --version 0.1.78
+
+# cargo-auditable writes the list of crates into the binary. Without it an SBOM
+# or a CVE scan of this image sees the Debian packages and no crate.
+ADD --checksum=sha256:fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3978cf2 \
+    https://static.crates.io/crates/cargo-auditable/cargo-auditable-0.7.8.crate /tmp/cargo-auditable.crate
+RUN tar -xzf /tmp/cargo-auditable.crate -C /tmp \
+    && cargo install --locked --path /tmp/cargo-auditable-0.7.8 \
+    && rm -rf /tmp/cargo-auditable*
 
 # Dependency caching (cargo-chef). This build used a BuildKit cache mount on
 # target/, which in CI started EMPTY on every runner — `cache-to: type=gha`
@@ -66,7 +74,8 @@ RUN cargo chef cook --release --locked -p scarab-workspace-client --bin scarab-w
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release --locked -p scarab-workspace-client --bin scarab-wsfetch \
+RUN cargo auditable build --release --locked -p scarab-workspace-client --bin scarab-wsfetch \
+    && readelf --sections --wide target/release/scarab-wsfetch | grep -q '\.dep-v0' \
     && cp target/release/scarab-wsfetch /usr/local/bin/scarab-wsfetch
 
 # --- runtime ---------------------------------------------------------------
@@ -74,7 +83,7 @@ RUN cargo build --release --locked -p scarab-workspace-client --bin scarab-wsfet
 # binary needs only libc and CA roots. CA roots are not optional even though the
 # in-cluster workspace service is plain HTTP today — an operator who fronts it
 # with TLS must not have to rebuild this image.
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 # `tar` is named EXPLICITLY even though Debian marks it Priority: required
 # (present in slim already): during a control-plane/image skew an OLD control

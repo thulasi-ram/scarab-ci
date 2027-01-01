@@ -12,7 +12,7 @@
 # so the binary sees the same glibc (bookworm, 2.36), CA roots and uid 65532.
 # The zigbuild target is pinned to that glibc: aarch64-unknown-linux-gnu.2.36.
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \

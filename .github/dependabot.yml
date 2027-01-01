@@ -1,6 +1,6 @@
-# Dependabot keeps the commit-SHA pins in .github/workflows and
-# .github/actions current. It updates the SHA and its `# vX.Y.Z` comment
-# together. Only GitHub Actions: Cargo and npm updates stay manual, because a
+# Dependabot keeps two kinds of pin current: the commit SHAs in
+# .github/workflows and .github/actions, with their `# vX.Y.Z` comments, and the
+# base image digests in docker/. Cargo and npm updates stay manual, because a
 # lockfile change needs the full gate (see docs/security-scanning.md).
 version: 2
 updates:
@@ -20,3 +20,23 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+
+  # The `FROM <tag>@sha256:…` lines. image.yml builds every image the pull
+  # request touches.
+  - package-ecosystem: docker
+    directories:
+      - /docker/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    ignore:
+      # The Node major the web UI builds with is changed by hand, with CI's.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+    groups:
+      # One pull request: docker/runtime and docker/server need the same Debian.
+      base-images:
+        patterns: ["*"]
+    commit-message:
+      prefix: docker
