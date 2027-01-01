@@ -1272,6 +1272,36 @@ pub trait IdentityStore: Send + Sync {
     /// Every Principal folded into `id`, transitively (ADR-0069 §6) — an
     /// owners entry naming one of their handles still means this Principal.
     async fn aliases_of(&self, id: &str) -> Result<Vec<PrincipalRecord>, IdentityError>;
+    /// Each of `refs` (an id or an exact handle) with every Principal that is
+    /// the same person: the one it names, the one that was folded into, which
+    /// comes first, and all others folded into that one. A reference that names
+    /// nobody has no entry. The default asks for one at a time; a store that
+    /// can read them in one query overrides it.
+    async fn same_people(
+        &self,
+        refs: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<PrincipalRecord>>, IdentityError> {
+        let mut out = std::collections::HashMap::new();
+        for r in refs {
+            let Some(named) = lookup_principal(self, r).await? else {
+                continue;
+            };
+            let mut live = named;
+            // The bound stops a corrupt cycle.
+            for _ in 0..16 {
+                let Some(into) = live.merged_into.clone() else {
+                    break;
+                };
+                match self.principal(&into).await? {
+                    Some(next) => live = next,
+                    None => break,
+                }
+            }
+            let folded = self.aliases_of(&live.id).await?;
+            out.insert(r.clone(), std::iter::once(live).chain(folded).collect());
+        }
+        Ok(out)
+    }
     /// Unmerged Principals among the ids in `among` whose handle or a
     /// provider handle starts with `query`, or whose display name contains
     /// it (case-insensitive), ordered by handle, at most `limit`. `among`

@@ -45,6 +45,47 @@ impl JournalStore for PostgresDb {
         Ok(row.map(|r| r.get::<Value, _>("raw")))
     }
 
+    async fn asks_of_gates(
+        &self,
+        gates: &[(RunId, StepId)],
+    ) -> Result<std::collections::HashMap<RunId, Vec<EventKind>>, DbError> {
+        let mut out = std::collections::HashMap::<RunId, Vec<EventKind>>::new();
+        if gates.is_empty() {
+            return Ok(out);
+        }
+        let (runs, steps): (Vec<&str>, Vec<&str>) = gates
+            .iter()
+            .map(|(r, s)| (r.0.as_str(), s.0.as_str()))
+            .unzip();
+        // As `EventPayload::tells_who_asked`.
+        let rows = sqlx::query(
+            "SELECT run_id, version, at, payload FROM events
+             WHERE run_id = ANY($1)
+               AND (payload ?| ARRAY['RunRerunRequested', 'RunRestartRequested',
+                                     'StepRetryRequested']
+                    OR jsonb_typeof(payload->'Raw'->'trigger'->'event') = 'object'
+                    OR payload->'AttemptStarted'->>'step' = ANY($2))
+             ORDER BY run_id, seq",
+        )
+        .bind(runs)
+        .bind(steps)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        for r in rows {
+            let run = RunId(r.get("run_id"));
+            let kind = serde_json::from_value(r.get::<Value, _>("payload"))
+                .map_err(|e| DbError::Other(e.to_string()))?;
+            out.entry(run.clone()).or_default().push(EventKind {
+                version: r.get::<i32, _>("version") as u32,
+                run,
+                kind,
+                at: Timestamp(r.get::<i64, _>("at")),
+            });
+        }
+        Ok(out)
+    }
+
     async fn append_event(&self, event: &EventKind) -> Result<(), DbError> {
         insert_event(self.pool(), event).await
     }

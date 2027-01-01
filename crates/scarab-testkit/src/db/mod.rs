@@ -479,6 +479,8 @@ pub struct InMemoryDb {
     /// How often `enqueue_outbox` was called
     /// ([`outbox_enqueues`](Self::outbox_enqueues)).
     outbox_enqueues: AtomicU64,
+    /// How often `asks_of_gates` was called ([`ask_reads`](Self::ask_reads)).
+    ask_reads: AtomicU64,
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -498,6 +500,7 @@ impl InMemoryDb {
             policy_log: Mutex::new(None),
             spec_reads: Mutex::default(),
             outbox_enqueues: AtomicU64::new(0),
+            ask_reads: AtomicU64::new(0),
         }
     }
 
@@ -506,6 +509,11 @@ impl InMemoryDb {
     /// writes on every pass.
     pub fn outbox_enqueues(&self) -> u64 {
         self.outbox_enqueues.load(Ordering::Relaxed)
+    }
+
+    /// How many times `asks_of_gates` was called: a query each on Postgres.
+    pub fn ask_reads(&self) -> u64 {
+        self.ask_reads.load(Ordering::Relaxed)
     }
 
     /// How many times `step_spec` was asked for this Step: a query each on
