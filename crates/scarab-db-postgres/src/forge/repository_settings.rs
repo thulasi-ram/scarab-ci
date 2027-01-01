@@ -44,17 +44,6 @@ pub struct StoredRepository {
     pub unreachable: bool,
 }
 
-/// What limits somebody or something to one repository, which is access and not
-/// a setting.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ElsewhereCounts {
-    pub roles: i64,
-    /// API tokens that work now.
-    pub tokens: i64,
-    /// Roles of service accounts.
-    pub service_account_roles: i64,
-}
-
 /// What an org has and what its repositories set, in one snapshot.
 pub struct RepositorySettings {
     pub repositories: Vec<StoredRepository>,
@@ -63,9 +52,9 @@ pub struct RepositorySettings {
     pub grants: Vec<Stamped<EnvironmentProjectPrivilegeGrant>>,
     /// The live Policies, the org's and those of its repositories. `change` is
     /// when what the Policy does for a repository changed last: whom it
-    /// matches, whether it denies, or its typed setting.
+    /// matches, when it is asked, whether it denies, its typed setting, and for
+    /// a repository's own Policy its rules.
     pub policies: Vec<Stamped<StoredPolicy>>,
-    pub elsewhere: ElsewhereCounts,
 }
 
 /// Something whose last change only the security log holds.
@@ -107,7 +96,7 @@ const LAST_CHANGES: &str = r#"
              FROM org_security_events e
             WHERE e.org = $1
               AND lower(e.target COLLATE "C") = lower(w.target COLLATE "C")
-              AND e.kind = 'op.completed' AND length(e.target) <= 600
+              AND e.kind = 'op.completed' AND octet_length(e.target) <= 2000
               AND e.op IN ('secret.put', 'cloud_identity.update', 'environment.delete')
               AND e.op = w.op
               AND e.at >= w.since
@@ -121,7 +110,7 @@ const LAST_CHANGES: &str = r#"
                             SELECT 1 FROM org_security_events d
                              WHERE d.org = $1
                                AND lower(d.target COLLATE "C") = lower(w.deleted COLLATE "C")
-                               AND d.kind = 'op.completed' AND length(d.target) <= 600
+                               AND d.kind = 'op.completed' AND octet_length(d.target) <= 2000
                                AND d.op IN ('secret.put', 'cloud_identity.update',
                                             'environment.delete')
                                AND d.op = 'environment.delete'))
@@ -130,17 +119,25 @@ const LAST_CHANGES: &str = r#"
             LIMIT 1) e"#;
 
 /// The change that made each live Policy of `$1` do what it does now: the
-/// newest version whose match, mode or setting is not the version's before.
+/// newest version with another match, checkpoint, mode or setting than the one
+/// before. A repository's own Policy is what its rules say, so a change of those
+/// counts too. An edit of an org Policy's rules is none of the repositories it
+/// leaves out.
 const POLICY_CHANGES: &str = r#"
     SELECT DISTINCT ON (v.policy_id) v.policy_id, v.at, v.author
-      FROM (SELECT policy_id, version, at, author,
-                   jsonb_build_array(body -> 'match', body -> 'mode', body -> 'setting')
-                       IS DISTINCT FROM
-                   lag(jsonb_build_array(body -> 'match', body -> 'mode', body -> 'setting'))
-                       OVER (PARTITION BY policy_id ORDER BY version)
+      FROM (SELECT d.policy_id, d.version, d.at, d.author,
+                   d.does IS DISTINCT FROM
+                       lag(d.does) OVER (PARTITION BY d.policy_id ORDER BY d.version)
                    AS changed
-              FROM policy_versions
-             WHERE policy_id IN (SELECT id FROM policies WHERE org = $1 AND NOT deleted)) v
+              FROM (SELECT v.policy_id, v.version, v.at, v.author,
+                           jsonb_build_array(
+                               v.body -> 'match', v.body -> 'checkpoint', v.body -> 'mode',
+                               v.body -> 'setting',
+                               CASE WHEN p.project IS NOT NULL THEN v.body -> 'rules' END)
+                           AS does
+                      FROM policy_versions v
+                      JOIN policies p ON p.id = v.policy_id
+                     WHERE p.org = $1 AND NOT p.deleted) d) v
      WHERE v.changed
      ORDER BY v.policy_id, v.version DESC"#;
 
@@ -152,15 +149,13 @@ fn stamp(row: &PgRow) -> Change {
 }
 
 impl PostgresDb {
-    /// What `org` has and what its repositories set. `now_ms` is for the
-    /// tokens that have not expired.
+    /// What `org` has and what its repositories set.
     pub async fn repository_settings(
         &self,
         org: &str,
-        now_ms: i64,
     ) -> Result<RepositorySettings, OrgEnvironmentError> {
         let mut tx = snapshot(self.pool()).await?;
-        let mut read = Vec::with_capacity(6);
+        let mut read = Vec::with_capacity(7);
         let key = project_key_sql("project");
         for sql in [
             format!(
@@ -192,21 +187,6 @@ impl PostgresDb {
                 .map_err(store_err)?;
             read.push(rows);
         }
-        let (roles, tokens, service_account_roles): (i64, i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM rbac_bindings
-                      WHERE org = $1 AND project <> '' AND role IS NOT NULL),
-                    (SELECT count(*) FROM api_tokens
-                      WHERE scope_org = $1 AND scope_project <> '' AND revoked_at IS NULL
-                        AND expires_at > $2),
-                    (SELECT count(*) FROM service_account_roles r
-                       JOIN service_accounts a ON a.principal_id = r.principal_id
-                      WHERE a.org = $1 AND r.project <> '')",
-        )
-        .bind(org)
-        .bind(now_ms)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(store_err)?;
         tx.commit().await.map_err(store_err)?;
 
         let [repositories, environments, eligibility, overlays, grants, policies, changes]: [Vec<
@@ -275,11 +255,6 @@ impl PostgresDb {
                     Ok(Stamped { value, change })
                 })
                 .collect::<Result<_, OrgEnvironmentError>>()?,
-            elsewhere: ElsewhereCounts {
-                roles,
-                tokens,
-                service_account_roles,
-            },
         })
     }
 

@@ -68,8 +68,9 @@ async fn it_prints_the_file_of_the_server_or_fails() {
     task.abort();
 }
 
-/// Kills: a list of another org or repository than was typed, and one that was
-/// cut off taken for all there is.
+/// Kills: a list of another org or repository than was typed, one that was cut
+/// off taken for all there is, and an org the server does not have that ends as
+/// if nothing differed.
 #[tokio::test]
 async fn the_differences_are_printed_whole_or_not_at_all() {
     const FILE: &str = "\"kind\",\"name\"\r\n\"end_of_differences\",\"0\"\r\n";
@@ -77,6 +78,9 @@ async fn the_differences_are_printed_whole_or_not_at_all() {
     let seen = asked.clone();
     let (url, task) = stub::serve(move |request| {
         seen.lock().unwrap().push(request.path.clone());
+        if request.path.contains("/nowhere/") {
+            return Reply::new(404, "text/plain", "this server has no org `nowhere`");
+        }
         let whole = request.path.contains("repository=");
         let file = if whole { FILE } else { "\"kind\",\"name\"\r\n" };
         Reply::new(200, "text/csv", file)
@@ -94,9 +98,15 @@ async fn the_differences_are_printed_whole_or_not_at_all() {
     let cut = run(&["acme"]).await.unwrap();
     assert_eq!(cut.status.code(), Some(1));
     assert!(cut.stdout.is_empty(), "{cut:?}");
+    let unknown = run(&["nowhere"]).await.unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty(), "{unknown:?}");
+    let said = String::from_utf8(unknown.stderr).unwrap();
+    assert!(said.contains("no org `nowhere`"), "{said}");
     let wanted = [
         "/v1/orgs/a%26b/repository-differences?format=csv&repository=w%26b",
         "/v1/orgs/acme/repository-differences?format=csv",
+        "/v1/orgs/nowhere/repository-differences?format=csv",
     ];
     assert_eq!(*asked.lock().unwrap(), wanted);
     task.abort();

@@ -259,11 +259,35 @@ pub(crate) async fn canonical_org_of(
     let Some(connections) = connections else {
         return Ok(org.to_string());
     };
-    let known = connections
+    Ok(canonical_org(&org_list(connections).await?, org))
+}
+
+/// Whether `org`, as [`canonical_org_of`] answered it, is in the server's Org
+/// list: 404 when it is not. For a read whose empty answer would be taken for
+/// an org that has nothing. No registry wired = no list to look in.
+pub(crate) async fn require_known_org(
+    connections: Option<&dyn scarab_forge::ForgeConnectionStore>,
+    org: &str,
+) -> Result<(), ApiError> {
+    let Some(connections) = connections else {
+        return Ok(());
+    };
+    if org_list(connections).await?.iter().any(|o| o == org) {
+        return Ok(());
+    }
+    Err(ApiError::NotFoundWith(format!(
+        "this server has no org `{}`",
+        org.escape_debug()
+    )))
+}
+
+async fn org_list(
+    connections: &dyn scarab_forge::ForgeConnectionStore,
+) -> Result<Vec<String>, ApiError> {
+    connections
         .list_orgs()
         .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    Ok(canonical_org(&known, org))
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
 }
 
 /// [`org_name_problem`] as a 400.

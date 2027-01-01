@@ -9,7 +9,7 @@ use scarab_db_postgres::{
     Change, ChangeOf, RepositorySettings, Stamped, StoredRepository, Unscoped,
 };
 use scarab_forge::project_name_key;
-use scarab_policy::evaluate::excepts;
+use scarab_policy::evaluate::{leaves_out, LeftOut};
 use scarab_policy::policy::{Body, Mode, TypedSetting};
 use scarab_policy::store::{PolicyScope, StoredPolicy};
 use scarab_project::{
@@ -452,63 +452,80 @@ impl<'a> Stored<'a> {
         .judged(verdict)
     }
 
-    /// The repositories that a Policy of the org leaves out by name.
+    /// The repositories that a Policy of the org does not hold for.
     fn exceptions<'p>(
         &'p self,
         policy: &'p Stamped<StoredPolicy>,
     ) -> impl Iterator<Item = Difference> + 'p {
+        let m = &policy.value.body.match_;
+        let enabled = self
+            .settings
+            .repositories
+            .iter()
+            .map(|r| r.project.as_str());
+        // A name without a wildcard is known where the repository is not, and
+        // may be written twice: the first spelling stands.
+        let left: HashMap<String, &str> = m
+            .except_projects
+            .iter()
+            .rev()
+            .filter(|name| !name.contains('*'))
+            .filter(|name| self.repository(name).1 == RepositoryState::Left)
+            .map(|name| (project_name_key(name), name.as_str()))
+            .collect();
+        enabled
+            .chain(left.into_values())
+            .filter_map(move |project| Some((project, leaves_out(m, project)?)))
+            .map(move |(project, how)| self.exception(policy, project, how))
+    }
+
+    fn exception(&self, policy: &Stamped<StoredPolicy>, project: &str, how: LeftOut) -> Difference {
         let p = &policy.value;
-        let m = &p.body.match_;
-        let verdict = match (&p.body.mode, &p.body.body) {
-            (Mode::Audit, _) => (
+        let verdict = match (&p.body.mode, &p.body.body, how) {
+            (Mode::Audit, ..) => (
                 Verdict::Own,
                 "The Policy records what it would deny and denies nothing.",
             ),
             // Plugins are closed until the org's list opens them, so a
             // repository left out of the list has fewer.
-            (Mode::Enforce, Body::Setting(TypedSetting::PluginsAllowed { .. })) => (
+            (Mode::Enforce, Body::Setting(TypedSetting::PluginsAllowed { .. }), _) => (
                 Verdict::Stricter,
                 "The list is what lets plugins' gates run. In this repository it allows none.",
             ),
-            (Mode::Enforce, _) => (
+            (Mode::Enforce, _, LeftOut::Excepted) => (
                 Verdict::Weaker,
                 "The Policy does not hold for this repository: its `except_projects` names it.",
             ),
+            (Mode::Enforce, _, LeftOut::NotSelected) => (
+                Verdict::Weaker,
+                "The Policy does not hold for this repository: its `projects` names others only.",
+            ),
         };
-        let enabled = self
-            .settings
-            .repositories
-            .iter()
-            .map(|r| r.project.as_str())
-            .filter(|project| excepts(m, project));
-        // A name without a wildcard is known where the repository is not.
-        let left = m.except_projects.iter().map(String::as_str).filter(|name| {
-            !name.contains('*')
-                && self.repository(name).1 == RepositoryState::Left
-                && excepts(m, name)
-        });
-        enabled.chain(left).map(move |project| {
-            let (repository, state) = self.repository(project);
-            let scope = if m.environments.is_empty() {
-                String::new()
-            } else {
-                format!(" in {}", m.environments.join(", "))
-            };
-            Difference {
-                repository,
-                state,
-                kind: Kind::PolicyException,
-                name: p.name.clone(),
-                environment: None,
-                id: Some(p.id.clone()),
-                verdict: Verdict::Own,
-                org: format!("{}{scope}", policy_words(&p.body.body)),
-                here: "Left out".to_string(),
-                explanation: String::new(),
-                change: LastChange::Known(policy.change.clone()),
+        let (repository, state) = self.repository(project);
+        let environments = &p.body.match_.environments;
+        let scope = if environments.is_empty() {
+            String::new()
+        } else {
+            format!(" in {}", environments.join(", "))
+        };
+        Difference {
+            repository,
+            state,
+            kind: Kind::PolicyException,
+            name: p.name.clone(),
+            environment: None,
+            id: Some(p.id.clone()),
+            verdict: Verdict::Own,
+            org: format!("{}{scope}", policy_words(&p.body.body)),
+            here: match how {
+                LeftOut::Excepted => "Left out",
+                LeftOut::NotSelected => "Not selected",
             }
-            .judged(verdict)
-        })
+            .to_string(),
+            explanation: String::new(),
+            change: LastChange::Known(policy.change.clone()),
+        }
+        .judged(verdict)
     }
 
     fn secrets(&self) -> Vec<Difference> {

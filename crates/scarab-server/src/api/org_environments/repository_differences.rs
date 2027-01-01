@@ -19,9 +19,9 @@ use scarab_forge::project_name_key;
 use scarab_identity::{security_event_kind as kind, Action};
 use scarab_secrets::SecretScope;
 
-use crate::auth::{authorize_scoped_caller, Caller};
+use crate::auth::{authenticate, authorize_caller, Caller};
 use crate::base::error::ApiError;
-use crate::base::orgs::rbac_scope;
+use crate::base::orgs::{canonical_org_of, rbac_scope, require_known_org};
 use crate::base::people::People;
 use crate::base::text::csv;
 use crate::govern::differences::{
@@ -124,16 +124,6 @@ pub struct LeftRepositoryDto {
     pub settings: usize,
 }
 
-/// What gives access to one repository, which other pages list.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct ElsewhereDto {
-    pub roles: i64,
-    /// API tokens that work now.
-    pub tokens: i64,
-    /// Roles of service accounts.
-    pub service_account_roles: i64,
-}
-
 /// Whether a part of the list was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -177,11 +167,10 @@ pub struct RepositoryDifferencesDto {
     /// 200.
     pub left: Vec<LeftRepositoryDto>,
     pub left_total: usize,
-    pub elsewhere: ElsewhereDto,
 }
 
 /// Everything the repositories of an org set differently from it, the weakest
-/// first. Read on the org; the names of secrets and cloud identities are for an
+/// first. The org is matched ignoring case where one alone has the name. Read on the org; the names of secrets and cloud identities are for an
 /// Admin of it. CSV has every row, those of repositories that are not enabled
 /// too, and ends with a row of the kind `end_of_differences` that has the number
 /// of rows before it as its name: a file without it is not whole. Each CSV is a
@@ -206,7 +195,7 @@ pub struct RepositoryDifferencesDto {
         (status = 400, description = "an unknown parameter or value, or a filter that CSV does not take"),
         (status = 401, description = "not signed in"),
         (status = 403, description = "no Read on the org"),
-        (status = 404, description = "not configured"),
+        (status = 404, description = "the server has no such org, or is not configured for this"),
         (status = 413, description = "a CSV of more than 50,000 rows (`repository_differences_too_large`, JSON): name a repository"),
         (status = 503, description = "a CSV: a part of the list could not be read, or the security event log is unavailable")
     )
@@ -217,14 +206,19 @@ pub(crate) async fn repository_differences(
     Path(org): Path<String>,
     Query(q): Query<DifferencesQuery>,
 ) -> Result<Response, ApiError> {
+    let caller = authenticate(&st, &headers, Action::Read).await?;
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = rbac_scope(&org, None);
-    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
+    authorize_caller(&st, &caller, Action::Read, Some(&scope)).await?;
+    // Asked after the role: whoever may not read the org does not learn
+    // whether there is one.
+    require_known_org(st.connections.as_deref(), &org).await?;
     let asked = Asked::parse(q)?;
     let admin = caller.may_globally(Action::Administer)
         || caller.may(&st, Action::Administer, &scope).await?;
     let db = st.repository_settings.clone().ok_or(ApiError::NotFound)?;
     let now = st.clock.now().await.0;
-    let settings = db.repository_settings(&org, now).await?;
+    let settings = db.repository_settings(&org).await?;
     let read = Read {
         st: &st,
         db: &db,
@@ -491,11 +485,6 @@ impl Read<'_> {
             next_cursor,
             left,
             left_total,
-            elsewhere: ElsewhereDto {
-                roles: self.settings.elsewhere.roles,
-                tokens: self.settings.elsewhere.tokens,
-                service_account_roles: self.settings.elsewhere.service_account_roles,
-            },
         })
     }
 
