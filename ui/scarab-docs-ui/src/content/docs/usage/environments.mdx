@@ -222,7 +222,9 @@ cloud identities [usable before approval](#a-plan-before-the-approval).
 An Environment approval gate is a `gate: manual` with a Step after it, through `needs`, that uses
 the Environment's authority and is not that exception. Only these gates need the Environment's approvers and a step-up. Any
 other `manual` gate in the Run is a plain gate: anyone with write on the Project releases it with
-one approval. Which gates are approval gates is decided when the Run is created and stored with it;
+one approval. So a `gate: manual` whose later Steps name only
+[secret inputs](/scarab-ci/usage/secrets/#with-an-environment) is a plain gate: mark the Step that must wait for an approver
+`deploy: true`. Which gates are approval gates is decided when the Run is created and stored with it;
 the Run page marks them, and `scarab validate` lists them. On the Run page an approval gate reads
 **Environment approval gate** with the Environment's display name and, beside it, its name (a
 display name is not unique, so the name says which Environment the gate guards), the gate the

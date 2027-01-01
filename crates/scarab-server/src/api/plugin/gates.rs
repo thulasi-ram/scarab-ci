@@ -47,6 +47,9 @@ use crate::plugin::gates::api_token_installation;
 use crate::plugin::state::PluginState;
 use crate::plugin::store::InstalledConnections;
 
+/// How the note on a wait starts whose secret inputs cannot be opened.
+const NO_INPUTS_NOTE: &str = "Scarab cannot give the plugin its inputs";
+
 /// The page size of the pending-gates query when none is asked for, and the
 /// most it returns.
 pub const PENDING_GATES_DEFAULT_LIMIT: u32 = 50;
@@ -237,20 +240,34 @@ pub(crate) async fn list_pending_gates(
         // would act on inputs it was not given. The Run page says so while it
         // waits, and the plugin's next read tries again.
         let sealer = st.sealer.as_deref();
-        match fill_references(st.db.as_ref(), sealer, &w.run, &mut w.inputs).await {
-            Ok(()) => {}
-            Err(NotOpened::Db(e)) => return Err(ApiError::Db(e)),
+        let filled = fill_references(st.db.as_ref(), sealer, &w.run, &mut w.inputs).await;
+        let note = match &filled {
+            Ok(false) => None,
+            Ok(true) => st
+                .db
+                .gate_wait_note(&w.run, &w.step, &w.attempt)
+                .await
+                .map_err(ApiError::Db)?
+                .filter(|(note, _)| note.starts_with(NO_INPUTS_NOTE))
+                .map(|_| "Scarab gives the plugin its inputs again.".to_string()),
+            Err(NotOpened::Db(_)) => None,
             Err(e) => {
                 tracing::error!(run = %w.run.0, step = %w.step.0, error = %e,
                     "a plugin gate is not listed to its plugin");
-                let note = format!("Scarab cannot give the plugin its inputs: {e}");
-                let now = st.clock.now().await;
-                st.db
-                    .set_gate_wait_note(&w.run, &w.step, &w.attempt, &note, now)
-                    .await
-                    .map_err(ApiError::Db)?;
-                continue;
+                Some(format!("{NO_INPUTS_NOTE}: {e}"))
             }
+        };
+        if let Some(note) = note {
+            let now = st.clock.now().await;
+            st.db
+                .set_gate_wait_note(&w.run, &w.step, &w.attempt, &note, now)
+                .await
+                .map_err(ApiError::Db)?;
+        }
+        match filled {
+            Ok(_) => {}
+            Err(NotOpened::Db(e)) => return Err(ApiError::Db(e)),
+            Err(_) => continue,
         }
         let key = st
             .db

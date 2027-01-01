@@ -67,7 +67,8 @@ steps:
         serde_json::json!([{
             "id": "approve", "kind": "manual", "origin": [], "dependents": ["migrate", "ship"],
             "skip_when": "run.steps.build.status == 'failed'", "environment_approval_gate": true,
-            "upstream_skip_when": [], "connections": null
+            "upstream_skip_when": [], "connections": null,
+            "secret_inputs": []
         }])
     );
     let step = |i: usize| &input["steps"][i];
@@ -112,6 +113,23 @@ steps:
         input["gates"][0]["upstream_skip_when"],
         serde_json::json!(["noop"]),
         "`lint` is not upstream of the gate"
+    );
+}
+
+/// Kills: a Policy that refuses a secret input on a Step and cannot see the
+/// one a plugin gate passes to its plugin.
+#[test]
+fn a_plugin_gate_lists_the_secret_inputs_it_passes() {
+    let yaml = "on: { manual: {} }\ninterface: { inputs: [{ name: pw, secret: true }] }\nsteps:\n  - { id: wait, invoke: plugin:hook/wait, gate: { expires_after: 60 }, with: { token: \"${{ inputs.pw }}\" } }\n";
+    let libraries = scarab_pipeline::Libraries {
+        plugin_gates: scarab_pipeline::unresolved_plugin_gate_stubs([yaml]),
+        ..Default::default()
+    };
+    let ir = scarab_pipeline::compile_with_libraries(yaml, &libraries).unwrap();
+    let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
+    assert_eq!(
+        input["gates"][0]["secret_inputs"],
+        serde_json::json!(["pw"])
     );
 }
 

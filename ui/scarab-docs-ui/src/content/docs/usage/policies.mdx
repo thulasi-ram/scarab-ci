@@ -347,6 +347,18 @@ rules:
   Environment refuses the Run, and on decisions recorded before it existed. Read it with
   `has(g.connections)`.
 
+### Rules over secret inputs
+
+`secret_inputs` has the names of the Run's [secret inputs](/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts) that a step
+names, and the ones a plugin gate passes to its plugin. This rule at `run.create` keeps `admin_password` from every plugin:
+
+```yaml
+rules:
+  - when: "gates.exists(g, has(g.secret_inputs) && 'admin_password' in g.secret_inputs)"
+    effect: deny
+    message: "No plugin gets admin_password."
+```
+
 ## The list
 
 **Organization settings › Policies** lists the org's CEL Policies. Each row shows the Policy's

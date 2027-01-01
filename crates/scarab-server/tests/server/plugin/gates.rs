@@ -1231,8 +1231,13 @@ steps:
     // A replica without the key lists no gate, and the Run says why.
     let other = scarab_secrets_postgres::MasterKeySet::new(vec![[8u8; 32]]).unwrap();
     let other = scarab_secrets_postgres::KeySealer::new(other);
-    let (status, page) =
-        pending(&router(st.with_sealer(Arc::new(other))), "acme", &token, "").await;
+    let (status, page) = pending(
+        &router(st.clone().with_sealer(Arc::new(other))),
+        "acme",
+        &token,
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["gates"], json!([]));
     let (_, detail) = h
@@ -1240,4 +1245,12 @@ steps:
         .await;
     let note = "Scarab cannot give the plugin its inputs";
     assert!(detail.to_string().contains(note), "{detail}");
+
+    // Once a replica with the key answers, the Run no longer says so.
+    let (_, page) = pending(&router(st), "acme", &token, "").await;
+    assert_eq!(page["gates"][0]["inputs"]["token"], value, "{page}");
+    let (_, detail) = h
+        .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+        .await;
+    assert!(!detail.to_string().contains(note), "{detail}");
 }

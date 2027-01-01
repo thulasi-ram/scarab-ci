@@ -223,6 +223,21 @@
          }
         }
        }
+      },
+      {
+       "doc": "The Run's secret inputs a plugin gate passes to its plugin, by input name. Empty on other gates. Absent from inputs recorded before it existed, so a rule reads it as `has(g.secret_inputs) && 'NAME' in g.secret_inputs`.",
+       "max_len": 1024,
+       "name": "secret_inputs",
+       "optional": true,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 8,
+         "elem": {
+          "kind": "string"
+         }
+        }
+       }
       }
      ],
      "name": "Gate"

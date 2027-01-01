@@ -494,7 +494,8 @@ fn describe(doc: &serde_json::Value, args: &RunArgs) -> i32 {
                 let ty = p["type"].as_str().unwrap_or("string");
                 let required = p["required"].as_bool().unwrap_or(true);
                 let flag = if required { "required" } else { "optional" };
-                print!("  - {name} ({ty}, {flag})");
+                let secret = if files::is_secret(p) { ", secret" } else { "" };
+                print!("  - {name} ({ty}{secret}, {flag})");
                 if let Some(format) = p["format"].as_str() {
                     print!(" format={format}");
                 }
