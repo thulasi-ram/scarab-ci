@@ -1,5 +1,6 @@
 {{- if .Values.serviceMonitor.enabled }}
-# Prometheus Operator scrape config for /metrics (ADR-0053).
+{{- $port := include "scarab.metricsPort" . }}
+# Prometheus Operator scrape config for the server's /metrics (ADR-0053).
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -11,7 +12,36 @@ spec:
     matchLabels:
       {{- include "scarab.selectorLabels" . | nindent 6 }}
   endpoints:
+    - port: {{ ternary "metrics" "http" (ne $port "") }}
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- if $port }}
+      # `job` is the Service's name, and metrics.port changes the Service. Kept,
+      # so that alerts and dashboards go on.
+      relabelings:
+        - targetLabel: job
+          replacement: {{ include "scarab.fullname" . }}
+      {{- end }}
+{{- if include "scarab.workspaceEnabled" . }}
+---
+# The same for the Data Depot. Its replicas each have a Service too
+# (service-workspace-replicas.yaml), which would have each Pod read twice.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "scarab.fullname" . }}-workspace
+  labels:
+    {{- include "scarab.workspaceLabels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "scarab.workspaceSelectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: scarab.io/depot-replica
+        operator: DoesNotExist
+  endpoints:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}
 {{- end }}

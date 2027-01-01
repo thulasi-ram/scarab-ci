@@ -1487,6 +1487,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         broker_handle =
             Some(scarab_server::serve::boot::serve_broker(&state, &config, &database_url).await?);
     }
+    // `/metrics` on its own port (SCARAB_METRICS_ADDR), for every role.
+    if let Some(addr) = &config.metrics_addr {
+        state = state.with_metrics_elsewhere();
+        scarab_server::serve::metrics_listener::serve_metrics(&state, addr).await?;
+    }
     // API token call counts (git-bug a4cb94f) are counted in memory and
     // written every minute, once more when the shutdown signal arrives, and a
     // last time after the drain. So are the refused sign-ins past the first

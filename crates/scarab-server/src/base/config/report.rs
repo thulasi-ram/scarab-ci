@@ -367,6 +367,10 @@ impl Config {
         .chain(std::iter::once(EventWebhook::report(
             self.event_webhook.as_ref(),
         )))
+        .chain(std::iter::once(match &self.metrics_addr {
+            Some(addr) => format!("metrics: on {addr}, and 404 on the API's port"),
+            None => "metrics: on the API's port, for whoever reaches it".to_string(),
+        }))
         .chain(std::iter::once(match &self.org_settings {
             Some(settings) => format!(
                 "org settings from the Helm chart: {} Environment(s), {} Polic(ies), in {} \

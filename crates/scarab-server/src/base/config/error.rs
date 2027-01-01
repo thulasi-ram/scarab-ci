@@ -235,6 +235,9 @@ pub enum ConfigError {
     )]
     InvalidRunExpiry(String),
 
+    #[error("SCARAB_METRICS_ADDR cannot be used: {0}")]
+    InvalidMetricsAddr(String),
+
     /// Where events are sent, or the key that signs them, is wrong. The text
     /// names the setting and never its value.
     #[error("the event webhook cannot be used: {0}")]

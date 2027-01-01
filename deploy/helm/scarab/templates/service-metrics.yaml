@@ -1,0 +1,23 @@
+{{- with include "scarab.metricsPort" . -}}
+{{- /*
+  /metrics on its own port (metrics.port). Its own Service, and no port on the
+  main one: that one can be a LoadBalancer or a NodePort, which would open this
+  port to the same people.
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scarab.fullname" $ }}-metrics
+  labels:
+    {{- include "scarab.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "scarab.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ . }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

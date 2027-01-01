@@ -115,6 +115,13 @@
 #      either the render fails. The alerts about events need a webhook's
 #      address, or an existing Secret that can hold one. A rule can be turned
 #      off, and with the values of an older chart each is on.
+#  19. metrics.port. Without it: no setting, no port and no Service of its
+#      own, also with the values of an older chart. With it the server listens
+#      there, one ClusterIP Service has the port and the main one does not, the
+#      ServiceMonitor reads it under the same job name, and the NetworkPolicy
+#      that plugins bring lets it in. Another port of the Pod fails the render.
+#      With a ServiceMonitor the Depot has one too, which reads each of its
+#      replicas once.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -1013,4 +1020,32 @@ grep -qE '(scarab_[a-z_]+|up)([^a-z_{]|$)' <<<"$got" && fail "an alert has a ser
 got=$(alerts --set-string 'prometheusRule.selector=job="mine"')
 [ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="mine"}' ] || fail "prometheusRule.selector does not reach the alerts: $got"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records and the alerts render as expected"
+# 19. The port of /metrics.
+pick() { yq "select(.kind == \"$1\" and .metadata.name == \"$2\")" <<<"$out" | yq "$3" -o=json -I=0; }
+for unset in '""' null; do
+  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set-json "metrics.port=$unset")
+  grep -qE 'SCARAB_METRICS_ADDR|t-scarab-metrics|name: metrics' <<<"$out" && fail "metrics.port=$unset renders a port for /metrics"
+  [ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0].port')" = '"http"' ] || fail "the ServiceMonitor does not read the API's port with metrics.port=$unset"
+done
+helm template t "$chart" --set metrics=null >/dev/null || fail "the values of an older chart, without metrics, do not render"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2 -f <(echo 'metrics: {port: 9090}'))
+[ "$(pick ConfigMap t-scarab .data.SCARAB_METRICS_ADDR)" = '"0.0.0.0:9090"' ] || fail "metrics.port does not reach SCARAB_METRICS_ADDR"
+[ "$(pick Deployment t-scarab '[.spec.template.spec.containers[0].ports[] | select(.name == "metrics") | .containerPort]')" = "[9090]" ] || fail "the server's Pod has no port named metrics"
+[ "$(pick Service t-scarab '[.spec.ports[].name]')" = '["http"]' ] || fail "the main Service, which can be a load balancer, has the port of /metrics"
+[ "$(pick Service t-scarab-metrics '[.spec.type, .spec.ports[0].port, .spec.ports[0].name]')" = '["ClusterIP",9090,"metrics"]' ] || fail "the Service of /metrics is $(pick Service t-scarab-metrics .spec)"
+[ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0] | [.port, .relabelings[0].targetLabel, .relabelings[0].replacement]')" = '["metrics","job","t-scarab"]' ] \
+  || fail "the ServiceMonitor does not follow metrics.port: $(pick ServiceMonitor t-scarab .spec)"
+[ "$(pick NetworkPolicy t-scarab-broker-ingress '[.spec.ingress[] | select(has("from") | not) | .ports[].port]')" = '["http","metrics"]' ] \
+  || fail "the NetworkPolicy of the broker drops what Prometheus asks the server"
+# What the Depot's ServiceMonitor selects: its Service, and none of the replicas'.
+[ "$(pick ServiceMonitor t-scarab-workspace '[.spec.endpoints[0].port, .spec.selector.matchExpressions[0].operator]')" = '["http","DoesNotExist"]' ] || fail "no ServiceMonitor reads the Data Depot"
+key=$(pick ServiceMonitor t-scarab-workspace '.spec.selector.matchExpressions[0].key')
+got=$(yq -N "select(.kind == \"Service\" and .metadata.labels[\"app.kubernetes.io/name\"] == \"scarab-workspace\" and (.metadata.labels | has($key) | not)) | .metadata.name" <<<"$out" | xargs)
+[ "$got" = t-scarab-workspace ] || fail "the Depot's ServiceMonitor selects the Services: $got"
+refuses "metrics.port on the API's port" "the port of the API" --set metrics.port=8080
+refuses "metrics.port on the broker's port" "plugins.brokerPort" --set metrics.port=8090 --set plugins.enabled=true
+for wrong in 0 70000 9090/tcp; do
+  refuses "metrics.port=$wrong" "from 1 to 65535" --set "metrics.port=$wrong"
+done
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts and the port of /metrics render as expected"

@@ -86,6 +86,11 @@ release.yml uses that version's section as the GitHub Release text. See
   record was lost. It is off by default. Three new counters say how many security events, sign-in records and plugin calls were
   not recorded although the change was made, and `scarab_scheduler_last_pass_age_seconds` says whether the scheduler moves.
   [Metrics and alerts](https://thulasi-ram.github.io/scarab-ci/usage/metrics/).
+- **`/metrics` can have a port of its own.** It asks for no credential and is on the API's port, so whoever can open the web UI can read it.
+  `metrics.port: 9090` moves it to a Service that is only reachable in the cluster, and the ServiceMonitor follows. It is off until you set
+  it. The docs also say how to block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway.
+  With `serviceMonitor.enabled`, the chart now has Prometheus read the Data Depot too.
+  [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

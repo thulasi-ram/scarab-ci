@@ -8,7 +8,8 @@
 
   The policy selects only scarab-server Pods (the Data Depot's carry another
   name label). A NetworkPolicy that selects a Pod drops every ingress it does
-  not allow, so the API port (`http`) stays open to every source, as before.
+  not allow, so the API port (`http`), and that of metrics.port, stay open to
+  every source, as before.
   Ports are named, so they follow the Deployment's. Kubelet probes and
   `kubectl port-forward` are not subject to NetworkPolicy.
 
@@ -33,6 +34,10 @@ spec:
     - ports:
         - port: http
           protocol: TCP
+        {{- if include "scarab.metricsPort" . }}
+        - port: metrics
+          protocol: TCP
+        {{- end }}
     - from:
         - namespaceSelector:
             matchLabels:

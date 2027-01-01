@@ -291,6 +291,8 @@ pub struct AppState {
     pub(crate) repository_settings: Option<Arc<scarab_db_postgres::PostgresDb>>,
     /// How long a new token and a new session last at most (ADR-0111 §6).
     pub(crate) credential_limits: crate::base::config::CredentialLimits,
+    /// `/metrics` has a port of its own, so the API's answers 404 for it.
+    pub(crate) metrics_elsewhere: bool,
     /// Scarab's public base URL — where the outside world reaches this server.
     /// The forge-webhook callback every registered hook posts to
     /// (`{public_url}/webhooks/{forge}`, ADR-0046) is built from it, whether
@@ -507,6 +509,7 @@ impl AppState {
             person_access: None,
             repository_settings: None,
             credential_limits: crate::base::config::CredentialLimits::default(),
+            metrics_elsewhere: false,
             public_url: "http://localhost:8080".into(),
             ui_url: None,
             server_facts: ServerFacts::started_now(),
@@ -1423,6 +1426,14 @@ impl AppState {
     /// How long a new token and a new session last at most (ADR-0111 §6).
     pub fn with_credential_limits(mut self, limits: crate::base::config::CredentialLimits) -> Self {
         self.credential_limits = limits;
+        self
+    }
+
+    /// `/metrics` is served on a port of its own
+    /// ([`metrics_listener`](crate::serve::metrics_listener)), and no longer
+    /// with the API.
+    pub fn with_metrics_elsewhere(mut self) -> Self {
+        self.metrics_elsewhere = true;
         self
     }
 

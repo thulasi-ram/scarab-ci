@@ -96,6 +96,7 @@
 //! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. `org_settings: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
 //! | `SCARAB_ORG_SETTINGS_FILE` | env | path to a file holding the same `org_settings:` list (a ConfigMap mount). A bad path/parse/validation, or an item the UI owns, is a boot failure |
 //! | `SCARAB_CHART_VERSION` | env | the Helm chart's version, which the org's security log names beside each change the chart makes; default: this server's version |
+//! | `SCARAB_METRICS_ADDR` | env | a listener of its own for `/metrics`, as `ip:port`; the API's port then answers 404 for it. Unset or blank: on the API's. Another listener's address, or one that cannot be bound, refuses boot. The Depot ignores it |
 //! | `SCARAB_PLUGINS` | env | `on`/`off` (default `off`): the plugin runtime (ADR-0072) — the CredentialBroker listener and plugin installs. The registry, the kill switch and the read views work either way; anything else refuses boot |
 //! | `SCARAB_BROKER_ADDR` | env | the CredentialBroker's own listener (ADR-0072 §11), separate from the API so plugins never reach the public surface; default `0.0.0.0:8090`. Only bound with `SCARAB_PLUGINS=on` |
 //! | `SCARAB_PLUGIN_NAMESPACE` | env | the one shared namespace Plugins run in (ADR-0072 §9); default `scarab-plugins`. A broker caller's ServiceAccount must be in it. Never `SCARAB_NAMESPACE`, `default` or `kube-*` (refused at boot) |
@@ -124,6 +125,7 @@ mod declared;
 mod depot_settings;
 mod error;
 mod event_webhook;
+mod metrics_listener;
 mod node_metadata;
 mod oauth;
 mod plugins;
@@ -442,6 +444,9 @@ pub struct Config {
     pub chart_version: String,
     /// The plugin runtime and its CredentialBroker (ADR-0072).
     pub plugins: PluginsConfig,
+    /// A listener of its own for `/metrics` (`SCARAB_METRICS_ADDR`). `None`:
+    /// it is on the API's.
+    pub metrics_addr: Option<String>,
     /// Step-up confirmation (ADR-0073, `SCARAB_STEP_UP`).
     pub step_up: StepUpMode,
     /// What a person who signs in may read without a role (ADR-0111 §1),
@@ -972,6 +977,8 @@ impl Config {
 
         let plugins = PluginsConfig::resolve(&env, dev_insecure, &cli.addr, &cli.namespace)?;
 
+        let metrics_addr = metrics_listener::from_env(&env, &cli.addr, &plugins)?;
+
         let public_url = env("SCARAB_PUBLIC_URL")
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "http://localhost:8080".into());
@@ -1102,6 +1109,7 @@ impl Config {
             org_settings,
             chart_version,
             plugins,
+            metrics_addr,
             step_up,
             sign_in_reads: SignInReads::from_env(env("SCARAB_SIGN_IN_READS"))?,
             credential_limits: CredentialLimits::from_env(&env)?,

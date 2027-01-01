@@ -12,6 +12,8 @@ pub mod converged;
 /// Forgejo hooks moved off the shared endpoint at startup (flow audit A1).
 pub mod forgejo_hook_move;
 mod launch_tasks;
+/// `/metrics` on a port of its own.
+pub mod metrics_listener;
 pub mod openapi;
 /// The loop that sends what happened to the operator's webhook.
 pub mod relay;

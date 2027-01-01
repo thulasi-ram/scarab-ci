@@ -14,6 +14,84 @@ serviceMonitor:
 Without the Operator, point your scraper at every Pod of the server and of the Depot, not at their Services: each Pod counts for itself,
 and a Service answers from one of them.
 
+## Who can read them
+
+`/metrics` asks for no credential. It is on the port of the API, so whoever can open the web UI can read it. It has numbers and no names of
+orgs, repositories or people.
+
+### Give it a port of its own
+
+```yaml
+metrics:
+  port: 9090
+```
+
+Then `/metrics` on the API's port answers 404, and the new port answers `/metrics` and nothing else. Outside Helm the setting is
+`SCARAB_METRICS_ADDR=0.0.0.0:9090`. It is off until you set it.
+
+The chart adds the Service `<release fullname>-metrics` for it, which is only reachable in the cluster also when the main Service is a load
+balancer, and its ServiceMonitor follows. With plugins on, the chart's NetworkPolicy for the server lets the port in. If you have a
+NetworkPolicy of your own for the server, add it there.
+
+The port asks for no credential either: every Pod that can reach the server can read it. To limit that to Prometheus, use a NetworkPolicy.
+
+A server you scrape without the chart's ServiceMonitor has to be read on the new port from then on. During the upgrade, a Pod of the old version
+or the old values has no such port, and Prometheus shows it as down until it is replaced.
+
+The Data Depot's `/metrics` is on its only port, 8080. The chart never opens it outside the cluster.
+
+### Block it at the proxy
+
+If you keep one port, let the proxy in front of Scarab answer 404.
+
+ingress-nginx, where the administrator allows snippets (`allow-snippet-annotations`):
+
+```yaml
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location = /metrics { return 404; }
+```
+
+Traefik, as an `IngressRoute`: leave the path out of the rule.
+
+```yaml
+routes:
+  - match: Host(`ci.example.com`) && !Path(`/metrics`)
+    kind: Rule
+    services: [{ name: scarab, port: 80 }]
+```
+
+An AWS load balancer: a path that answers by itself. Put it in an Ingress of your own, in the same group as Scarab's
+(`alb.ingress.kubernetes.io/group.name`) and before it (`group.order`):
+
+```yaml
+metadata:
+  annotations:
+    alb.ingress.kubernetes.io/actions.no-metrics: >
+      {"type":"fixed-response","fixedResponseConfig":{"contentType":"text/plain","statusCode":"404","messageBody":"not found"}}
+spec:
+  rules:
+    - host: ci.example.com
+      http:
+        paths:
+          - path: /metrics
+            pathType: Exact
+            backend:
+              service: { name: no-metrics, port: { name: use-annotation } }
+```
+
+A Gateway: a rule for the path with no backend in the `HTTPRoute`. The answer is an error, 404 or 500 depending on the gateway, and the
+request does not reach Scarab:
+
+```yaml
+rules:
+  - matches:
+      - path: { type: Exact, value: /metrics }
+```
+
+Try it from outside: `curl -i https://ci.example.com/metrics`.
+
 ## How to read them
 
 - A counter (`_total`) starts at 0 with its process and goes back to 0 when the Pod restarts. Use `increase()` or `rate()`, which allow for that.

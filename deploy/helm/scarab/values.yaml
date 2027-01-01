@@ -1445,8 +1445,15 @@ events:
     # the server's default, now.
     startFrom: ""
 
-# Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus
-# Operator CRDs are installed.
+# A port of its own for the server's /metrics (SCARAB_METRICS_ADDR), which asks
+# for no credential. Empty: it is on the API's port, 8080, for whoever can open
+# the web UI. Set, for example to 9090: the API's port answers 404 for it, and
+# the ClusterIP Service `<fullname>-metrics` has it.
+metrics:
+  port: ""
+
+# Prometheus scraping (ADR-0053): render a ServiceMonitor for the server and one
+# for the Data Depot when the Prometheus Operator CRDs are installed.
 serviceMonitor:
   enabled: false
   interval: 30s
