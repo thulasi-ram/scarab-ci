@@ -9,14 +9,15 @@
 #
 # Old lines are never rebuilt, so the accumulated site is kept on the
 # `gh-pages` branch: each run adds its build there, pushes, then deploys the
-# WHOLE branch through the same Pages artifact + `github-pages` environment as
-# before. (deploy-pages replaces the entire site on every deploy — without the
-# branch, publishing v0.3 would delete v0.2.) The `github-pages` environment
+# WHOLE branch as one Pages artifact, in the `github-pages` environment.
+# (A Pages deployment replaces the entire site — without the branch,
+# publishing v0.3 would delete v0.2.) The `github-pages` environment
 # must allow `v*` tags, not just main; it was main-only until 2026-10-28, which
 # rejected every tag deploy.
 #
-# The build checks out the whole repo at the TAG (or main, for the beta), so it sources ../../docs
-# (ADRs, CONTEXT) and ../../openapi.json as they were at that release.
+# The build checks out the whole repo at the TAG (or main, for the beta), so it
+# sources ../../docs (ADRs, CONTEXT) and ../../openapi.json as they were at that
+# release.
 name: docs
 
 on:
@@ -57,6 +58,8 @@ jobs:
       contents: write # push the accumulated site to gh-pages
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
+      site: ${{ steps.push.outputs.commit }}
+      artifact: ${{ steps.upload.outputs.artifact_id }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       SITE: ${{ github.workspace }}/site
@@ -133,17 +136,22 @@ jobs:
           fi
           node scripts/docs-version.mjs manifest "$SITE/versions.json" "$TAG" "$LATEST"
 
+      # `--allow-empty`: every publish has a commit of its own, which names its
+      # deployment below.
       - name: Push the site to gh-pages
+        id: push
         if: steps.plan.outputs.publish == 'true'
         working-directory: site
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
-          git diff --cached --quiet || git commit -q -m "docs: publish $TAG"
+          git commit -q --allow-empty -m "docs: publish $TAG"
           git push origin HEAD:refs/heads/gh-pages
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - if: steps.plan.outputs.publish == 'true'
+      - id: upload
+        if: steps.plan.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
@@ -156,10 +164,42 @@ jobs:
     # Least privilege for Pages deploys via OIDC.
     permissions:
       pages: write # deploy the Pages artifact
-      id-token: write # deploy-pages proves the run's identity with OIDC
+      id-token: write # Pages checks the run's identity with OIDC
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Not actions/deploy-pages: it names the deployment after the commit the
+      # run is for. Pages takes a name it knows for a deployment it has, says
+      # that it succeeded and keeps the old site
+      # (github.com/actions/deploy-pages/issues/383). A release's tag is on the
+      # merge commit that published the beta, so the docs of 0.36.0 did not
+      # appear. The name must be a commit; the one on gh-pages is new each time.
       - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.publish.outputs.artifact }}
+          SITE_COMMIT: ${{ needs.publish.outputs.site }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/pages/deployments"
+          oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$oidc"
+          made=$(gh api "$api" -F artifact_id="$ARTIFACT" \
+            -f pages_build_version="$SITE_COMMIT" -f oidc_token="$oidc")
+          echo "page_url=$(jq -er .page_url <<< "$made")" >> "$GITHUB_OUTPUT"
+          id=$(jq -er .id <<< "$made")
+          for _ in {1..100}; do
+            sleep 5
+            status=$(gh api "$api/$id" --jq .status) || status=unknown
+            echo "$status"
+            case $status in
+              succeed) exit 0 ;;
+              *_failed | *_perms_error | *_cancelled | *_lost)
+                echo "::error::Pages deployment of $SITE_COMMIT: $status"
+                exit 1 ;;
+            esac
+          done
+          echo "::error::Pages deployment of $SITE_COMMIT did not end in time (last: $status)"
+          exit 1
