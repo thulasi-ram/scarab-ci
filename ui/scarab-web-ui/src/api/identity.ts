@@ -317,7 +317,17 @@ export function accessReviewPath(org: string | null, format: "csv" | "json"): st
 export async function accessReviewCsv(org: string | null): Promise<{ name: string; file: Blob }> {
   const res = await send(accessReviewPath(org, "csv"), "GET");
   const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
-  return { name: name ?? "scarab-access.csv", file: await res.blob() };
+  const file = await res.blob();
+  if (!isWholeReview(await file.slice(-500).text())) {
+    throw new Error("The download was cut off, so the list is not whole. Try again.");
+  }
+  return { name: name ?? "scarab-access.csv", file };
+}
+
+/** Whether a review's CSV ends with the row the server writes last, when it
+ * has written all the others. `end`: the end of the file. */
+export function isWholeReview(end: string): boolean {
+  return /(^|\r\n)"end_of_review",[^\r\n]*\r\n$/.test(end);
 }
 
 /** One row of an org's Members list (`GET /v1/orgs/{org}/members`): a

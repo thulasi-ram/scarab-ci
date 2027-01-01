@@ -61,7 +61,8 @@ export function personAccessRoute(method: string, path: string, search: string):
   if (path === "/v1/access-review") {
     const scope = new URLSearchParams(search).get("org") ?? "all-orgs";
     const rows = bindings.map((b) => `"${b.project ? "repository_role" : "org_role"}","${b.id}","${b.handle}","${b.role}"`);
-    return new Response(["\"kind\",\"person_id\",\"handle\",\"role\"", ...rows, ""].join("\r\n"), {
+    const end = `"end_of_review","","","${rows.length}"`;
+    return new Response(["\"kind\",\"person_id\",\"handle\",\"name\"", ...rows, end, ""].join("\r\n"), {
       headers: {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="scarab-access-${scope}-2026-07-01.csv"`,

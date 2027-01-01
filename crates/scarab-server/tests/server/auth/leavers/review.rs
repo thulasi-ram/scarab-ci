@@ -222,7 +222,8 @@ async fn a_review_of_more_people_asks_no_more_queries() {
 /// An install with more roles than one JSON answer takes: a role for a person
 /// in each of many repositories.
 /// Kills: a review made whole in memory, however long; a refusal that does not
-/// say what to do; and a CSV that stops at the limit or at a batch.
+/// say what to do; and a CSV that stops at the limit or at a batch, or whose end
+/// does not say that it is whole.
 #[tokio::test]
 async fn a_review_too_long_for_json_is_whole_as_csv() {
     let Some(mut w) = world(&["root"], |st| st).await else {
@@ -251,5 +252,10 @@ async fn a_review_too_long_for_json_is_whole_as_csv() {
         .map(|line| line.split(',').nth(7).unwrap())
         .collect();
     assert_eq!(repositories.len(), 50_001);
+    // Without the heading and itself.
+    let before = text.lines().count() - 2;
+    let last = text.lines().last().unwrap();
+    assert!(last.starts_with("\"end_of_review\""), "{last}");
+    assert!(last.contains(&format!("\"{before}\"")), "{last}");
     w.tdb.cleanup().await;
 }

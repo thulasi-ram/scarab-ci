@@ -98,6 +98,10 @@ const BATCH: usize = 1_000;
 /// holds a connection meanwhile.
 const READER_WAIT: Duration = Duration::from_secs(60);
 
+/// How long the whole review takes at most: a slow reader could take each batch
+/// in time and hold the connection, and its snapshot, for a day.
+const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
+
 /// `$1` the org, or NULL for all; `$2` now; `$3`, `$4` the login providers and
 /// their forges; `$5` whether whoever signs in reads every org.
 const GRANTS: &str = "
@@ -183,7 +187,7 @@ const GRANTS: &str = "
 impl PostgresDb {
     /// Who has access, in batches. The first has the people of
     /// [`AccessReviewOf::also`]. Reading stops when the receiver is dropped,
-    /// or takes nothing for [`READER_WAIT`]; `slot` is given back then.
+    /// takes nothing for [`READER_WAIT`], or after [`REVIEW_LIMIT`]; `slot` is given back then.
     pub fn access_review(
         &self,
         of: AccessReviewOf,
@@ -193,8 +197,13 @@ impl PostgresDb {
         let pool = self.pool().clone();
         tokio::spawn(async move {
             let _slot = slot;
-            if let Err(e) = send_batches(&pool, &of, &tx).await {
-                let _ = tokio::time::timeout(READER_WAIT, tx.send(Err(e))).await;
+            let reading = send_batches(&pool, &of, &tx);
+            match tokio::time::timeout(REVIEW_LIMIT, reading).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    let _ = tokio::time::timeout(READER_WAIT, tx.send(Err(e))).await;
+                }
+                Err(_) => tracing::warn!("an access review was not read within 10 minutes"),
             }
         });
         rx

@@ -33,8 +33,9 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 /// the CLI (or `security setup`'s wait) forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The longest a file the server writes may take.
-const FILE_TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest a file the server writes may take: longer than the server's own
+/// limit of 10 minutes.
+const FILE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 
 #[derive(Debug, Subcommand)]
 pub enum SecurityCommand {

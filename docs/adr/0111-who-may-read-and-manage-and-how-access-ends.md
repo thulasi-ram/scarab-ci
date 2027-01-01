@@ -222,7 +222,8 @@ every GitHub host that has a connection through a GitHub App, with no threshold 
 connections stays, so a new member is known at once. The existing guards stay: an empty answer changes nothing, and a rate limit ends the pass.
 
 GitHub pages its list by position, so a person can fall between two pages when others leave while it is read. Before anything is taken
-from a person the list leaves out, GitHub is asked about them by name. They lose it only when the answer is that they are no member; an error
+from a person the list leaves out, GitHub is asked for the login of their account id, which a rename changes, and whether that login is a
+member. They lose it only when the answer is that they are no member; an error
 keeps them until the next pass. A pass asks at most 200 times, and the next one goes on.
 
 The first pass after the upgrade takes roles, tokens and approver entries from people who left long ago, and nothing restores them. That is
@@ -245,7 +246,8 @@ owners entry that nobody has signed in with is a row with the entry as written. 
 known members and the time they were read.
 
 The review is read from the database 1,000 rows at a time, and the CSV is sent as it is read, so its size is not limited by the server's
-memory. JSON is made whole and has at most 50,000 rows; above that the answer is 413 and says to ask for CSV or for one org. A server makes
+memory. Its last row has the kind `end_of_review` and the number of rows before it, so a file that was cut off shows it. The whole review
+may take 10 minutes. JSON is made whole and has at most 50,000 rows; above that the answer is 413 and says to ask for CSV or for one org. A server makes
 two reviews at a time, since each holds a database connection.
 
 The server writes both formats; the CLI prints what it gets. A row of a removed person is marked as removed. The CSV quotes every cell. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, because a person chooses

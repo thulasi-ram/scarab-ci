@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { accessReviewPath, type PersonAccess } from "./api/client";
+import { accessReviewPath, isWholeReview, type PersonAccess } from "./api/client";
 import { endsAtOnce, needsSomebodyElse, unfinished } from "./person-access";
 
 const nothing: PersonAccess = {
@@ -52,4 +52,13 @@ test("what is left for somebody else is said before the removal", () => {
 test("an access review's address names the org only when there is one", () => {
   expect(accessReviewPath("a&b", "csv")).toBe("/v1/access-review?org=a%26b&format=csv");
   expect(accessReviewPath(null, "csv")).toBe("/v1/access-review?format=csv");
+});
+
+// Kills: a download that is saved as an access review with rows missing.
+test("only an access review with its last row is whole", () => {
+  const rows = '"kind","name"\r\n"org_role",""\r\n';
+  expect(isWholeReview(`${rows}"end_of_review","1"\r\n`)).toBe(true);
+  expect(isWholeReview(rows)).toBe(false);
+  expect(isWholeReview(`${rows}"end_of_review","1`)).toBe(false);
+  expect(isWholeReview(`${rows}"org_role","\r\n""end_of_review"",x"\r\n`)).toBe(false);
 });

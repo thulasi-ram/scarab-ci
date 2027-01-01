@@ -69,7 +69,7 @@ restore as `person.restored`. Each org where a role or token ended has a `left_o
 ## When somebody leaves the GitHub org
 
 Scarab asks GitHub every 6 hours who is in each org, for every connection through a GitHub App, and takes away what the forge gave to
-somebody who left. A person the list leaves out is asked about by name first, and keeps everything if GitHub does not answer. Scarab asks up to 200 times
+somebody who left. A person the list leaves out is asked about first, under the login their account has now, and keeps everything if GitHub does not answer. Scarab asks up to 200 times
 each time, and goes on with the rest 6 hours later. An admin does nothing for that. [Who is a member](/scarab-ci/get-started/deploy-helm/#who-is-a-member) says what goes and what stays: a role that an
 admin gave in Scarab stays. The App needs the permission **Members: read**; without it the connection's page says that Scarab cannot tell who left.
 On Forgejo, and with a GitHub connection that uses a token, Scarab notices at the person's next sign-in only.
@@ -90,8 +90,9 @@ scarab access export --format json > access.json
 An API token belongs to one org, so it cannot read the list of every org. Each read is in the security log as `access_review.read`, because the
 list names everyone.
 
-JSON has at most 50,000 rows. Above that the answer is 413: ask for CSV, which has no limit, or for one org. A CSV download that breaks off is not
-whole. Each server makes two reviews at a time, and answers 503 to another one.
+JSON has at most 50,000 rows. Above that the answer is 413: ask for CSV, which has no limit, or for one org. The CSV ends with a row of the kind `end_of_review`,
+whose `name` is the number of rows before it. **A file without that row is not whole**: download it again. `scarab access export` and the web UI
+check this and fail. A CSV may take 10 minutes to read. Each server makes two reviews at a time, and answers 503 to another one.
 
 `kind` says what a row is:
 
@@ -106,6 +107,7 @@ whole. Each server makes two reviews at a time, and answers 503 to another one.
 | `api_token`, `connected_app` | one that works now |
 | `service_account_role`, `service_account_token` | role and token of a service account; `contact` answers for it |
 | `reads_without_role` | person who reads because of [`signInReads: everyone`](/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read) |
+| `end_of_review` | CSV file, at its end: everything was written |
 
 - The other columns are the person's id, handle, linked accounts and last sign-in, the org, repository, Environment, name and role, and
   when it was made, last used and expires. `origin` says where a role came from: `native` was given in Scarab, `import:github` by a re-sync of collaborators.

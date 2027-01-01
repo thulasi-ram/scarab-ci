@@ -9,17 +9,21 @@ use std::sync::{Arc, Mutex};
 use stub::Reply;
 
 /// Kills: an export that changes the file the server wrote, asks for another
-/// org or format than was typed, or ends well with an error in the file, which
+/// org or format than was typed, prints one that was cut off, or ends well with an error in the file, which
 /// a cron job would keep as its review.
 #[tokio::test]
 async fn it_prints_the_file_of_the_server_or_fails() {
-    const FILE: &str = "\"kind\",\"handle\"\r\n\"org_role\",\"'=cmd()\"\r\n";
+    const FILE: &str =
+        "\"kind\",\"handle\"\r\n\"org_role\",\"'=cmd()\"\r\n\"end_of_review\",\"\"\r\n";
+    const CUT_OFF: &str = "\"kind\",\"handle\"\r\n\"org_role\",\"'=cmd()\"\r\n";
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
     let (url, task) = stub::serve(move |request| {
         let token = request.header("authorization");
         seen.lock().unwrap().push((request.path.clone(), token));
-        if request.path.contains("org=") {
+        if request.path.contains("org=long") {
+            Reply::new(200, "text/csv", CUT_OFF)
+        } else if request.path.contains("org=") {
             Reply::new(200, "text/csv", FILE)
         } else {
             Reply::new(403, "text/plain", "only an install-wide owner, signed in")
@@ -36,6 +40,12 @@ async fn it_prints_the_file_of_the_server_or_fails() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(String::from_utf8(done.stdout).unwrap(), FILE);
 
+    let cut = run(&["--org", "long", "--format", "csv"]).await.unwrap();
+    assert_eq!(cut.status.code(), Some(1));
+    assert!(cut.stdout.is_empty(), "{cut:?}");
+    let said = String::from_utf8(cut.stderr).unwrap();
+    assert!(said.contains("cut off"), "{said}");
+
     let refused = run(&[]).await.unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty(), "{refused:?}");
@@ -46,6 +56,10 @@ async fn it_prints_the_file_of_the_server_or_fails() {
     let wanted = [
         (
             "/v1/access-review?format=csv&org=a%26b".to_string(),
+            token.clone(),
+        ),
+        (
+            "/v1/access-review?format=csv&org=long".to_string(),
             token.clone(),
         ),
         ("/v1/access-review?format=json".to_string(), token),

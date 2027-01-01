@@ -123,8 +123,9 @@ impl Format {
 /// connected app and service account, each a row. With `org`, an Admin of the
 /// org, also with an API token of role Admin; without it, an install-wide owner
 /// in a session. CSV quotes every cell, and puts a `'` before one that a
-/// spreadsheet would run as a formula. It has no limit on rows, and JSON has one of
-/// 50,000. It holds no token and no secret. Each
+/// spreadsheet would run as a formula. Its last row has the kind `end_of_review`
+/// and the number of rows before it as its name: a file without it is not whole.
+/// It has no limit on rows but one of 10 minutes, and JSON has one of 50,000 rows. It holds no token and no secret. Each
 /// read is a security event.
 #[utoipa::path(
     get,
@@ -496,14 +497,31 @@ const COLUMNS: [&str; 18] = [
     "read_at",
 ];
 
-/// The review as CSV, sent as it is read. An error cuts the answer off, so the
-/// reader sees that it is not whole.
+/// The `kind` of the last CSV row, which has the number of rows before it as its
+/// `name`.
+const END: &str = "end_of_review";
+
+/// The review as CSV, sent as it is read. An error cuts the answer off before
+/// the [`END`] row, so a saved file shows too that it is not whole.
 fn csv(review: Review) -> impl Stream<Item = Result<String, std::io::Error>> {
     let head = COLUMNS.map(cell).join(",") + "\r\n";
-    let rows = stream::try_unfold(review, |mut review| async move {
+    let rows = stream::try_unfold(Some((review, 0)), |reading| async move {
+        let Some((mut review, before)) = reading else {
+            return Ok(None);
+        };
         match review.next().await {
-            Ok(Some(rows)) => Ok(Some((csv_rows(&rows), review))),
-            Ok(None) => Ok(None),
+            Ok(Some(rows)) => {
+                let reading = (review, before + rows.len());
+                Ok(Some((csv_rows(&rows), Some(reading))))
+            }
+            Ok(None) => {
+                let end = AccessReviewRow {
+                    kind: END.into(),
+                    name: Some(before.to_string()),
+                    ..Default::default()
+                };
+                Ok(Some((csv_rows(&[end]), None)))
+            }
             Err(_) => {
                 tracing::error!("an access review stopped before its end; its CSV was cut off");
                 Err(std::io::Error::other("the access review stopped"))
