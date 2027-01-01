@@ -615,14 +615,21 @@ async fn admit_unrecorded(
     // Run. A store failure is an error, so no Policy is evaluated as if the
     // Run had no starter.
     let linked = ports.links.principal_of(event, repo).await?;
-    let started_by = match event {
+    let upstream = match event {
         scarab_forge::Event::Upstream { run, .. } => {
-            policy_checkpoints::run_started_by(db, &RunId(run.clone())).await?
+            Some(db.run_trigger_record(&RunId(run.clone())).await?)
         }
-        _ => linked.clone(),
+        _ => None,
     };
-    let asked_by =
-        RecordedAsk::of_new_run(db, event, linked.as_ref().map(|p| p.id.as_str())).await?;
+    let started_by = match &upstream {
+        Some(record) => record.as_ref().and_then(policy_checkpoints::started_by),
+        None => linked.clone(),
+    };
+    let asked_by = RecordedAsk::of_new_run(
+        event,
+        linked.as_ref().map(|p| p.id.as_str()),
+        upstream.as_ref().and_then(Option::as_ref),
+    );
     // ADR-0078 §1-3: the Environment adds its approval gate (or refuses the
     // Run), and every `manual` gate is marked an Environment approval gate
     // or not — before anything below reads the Run's Steps, so the Policies

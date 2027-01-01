@@ -232,13 +232,46 @@ async fn an_approver_who_reruns_the_deploy_does_not_approve_it() {
     assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
 }
 
+/// Carl rejected alice's Run. Bob retries the gate, which opens a new wait for
+/// a deploy nobody else asks for now, so carl has to approve it.
+/// Kills: a Retry as the way to bring back a rejected deploy and release it
+/// oneself.
+#[tokio::test]
+async fn an_approver_who_retries_a_rejected_gate_does_not_release_it() {
+    let approvers = ["alice", "bob", "carl"];
+    let s = signed_in(protection(&approvers, Some(1), SelfApproval::Refuse)).await;
+    let run = at_the_gate(&s, Start::By("alice")).await;
+    let mut reject = crate::common::approve_body(s.db.as_ref(), &run, "approve").await;
+    reject["reason"] = "not today".into();
+    let (st, b) = post_as(&s, &run, "gates/approve/reject", "carl", reject.to_string()).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+
+    let (st, b) = post_as(&s, &run, "steps/approve/retry", "bob", String::new()).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    s.tick(&run, 4).await;
+    let (st, b) = approve_as(&s, &run, "bob").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "self_approval_refused", "{b}");
+    let (_, b) = approve_as(&s, &run, "carl").await;
+    assert_eq!(b["released"], true, "{b}");
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
 /// Alice started the Run as one account, and links it to another one of hers
 /// before she approves.
 /// Kills: an asker compared with the approver by the id the Run recorded.
 #[tokio::test]
 async fn an_account_linked_after_the_start_is_the_starter() {
-    use scarab_identity::{FoldedPasskey, IdentityStore, Placeholder, ProviderIdentity};
-    let store = Arc::new(scarab_testkit::InMemoryIdentities::new());
+    use scarab_identity::{
+        FoldedPasskey, IdentityStore, LinkOutcome, Placeholder, ProviderIdentity,
+    };
+    let Some((tdb, store)) = crate::common::fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
     let ident = |provider: &str, id: &str, handle: &str| ProviderIdentity {
         provider: provider.into(),
         external_id: id.into(),
@@ -263,10 +296,14 @@ async fn an_account_linked_after_the_start_is_the_starter() {
     sign_in_approvers(&mut s, &[kept, bob]).await;
     let run = s.dispatch_as(folded, GATED).await.expect("admitted");
     s.tick(&run, 6).await;
-    store
+    let linked = store
         .link(kept, &second, 1, &FoldedPasskey::Unproven)
         .await
         .unwrap();
+    assert!(
+        matches!(&linked, LinkOutcome::Merged { from, .. } if from == folded),
+        "{linked:?}"
+    );
 
     let (st, b) = approve_as(&s, &run, kept).await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
@@ -275,10 +312,11 @@ async fn an_account_linked_after_the_start_is_the_starter() {
     assert_eq!(b["released"], true, "{b}");
     s.tick(&run, 4).await;
     assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
+    tdb.cleanup().await;
 }
 
 /// The record of who started the Run cannot be read at the launch.
-/// Kills: a launch that reads it where self-approval is allowed, which costs
+/// Kills: an approval or a launch that reads it where self-approval is allowed, which costs
 /// every install a query, and one that goes on where it is refused.
 #[tokio::test]
 async fn who_started_it_is_read_only_where_it_matters_and_must_be_known() {
@@ -287,6 +325,8 @@ async fn who_started_it_is_read_only_where_it_matters_and_must_be_known() {
         let run = at_the_gate(&s, Start::By("alice")).await;
         let (_, b) = approve_as(&s, &run, "bob").await;
         assert_eq!(b["released"], true, "{own:?}: {b}");
+        let reads = u64::from(own == SelfApproval::Refuse);
+        assert_eq!(s.db.ask_reads(), reads, "{own:?}");
         s.db.fail_trigger_reads(&run);
         s.tick(&run, 4).await;
         let shipped = s.status(&run, "ship").await == StepStatus::Succeeded;

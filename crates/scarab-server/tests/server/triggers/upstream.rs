@@ -327,6 +327,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         skipped_by_condition: Vec::new(),
         skipped_by_condition_truncated: false,
         check_lanes: Default::default(),
+        rerun_by: Vec::new(),
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -475,6 +476,7 @@ steps:
         skipped_by_condition: Vec::new(),
         skipped_by_condition_truncated: false,
         check_lanes: Default::default(),
+        rerun_by: Vec::new(),
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))

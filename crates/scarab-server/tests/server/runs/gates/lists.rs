@@ -897,8 +897,8 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
 
 /// amy, who started the Run, is one of its two approvers, and the Environment
 /// refuses self-approval.
-/// Kills: a gate on the list of someone whose approval is then refused, and one
-/// that is on nobody's.
+/// Kills: a gate on the list of someone whose approval is then refused, one
+/// that is on nobody's, and a list that asks the store once for each gate.
 #[tokio::test]
 async fn a_gate_is_not_listed_for_the_approver_who_started_the_run() {
     let w = world().await;
@@ -919,12 +919,25 @@ async fn a_gate_is_not_listed_for_the_approver_who_started_the_run() {
         .await
         .unwrap();
     let done = ExecState::Succeeded;
-    let run = at_gate_after(&w, "amy", "acme", "api", "deploy", "ship the api", done).await;
-    for (who, waits) in [("amy", false), ("dan", true)] {
+    let run = at_gate_after(
+        &w,
+        "amy",
+        "acme",
+        "api",
+        "deploy",
+        "ship the api",
+        done.clone(),
+    )
+    .await;
+    let next = at_gate_after(&w, "amy", "acme", "api", "deploy", "ship it again", done).await;
+    for (who, waits, reads) in [("amy", false, 1), ("dan", true, 2)] {
         let s = w.h.browser_session(scoped(who)).await;
         let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &s).await;
         assert_eq!(st, StatusCode::OK, "{page}");
-        assert_eq!(run_ids(&page).contains(&run.0), waits, "{who}: {page}");
+        for r in [&run, &next] {
+            assert_eq!(run_ids(&page).contains(&r.0), waits, "{who}: {page}");
+        }
+        assert_eq!(w.h.db.ask_reads(), reads, "{who}");
         if waits {
             let approvals = json!({ "given": 0, "needed": 1 });
             assert_eq!(row(&page, &run)["approvals"], approvals, "{page}");

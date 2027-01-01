@@ -482,6 +482,7 @@ steps:
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
             check_lanes: Default::default(),
+            rerun_by: Vec::new(),
         })
         .await;
     w.end(&follow_up, 1, ExecState::Succeeded).await;

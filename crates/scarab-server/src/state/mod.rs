@@ -1288,12 +1288,22 @@ impl AppState {
         if !rules.refuses_self_approval() {
             return Ok(rules);
         }
-        let events = self.db.events(run).await?;
-        self.asked_in(rules, run, &events, step).await
+        let gate = (run.clone(), step.clone());
+        let asked = self.who_asked(std::slice::from_ref(&gate)).await?;
+        Ok(asked.into_iter().fold(rules, |r, asked| r.asked_by(asked)))
+    }
+
+    /// Who asked for each of `gates`, in order, read together.
+    pub(crate) async fn who_asked(
+        &self,
+        gates: &[(scarab_engine::RunId, scarab_engine::StepId)],
+    ) -> Result<Vec<scarab_project::AskedBy>, scarab_engine::DbError> {
+        let identities = self.identities.as_deref();
+        crate::base::approvers::asked_by::asked_at_gates(self.db.as_ref(), identities, gates).await
     }
 
     /// [`for_whoever_asked`](Self::for_whoever_asked) with the Run's `events`
-    /// at hand.
+    /// at hand, for rules that refuse self-approval.
     pub(crate) async fn asked_in(
         &self,
         rules: scarab_project::ApproverRules,

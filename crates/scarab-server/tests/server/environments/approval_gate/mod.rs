@@ -111,7 +111,7 @@ struct Stack {
     app: axum::Router,
     /// Who the people are, for a test that links accounts; `None` compares
     /// the names as they are.
-    identities: Option<Arc<scarab_testkit::InMemoryIdentities>>,
+    identities: Option<Arc<dyn scarab_identity::IdentityStore>>,
     /// The snapshot oracle the scheduler resolves cache key files through;
     /// `None` turns every Cache off.
     snapshots: Option<Arc<FilesOracle>>,
@@ -972,27 +972,33 @@ async fn session_of(s: &Stack, who: &str) -> String {
 /// `who` (signed in by [`sign_in_approvers`]) approves gate `approve` of
 /// `run` through the route.
 async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
-    let session = session_of(s, who).await;
     let body = crate::common::approve_body(s.db.as_ref(), run, "approve").await;
-    let resp = s
-        .app
-        .clone()
-        .oneshot(
-            Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
-                .header("content-type", "application/json")
-                .header("authorization", format!("Bearer {session}"))
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
+    post_as(s, run, "gates/approve/approve", who, body.to_string()).await
+}
+
+/// `who` posts `body` to `action` of `run`.
+async fn post_as(
+    s: &Stack,
+    run: &RunId,
+    action: &str,
+    who: &str,
+    body: String,
+) -> (StatusCode, Value) {
+    let session = session_of(s, who).await;
+    let req = Request::post(format!("/v1/runs/{}/{action}", run.0))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {session}"))
+        .body(Body::from(body))
         .unwrap();
+    let resp = s.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
-    (status, body)
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX);
+    let bytes = bytes.await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())),
+    )
 }
 
 /// flow audit 0.14.0 L9, at an approval: with authentication on, ada and
