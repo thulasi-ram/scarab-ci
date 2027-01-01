@@ -135,10 +135,11 @@ pub(crate) async fn grant_environment_maintainer(
              environment. Give them one on the Members page first; Viewer is enough"
         ))
     };
-    // Said before the passkey; the store checks again as it writes.
+    // Said before the passkey; the store checks again as it writes. A role on
+    // all orgs does not count: it can end with no word to this org.
     if let Some(rbac) = st.auth_ports().rbac {
         let role = rbac
-            .role_of(&principal, &Scope::Org(org.clone()))
+            .given_role_of(&principal, &Scope::Org(org.clone()))
             .await
             .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
         if role.is_none() {

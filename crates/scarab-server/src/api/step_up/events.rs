@@ -469,8 +469,8 @@ pub(crate) async fn security_events(
     Ok(Json(page(&st, filter_of(&q)?).await?))
 }
 
-/// The Org's admins: Admin/Owner bindings on the Org scope — plus, for a
-/// global caller only, the bootstrap owners entries. Who the install's
+/// The Org's admins: Admin/Owner bindings on the Org scope and the people who
+/// are Admin on all orgs — plus, for a global caller only, the bootstrap owners entries. Who the install's
 /// owners are, and which of them hold no passkey, is install posture: an Org
 /// admin must not learn it from their Org's summary.
 ///
@@ -486,6 +486,11 @@ async fn org_admins(
         for (b, _) in rbac.bindings(org).await.map_err(store_err)? {
             if b.scope == Scope::Org(org.to_string()) && b.role >= Role::Admin {
                 admins.insert(b.subject);
+            }
+        }
+        for given in rbac.all_orgs_roles().await.map_err(store_err)? {
+            if given.role >= Role::Admin {
+                admins.insert(given.subject);
             }
         }
     }

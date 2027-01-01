@@ -18,8 +18,28 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Reading needs a role, on existing installs too.** Until now whoever signed in could read every org. After the upgrade a person who
+  holds no role reads nothing: the dashboard tells them so, with the handle to send to an admin.
+  - Someone with a role in one org or repository goes on reading there, and no longer reads the others.
+  - Not affected: the people in `scarab.oauth.owners`, who always get in, and API tokens.
+  - To see who loses access, open **Organization settings › Members › Signed in, no role** in each org, before or after the upgrade. It has the last 90
+    days. Someone who used only the command line is in the owners' **Sign-in records**.
+  - To give roles, use **Re-sync collaborators** on a repository's **Settings › Access** page, which takes them from the forge, or give a
+    role to each person on that list. An owner can also make a person [Reader on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+  - To keep it as it was, set `scarab.oauth.signInReads: everyone` before you upgrade.
+
+  [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `crates/scarab-db-postgres/rollback/0189_revert.sql`.
+  Everyone who signs in reads every org again on 0.37. Roles on all orgs do nothing there, and are back after the next upgrade.
+
 ### Features
 
+- **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
+  page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
+  write approves, this Admin included.
+  [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

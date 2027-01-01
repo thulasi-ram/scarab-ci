@@ -57,6 +57,7 @@ import {
   testResults,
 } from "./rich-runs";
 import {
+  allOrgsRoles,
   apiTokens,
   authProviders,
   bindings,
@@ -209,6 +210,14 @@ export function route(pathname: string, search: string, method: string, body = "
     if (had && admin) without.push(handle);
     return json({ subject: id, handle, removed: had ? 2 : 0, windows_revoked: had ? 1 : 0 });
   }
+  // A role on all orgs: PUT gives it, DELETE takes it.
+  const allOrgs = p.match(/^\/v1\/all-orgs-roles\/([^/]+)$/);
+  if (allOrgs && (method === "PUT" || method === "DELETE")) {
+    const id = decodeURIComponent(allOrgs[1]!);
+    if (method === "PUT") allOrgsRoles.set(id, (JSON.parse(body || "{}") as { role: string }).role);
+    else allOrgsRoles.delete(id);
+    return new Response(null, { status: 204 });
+  }
   const membersOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/members$/) : null;
   if (membersOf) return json(orgMembers(decodeURIComponent(membersOf[1]!)));
   const visitorsOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/visitors$/) : null;
@@ -226,6 +235,7 @@ export function route(pathname: string, search: string, method: string, body = "
       display_name: who.display_name ?? null,
       claimed: who.claimed ?? true,
       bindings: held,
+      all_orgs_role: allOrgsRoles.get(id) ?? null,
     });
   }
   if (p === "/v1/step-up/requests/req-demo-1") return json(stepUpRequest);

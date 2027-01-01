@@ -242,6 +242,26 @@ export async function getMember(org: string, id: string): Promise<Member | null>
   return data;
 }
 
+/** Give a person a role on all orgs, in place of the one they hold
+ * (`PUT /v1/all-orgs-roles/{id}`), as an owner of the server; asks for a
+ * passkey. */
+export async function giveAllOrgsRole(id: string, role: string): Promise<void> {
+  const { error, response } = await api.PUT("/v1/all-orgs-roles/{id}", {
+    params: { path: { id } },
+    body: { role },
+  });
+  if (!response.ok) throw new Error(errorText(error) || `could not give the role (${response.status})`);
+}
+
+/** Take a person's role on all orgs (`DELETE /v1/all-orgs-roles/{id}`), as an
+ * owner of the server. */
+export async function takeAllOrgsRole(id: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/all-orgs-roles/{id}", {
+    params: { path: { id } },
+  });
+  if (!response.ok) throw new Error(errorText(error) || `could not take the role (${response.status})`);
+}
+
 /** One row of an org's Members list (`GET /v1/orgs/{org}/members`): a
  * person who holds a role in the org, or whom the forge listed as a member
  * of an account the org's connections serve when they last signed in, with

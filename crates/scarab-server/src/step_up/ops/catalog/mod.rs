@@ -1,11 +1,13 @@
 //! The catalogue: one [`Op`] for each governed route, and [`ALL`] of them.
 
+mod all_orgs;
 mod libraries;
 mod policies;
 mod reads;
 mod repairs;
 mod sessions;
 
+pub use all_orgs::*;
 pub use libraries::*;
 pub use policies::*;
 pub use reads::*;
@@ -1692,7 +1694,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 152] = [
+pub static ALL: [&Op; 154] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1728,6 +1730,8 @@ pub static ALL: [&Op; 152] = [
     &TOKEN_REVOKE_OWN,
     &SESSIONS_END,
     &SESSIONS_END_OWN,
+    &ALL_ORGS_ROLE_GRANT,
+    &ALL_ORGS_ROLE_REVOKE,
     &RUN_CANCEL,
     &GATE_REJECT,
     &PRIVILEGE_GRANT_DELETE,

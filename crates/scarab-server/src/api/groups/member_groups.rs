@@ -474,6 +474,16 @@ pub(crate) async fn add_group_members(
     let caller = org_admin(&st, &headers, &org).await?;
     let group = stored_group(&st, &org, &id).await?;
     let added = named_people(&st, &body.members).await?;
+    caller
+        .refuse_naming_itself(
+            &st,
+            &rbac_scope(&org, None),
+            added
+                .iter()
+                .filter(|id| !group.members.iter().any(|m| m.principal == **id))
+                .map(String::as_str),
+        )
+        .await?;
     let people = People::lookup(st.identities.as_deref(), added.iter().map(String::as_str)).await;
     let handles = people.handles(&added);
     guard

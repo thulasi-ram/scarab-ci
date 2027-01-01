@@ -1,5 +1,5 @@
-//! The people an org knows: everyone who holds a role in it (org or
-//! repository), everyone the forge listed as a member of an account one of
+//! The people an org knows: everyone who holds a role in it (org,
+//! repository or all orgs), everyone the forge listed as a member of an account one of
 //! its connections serves, and everyone who signed in and opened it in the
 //! last 90 days. The Members list, the list of people with no role and the
 //! Grant role search read this one set, so an admin of one org never sees
@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use scarab_identity::{Binding, ForgeOrgMembership, OrgVisit};
+use scarab_identity::{AllOrgsRole, Binding, ForgeOrgMembership, OrgVisit};
 
 use crate::base::error::ApiError;
 use crate::base::people::{People, PersonDto};
@@ -21,6 +21,8 @@ use crate::state::AppState;
 /// One read of who an org knows, by Principal. One query per source.
 pub(crate) struct OrgPeople {
     bindings: Vec<Binding>,
+    /// The roles on all orgs, this one among them.
+    on_all_orgs: Vec<AllOrgsRole>,
     memberships: Vec<ForgeOrgMembership>,
     /// Empty when read for [`OrgPeople::members`], which does not need them.
     visits: Vec<OrgVisit>,
@@ -36,6 +38,8 @@ pub(crate) struct MemberRow {
     /// no identity store knows them.
     pub(crate) claimed: Option<bool>,
     pub(crate) org_role: Option<String>,
+    /// The role they hold on all orgs.
+    pub(crate) all_orgs_role: Option<String>,
     /// By name, sorted.
     pub(crate) repositories: Vec<String>,
     /// They hold an org or repository role.
@@ -78,6 +82,10 @@ impl OrgPeople {
                 .collect(),
             None => Vec::new(),
         };
+        let on_all_orgs = match st.rbac.as_ref() {
+            Some(rbac) => rbac.all_orgs_roles().await.map_err(store_err)?,
+            None => Vec::new(),
+        };
         let (memberships, visits) = match st.identities.as_ref() {
             Some(store) => {
                 let memberships = store.forge_org_memberships(org).await.map_err(store_err)?;
@@ -96,12 +104,14 @@ impl OrgPeople {
                 bindings
                     .iter()
                     .map(|b| b.subject.as_str())
+                    .chain(on_all_orgs.iter().map(|g| g.subject.as_str()))
                     .chain(memberships.iter().map(|m| m.principal.as_str()))
                     .chain(visits.iter().map(|v| v.principal.as_str())),
             )
             .await;
         Ok(OrgPeople {
             bindings,
+            on_all_orgs,
             memberships,
             visits,
             people,
@@ -136,6 +146,10 @@ impl OrgPeople {
                     }
                 }
             }
+        }
+        for given in &self.on_all_orgs {
+            let row = self.row(&mut rows, &given.subject);
+            row.all_orgs_role = Some(given.role.as_str().to_string());
         }
         for m in &self.memberships {
             let row = self.row(&mut rows, &m.principal);
@@ -175,6 +189,7 @@ impl OrgPeople {
             claimed: self.people.get(reference).map(|r| r.claimed_at.is_some()),
             person,
             org_role: None,
+            all_orgs_role: None,
             repositories: Vec::new(),
             bound: false,
             forge_listed: false,
@@ -188,6 +203,7 @@ impl OrgPeople {
         self.bindings
             .iter()
             .map(|b| self.people.id(&b.subject))
+            .chain(self.on_all_orgs.iter().map(|g| g.subject.clone()))
             .chain(self.memberships.iter().map(|m| m.principal.clone()))
             .collect()
     }

@@ -348,6 +348,12 @@ pub async fn wire_login(
     for login in providers {
         state = state.with_oauth_login(login);
     }
+    tracing::info!(
+        value = config.sign_in_reads.as_str(),
+        "login: what a person who signs in can read without a role (everyone: every org; \
+         roles: nothing; scarab.oauth.signInReads)"
+    );
+    state = state.with_sign_in_reads(config.sign_in_reads);
     state = state
         // Scoped RBAC (ADR-0049 C2): per-request role-in-Org/Project from
         // the native bindings in Postgres.

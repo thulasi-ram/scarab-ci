@@ -27,6 +27,8 @@ pub enum MemberVia {
     /// At their last sign-in the forge listed them as a member of an account
     /// one of the org's connections serves. Grants nothing.
     ForgeMembership,
+    /// They hold a role on all orgs, which an install-wide owner gave them.
+    AllOrgsRole,
 }
 
 /// One row of an org's Members list.
@@ -43,9 +45,12 @@ pub struct OrgMemberDto {
     /// Their org role (`viewer` | `member` | `admin` | `owner`); absent =
     /// none.
     pub org_role: Option<String>,
+    /// The role they hold on all orgs (`viewer` | `admin`), this one among
+    /// them; absent = none. Only an install-wide owner changes it.
+    pub all_orgs_role: Option<String>,
     /// The repositories they hold a role in, by name.
     pub repositories: Vec<String>,
-    /// Why they are listed: one or both.
+    /// Why they are listed: one or more.
     pub via: Vec<MemberVia>,
     /// When the forge last said they are a member, in milliseconds: the
     /// latest across their login providers. A sign-in the forge did not
@@ -93,10 +98,12 @@ pub(crate) async fn list_members(
             via: [
                 (r.bound, MemberVia::Binding),
                 (r.forge_listed, MemberVia::ForgeMembership),
+                (r.all_orgs_role.is_some(), MemberVia::AllOrgsRole),
             ]
             .into_iter()
             .filter_map(|(on, via)| on.then_some(via))
             .collect(),
+            all_orgs_role: r.all_orgs_role,
             seen_at: r.seen_at,
             forge_accounts: None,
         })

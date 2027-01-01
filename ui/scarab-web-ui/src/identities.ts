@@ -233,6 +233,9 @@ export type MemberRow = {
   pending: boolean;
   /** The org-wide role; `null` = they hold roles in repositories only. */
   orgRole: string | null;
+  /** The role they hold on all orgs, this one among them; absent or `null` =
+   * none, and on rows built from bindings alone, which do not say. */
+  allOrgsRole?: string | null;
   /** The repositories they also hold a role in, by name. Their roles there
    * are managed on each repository's Settings › Access. */
   repos: string[];
@@ -289,6 +292,7 @@ export function orgMemberRows(members: OrgMemberLike[]): MemberRow[] {
       display: m.display_name || m.handle,
       pending: m.claimed === false,
       orgRole: m.org_role ?? null,
+      allOrgsRole: m.all_orgs_role ?? null,
       repos: [...m.repositories].sort((a, b) => a.localeCompare(b)),
       seenAt: m.seen_at ?? null,
       forgeAccounts: m.forge_accounts ?? undefined,
@@ -317,6 +321,7 @@ export type OrgMemberLike = {
   display_name?: string | null;
   claimed?: boolean | null;
   org_role?: string | null;
+  all_orgs_role?: string | null;
   repositories: string[];
   seen_at?: number | null;
   forge_accounts?: IdentityLike[] | null;
@@ -409,6 +414,10 @@ export function grantableRoles(held: (string | null | undefined)[]): string[] {
   const highest = Math.max(ORG_ROLES.indexOf("admin"), ...held.map(rank));
   return ORG_ROLES.slice(0, highest + 1);
 }
+
+/** The roles that can be held on all orgs, lowest first. An owner of the
+ *  server is named in its configuration. */
+export const ALL_ORGS_ROLES: readonly string[] = ["viewer", "admin"];
 
 /** A member's page in org settings, `/orgs/<org>/settings/members/<id>/manage`.
  *  The segment is the Principal's id (`p_` and 32 hex characters), never the

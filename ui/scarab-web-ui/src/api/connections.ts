@@ -3,7 +3,7 @@
 // key goes up once and never comes back); and the Diagnoses of an org's
 // repositories with their Repairs.
 import type { components } from "./schema";
-import { api, errorText, send } from "./http";
+import { api, errorText, RefusedError, send } from "./http";
 
 export type Project = components["schemas"]["ProjectDto"];
 
@@ -219,7 +219,10 @@ export async function listOrgRepos(
     },
   });
   if (error || !data) {
-    throw new Error(errorText(error) || `could not list the repositories (${response.status})`);
+    throw new RefusedError(
+      errorText(error) || `could not list the repositories (${response.status})`,
+      response.status,
+    );
   }
   return data;
 }

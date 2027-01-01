@@ -12,7 +12,7 @@ use scarab_identity::{IdentityError, LoginKind, SignInRefusal};
 
 use crate::api::auth::identities::link_callback;
 use crate::api::auth::session::{
-    loopback_login_detour, mint_session, oauth_callback_url, set_session_cookies,
+    loopback_login_detour, mint_session, oauth_callback_url, set_session_cookies, signed_in,
 };
 use crate::auth::session::{cookie_value, session_id};
 use crate::base::error::ApiError;
@@ -135,6 +135,7 @@ pub(crate) async fn login(
             return Err(refused_exchange(&st, &e, provider, LoginKind::Api).await);
         }
     };
+    let principal = signed_in(&st, principal);
     let now = st.clock.now().await.0;
     // An API/CLI exchange: never a fresh browser login (ADR-0073 §2), even
     // though it also sets the browser cookies.
@@ -278,6 +279,7 @@ pub(crate) async fn oauth_callback(
             return Err(refused_exchange(&st, &e, provider, LoginKind::Browser).await);
         }
     };
+    let principal = signed_in(&st, principal);
     let now = st.clock.now().await.0;
     let (session, csrf) = mint_session(principal, now, LoginKind::Browser);
     sessions.put(&session, provider).await.map_err(|e| {

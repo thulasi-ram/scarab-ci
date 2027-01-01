@@ -1846,3 +1846,37 @@ async fn only_a_step_the_approved_gate_admits_uses_the_environments_cache_scope(
         "admitted by the approved gate: the Environment's scope"
     );
 }
+
+/// Dave is Admin on all orgs, holds no role in acme and is not on `prod`'s
+/// list: he may write in the repository, and his approval is refused.
+/// Kills: an approver by that role alone.
+#[tokio::test]
+async fn an_admin_on_all_orgs_is_no_approver_through_it() {
+    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
+    let mut s = Stack::new(rules(&["ada"])).await;
+    sign_in_approvers(&mut s, &["ada", "dave"]).await;
+    let rbac = s.standing.as_ref().expect("signed in").rbac.clone();
+    rbac.revoke("dave", &scarab_identity::Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    rbac.know_org("acme");
+    rbac.grant_all_orgs_role(&scarab_identity::AllOrgsRole {
+        subject: "dave".into(),
+        role: scarab_identity::Role::Admin,
+        granted_by: "root".into(),
+        granted_at: 0,
+    })
+    .await
+    .unwrap();
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+
+    let (status, body) = approve_as(&s, &run, "dave").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "not_an_approver", "{body}");
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
+    let (status, body) = approve_as(&s, &run, "ada").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], true, "{body}");
+}

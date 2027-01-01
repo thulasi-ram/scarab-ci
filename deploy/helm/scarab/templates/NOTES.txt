@@ -68,11 +68,17 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
 
   Auth:     OAuth/OIDC login (ADR-0049)
   {{- if .Values.scarab.oauth.owners }}
-  Owners:   {{ join ", " .Values.scarab.oauth.owners }}  (everyone else logs in as Viewer)
+  Owners:   {{ join ", " .Values.scarab.oauth.owners }}
   {{- else }}
 
-  ⚠  scarab.oauth.owners is empty — every login authenticates as Viewer and
-     nobody can administer this install. Set at least one provider subject.
+  ⚠  scarab.oauth.owners is empty — nobody can administer this install.
+     Set at least one provider subject.
+  {{- end }}
+  {{- if eq (toString .Values.scarab.oauth.signInReads) "everyone" }}
+  Reading:  whoever signs in can read every org (scarab.oauth.signInReads)
+  {{- else }}
+  Reading:  needs a role (scarab.oauth.signInReads). An owner gives the first ones
+            under Organization settings > Members.
   {{- end }}
 {{- else }}
 

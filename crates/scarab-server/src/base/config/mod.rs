@@ -83,7 +83,8 @@
 //! | `SCARAB_EVENTS_WEBHOOK_START_FROM` | env | where a new name starts: `now` (default) or `beginning` |
 //! | `SCARAB_RETENTION_STEP_POD_MINUTES` | env | how long after a Run finishes its step Pods, and a shared service's Service and NetworkPolicy, stay in the step namespace, in minutes (git-bug 986542a); default 60. The k8s executor only; a Pod whose Run this database does not know is never deleted |
 //! | `SCARAB_RETENTION_CONFIG_FILE` | env | path to the operator retention config (ADR-0065 s2): the named RetentionProfile registry, TTL-only (YAML/JSON, gitops-managed), for logs, artifacts and packs; a bad path/parse/validation is a boot failure |
-//! | `SCARAB_OAUTH_OWNERS` | env | comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC, ADR-0049 C2); everyone else logs in as `Viewer`. An entry matches a **Principal id** (`alice` from the legacy provider, `github:alice` from a named one) **or** `<provider>:<email>` when THAT provider asserts `email_verified`. A bare email is accepted only with a single provider (ADR-0069) — unverified/absent verification never grants `Owner` |
+//! | `SCARAB_OAUTH_OWNERS` | env | comma-separated entries granted `Owner` at login (bootstrap until scoped RBAC, ADR-0049 C2); what everyone else can read is `SCARAB_SIGN_IN_READS`. An entry matches a **Principal id** (`alice` from the legacy provider, `github:alice` from a named one) **or** `<provider>:<email>` when THAT provider asserts `email_verified`. A bare email is accepted only with a single provider (ADR-0069) — unverified/absent verification never grants `Owner` |
+//! | `SCARAB_SIGN_IN_READS` | env | what a person who signs in can read before they hold a role (ADR-0111): `roles`, nothing, or `everyone`, every org. Unset or blank is `roles`. Any other value refuses boot |
 //! | `SCARAB_OAUTH_PROVIDER_ID` / `_PROVIDER_NAME` / `_FORGE_URL` | env | the legacy single provider's id (default `default`; it mints the pre-ADR-0069 bare ids), its login-button label, and the forge it IS (equal to that forge's connection `base_url`, e.g. `https://api.github.com`) so a forge import resolves through it (ADR-0069) |
 //! | `SCARAB_OAUTH_PROVIDERS` / `_FILE` | env | further login providers as a YAML/JSON list (ADR-0069): `{id, name, client_id, client_secret \| client_secret_env, authorize_url, token_url, userinfo_url, issuer?, scopes?, forge_url?, unqualified_ids?, login?}`. Ids are `[a-z0-9-]+` and prefix the Principal ids they mint. `login: false` (default `true`) makes a provider link-only: accounts on it can be linked, nobody signs in with it. Duplicate ids, two `unqualified_ids`, two providers on one `forge_url`, no provider with `login: true`, or an email owners entry qualified by a link-only provider refuse boot. Inline wins over `_FILE` |
 //! | `SCARAB_OAUTH_ALLOW_HTTP` | env | `1` accepts a login provider whose authorize, token, userinfo, issuer or forge URL is plain `http` on a host that is not loopback; each such provider gets a boot warning. Unset (default) refuses the boot, naming the provider and the field. Plain `http` on `localhost`, 127.0.0.0/8 or `::1` is accepted without it |
@@ -145,7 +146,7 @@ pub use error::ConfigError;
 pub use event_webhook::{EventWebhook, SigningKey};
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
-pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
+pub use oauth::{OAuthConfig, OAuthServerConfig, SignInReads, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
@@ -440,6 +441,9 @@ pub struct Config {
     pub plugins: PluginsConfig,
     /// Step-up confirmation (ADR-0073, `SCARAB_STEP_UP`).
     pub step_up: StepUpMode,
+    /// What a person who signs in may read without a role (ADR-0111 §1),
+    /// `SCARAB_SIGN_IN_READS`.
+    pub sign_in_reads: SignInReads,
     /// The OAuth authorization server for Plugin endpoints (ADR-0086 §7),
     /// `SCARAB_OAUTH_SERVER=on`. `None`: off, and every OAuth route answers
     /// 404.
@@ -1093,6 +1097,7 @@ impl Config {
             chart_version,
             plugins,
             step_up,
+            sign_in_reads: SignInReads::from_env(env("SCARAB_SIGN_IN_READS"))?,
             oauth_server: OAuthServerConfig::resolve(&env)?,
             event_webhook: EventWebhook::from_env(&env)?,
         })

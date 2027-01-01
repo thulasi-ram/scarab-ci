@@ -44,7 +44,7 @@ pub(crate) async fn is_install_owner<S: AuthState + ?Sized>(
 /// request: the C1 bootstrap owners list, and nothing else.
 ///
 /// Deliberately not `Principal::roles` off a session. Those are a login-time
-/// snapshot — including the blanket `Viewer` login hands every human — and a
+/// snapshot — including the blanket `Viewer` a login may hand every human — and a
 /// token capped by them would be capped by authority nothing can re-check
 /// later, which is the frozen-authority trap this design exists to avoid. The
 /// mint endpoint bounds a grant with exactly this view too, so what a minter is
@@ -74,8 +74,10 @@ pub(crate) async fn token_owner_roles<S: AuthState + ?Sized>(st: &S, subject: &s
 
 /// The person a login session belongs to, with the global role they hold
 /// **now**. The session keeps the roles of the sign-in, and the owners list can
-/// change while it lasts: someone taken off it is a `Viewer` from their next
-/// request, as a new sign-in would make them. Someone added to it signs in
+/// change while it lasts: someone taken off it is from their next request what
+/// a new sign-in would make them, and that is the same for everybody else who
+/// is no owner ([`SignInReads`](crate::base::config::SignInReads)): a `Viewer`,
+/// or nobody until a role is given to them. Someone added to the list signs in
 /// again: a session never gains a role.
 ///
 /// The server always has a login provider when it has sessions
@@ -85,13 +87,19 @@ pub(super) async fn session_principal(
     ports: &AuthPorts<'_>,
     mut principal: Principal,
 ) -> Result<Principal, ApiError> {
-    let elevated = principal.roles.iter().any(|r| *r > Role::Viewer);
-    if !elevated || ports.oauth_providers.is_empty() {
+    if ports.oauth_providers.is_empty() {
         return Ok(principal);
     }
-    if !still_install_owner(ports, &principal.subject).await? {
-        principal.roles = vec![Role::Viewer];
+    let elevated = principal.roles.iter().any(|r| *r > Role::Viewer);
+    if elevated && still_install_owner(ports, &principal.subject).await? {
+        return Ok(principal);
     }
+    let stored = if elevated {
+        vec![Role::Viewer]
+    } else {
+        principal.roles
+    };
+    principal.roles = ports.sign_in_reads.of_a_reader(stored);
     Ok(principal)
 }
 
@@ -138,8 +146,8 @@ pub(crate) async fn live_role_in<S: AuthState + ?Sized>(
 }
 
 /// Does `principal` hold a live role in Org `org` — a binding there (Org- or
-/// Project-scoped), or an install-wide role above the blanket `Viewer` every
-/// login carries? What a security event asks before it names an Org, so a
+/// Project-scoped), a role on all orgs, or an install-wide role above the
+/// blanket `Viewer` a login may carry? What a security event asks before it names an Org, so a
 /// stranger's request never lands in another Org's log. A store error
 /// answers "no": the event is then Org-less, never planted.
 pub(crate) async fn holds_role_in<S: AuthState + ?Sized>(

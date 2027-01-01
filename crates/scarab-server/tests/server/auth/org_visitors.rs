@@ -266,7 +266,7 @@ async fn a_forge_listed_member_is_not_listed() {
     assert!(w.visitor_ids(&boss, "acme").await.is_empty());
 }
 
-/// An org the server does not know, read twice, answers as before and
+/// An org the server does not know, read twice, refuses both times and
 /// records nothing; acme spelled in another case records nothing either.
 /// Kills: a recorder that stores any name a URL carries; a throttle that
 /// fails a request it skips.
@@ -278,7 +278,7 @@ async fn an_org_the_server_does_not_know_records_nothing() {
         assert_eq!(
             w.opens(&ada_session, "/v1/repos/initech/widgets/runs")
                 .await,
-            StatusCode::OK
+            StatusCode::FORBIDDEN
         );
     }
     w.opens(&ada_session, "/v1/repos/ACME/widgets/runs").await;
@@ -286,6 +286,23 @@ async fn an_org_the_server_does_not_know_records_nothing() {
     assert!(w.recorded("initech").await.is_empty());
     assert!(w.recorded("ACME").await.is_empty());
     assert!(w.recorded("acme").await.is_empty());
+}
+
+/// Ada opens one of acme's repositories and is refused: acme's admin sees her
+/// and can give her a role.
+/// Kills: a visit recorded only when it was let in, which leaves the list
+/// empty where it is needed most.
+#[tokio::test]
+async fn a_person_who_is_refused_is_listed() {
+    let w = world().await;
+    let (boss, _) = w.signs_in(1, "boss").await;
+    let (ada_session, ada) = w.signs_in(11, "ada").await;
+    for org in ["acme", "initech"] {
+        let uri = format!("/v1/repos/{org}/widgets/runs");
+        assert_eq!(w.opens(&ada_session, &uri).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(w.visitor_ids(&boss, "acme").await, vec![ada]);
+    assert!(w.recorded("initech").await.is_empty(), "no org of ours");
 }
 
 /// Only an org admin reads the list: a role-less person and a Member get 403.

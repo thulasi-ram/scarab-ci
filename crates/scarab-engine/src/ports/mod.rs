@@ -20,6 +20,9 @@ pub use retention_periods::{DueFiles, RetentionPeriods};
 mod secret_inputs;
 pub use secret_inputs::{NewSecretInput, SealedSecretInput, SecretInput, SecretInputStore};
 
+mod tenant_scope;
+pub use tenant_scope::TenantScope;
+
 mod uploads;
 pub use uploads::{
     Claim, Inserted, RunFileRoot, RunFileStore, SignedInVia, Upload, UploadOwner, UploadStore,

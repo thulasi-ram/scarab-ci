@@ -182,6 +182,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("/security/")
         || path.contains("/passkeys/")
         || path.contains("bindings")
+        || path.starts_with("/v1/all-orgs-roles")
         || path.contains("/principals")
         || path.contains("/members/")
         || path.ends_with("/members")
@@ -704,6 +705,8 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::sign_ins::sign_ins,
         api::auth::end_sessions::end_sessions_of_person,
         api::auth::end_sessions::end_my_other_sessions,
+        api::auth::all_orgs::put_all_orgs_role,
+        api::auth::all_orgs::delete_all_orgs_role,
         api::step_up::events::org_security_events,
         api::step_up::events::org_security_summary,
         api::step_up::admin::reset_member_passkeys
@@ -1046,6 +1049,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::sign_ins::SignInDto,
         api::auth::sign_ins::SignInsResponse,
         api::auth::end_sessions::SessionsEndedDto,
+        api::auth::all_orgs::PutAllOrgsRoleRequest,
         api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto
     ))

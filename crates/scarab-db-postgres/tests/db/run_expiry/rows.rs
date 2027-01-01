@@ -86,6 +86,7 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
 
 /// The tables whose rows know no Run.
 const NO_RUN: &[&str] = &[
+    "all_orgs_roles",
     "api_token_mint_keys",
     "api_tokens",
     "chart_applies",

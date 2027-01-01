@@ -134,8 +134,10 @@ For a Forgejo host the same four point at `/login/oauth/authorize`,
 `/login/oauth/access_token` and `/api/v1/user` on your instance.
 
 `scarab.oauth.owners` are the provider subjects granted **Owner** at login
-(a bootstrap measure until scoped RBAC, ADR-0049 C2); everyone else authenticates
-as **Viewer**. An empty list means nobody can administer the install, and the
+(a bootstrap measure until scoped RBAC, ADR-0049 C2). What everyone else can read is
+`scarab.oauth.signInReads`: `roles` (nothing until somebody gives them a role, the default)
+or `everyone` (every org).
+An empty owners list means nobody can administer the install, and the
 chart warns about this on install. An entry matches the subject **or** a verified email claim.
 An entry that is a login goes to the first person who signs in with it: have the person sign in
 first, then add the entry. At start the server logs a warning for each entry nobody has signed in

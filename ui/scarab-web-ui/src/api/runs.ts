@@ -4,7 +4,7 @@
 import type { components } from "./schema";
 import { asRunFileParams, asRunSecretParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam, type RunSecretParam, type SecretStep } from "../params";
 import { RUN_CHANGED } from "../rerun-confirm";
-import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
+import { api, csrfToken, errorText, RefusedError, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
 // `check_lanes` and `check_lane` are written out here: schema.ts gets them the
 // next time it is generated from the server's openapi.json.
@@ -112,11 +112,11 @@ export async function listRepoRuns(
   limit = 20,
   filter: { environment?: string; deploy?: boolean } = {},
 ): Promise<RunSummary[]> {
-  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/runs", {
+  const { data, error, response } = await api.GET("/v1/repos/{org}/{repo}/runs", {
     params: { path: { org, repo }, query: { limit, ...filter } },
   });
   if (error || !data) {
-    throw new Error(`failed to list runs for ${org}/${repo}`);
+    throw new RefusedError(`failed to list runs for ${org}/${repo}`, response.status);
   }
   rememberGateKeys(data.runs);
   return data.runs;
@@ -225,12 +225,12 @@ const answerText = new WeakMap<RunStatus, string>();
 
 /** Fetch a run's status + steps (dogfoods `GET /v1/runs/{id}`). */
 export async function getRun(id: string): Promise<RunStatus> {
-  const { data: text, error } = await api.GET("/v1/runs/{id}", {
+  const { data: text, error, response } = await api.GET("/v1/runs/{id}", {
     params: { path: { id } },
     parseAs: "text",
   });
   if (error || !text) {
-    throw new Error(`failed to load run ${id}`);
+    throw new RefusedError(`failed to load run ${id}`, response.status);
   }
   const data = JSON.parse(text) as RunStatus;
   answerText.set(data, text);

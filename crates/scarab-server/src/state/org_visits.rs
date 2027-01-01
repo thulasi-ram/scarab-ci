@@ -150,8 +150,8 @@ impl OrgVisits {
 
 impl AppState {
     /// Record that `caller` opened `org`, when the caller is a person in a
-    /// browser session whose server-wide role is at most Viewer (everyone
-    /// who signs in is a Viewer; a configured owner is not listed) and `org`
+    /// browser session whose server-wide role is at most Viewer (a configured
+    /// owner is not listed), whether or not they may read it, and `org`
     /// is an org this server knows, spelled exactly. A token, a Bearer
     /// session or the dev-insecure caller records nothing.
     ///

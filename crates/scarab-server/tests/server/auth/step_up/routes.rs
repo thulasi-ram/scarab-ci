@@ -86,6 +86,18 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
         "session.end",
         "COND-W", "SIGN",
     ),
+    (
+        "PUT",
+        "/v1/all-orgs-roles/{id}",
+        "all_orgs_role.grant",
+        "COND-A", "GUARD",
+    ),
+    (
+        "DELETE",
+        "/v1/all-orgs-roles/{id}",
+        "all_orgs_role.revoke",
+        "EX", "GUARD",
+    ),
     ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (
@@ -1448,7 +1460,7 @@ fn route_table_equals_the_openapi_spec() {
 }
 
 /// A concrete URI for a route pattern: every `{param}` gets a sample value.
-fn concrete(path: &str) -> String {
+pub(in crate::auth) fn concrete(path: &str) -> String {
     path.split('/')
         .map(|seg| match seg {
             "{org}" => "acme".to_string(),
@@ -1747,18 +1759,6 @@ async fn min_role_is_exactly_the_lowest_role_the_handler_accepts() {
         h.grant(&under, Scope::Org("acme".into()), below).await;
         let s = h.browser_session(scoped(&under)).await;
         let (st, b) = h.cookie(r.method.as_str(), &uri, body, &s).await;
-        if r.method == axum::http::Method::GET {
-            // The debug shell: its handler's WebSocket extractor refuses a
-            // request that is not an upgrade before the handler's role
-            // check runs, so only "not asked for a step-up" is visible here.
-            assert!(
-                !is_step_up(st, &b),
-                "{} {} at {below:?}: {b}",
-                r.method,
-                r.path
-            );
-            continue;
-        }
         assert_eq!(
             (st, b.clone()),
             (

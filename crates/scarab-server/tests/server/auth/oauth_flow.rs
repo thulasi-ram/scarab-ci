@@ -461,7 +461,7 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     })
 }
 
-/// Whether the session may write: `Owner` creates the run, a `Viewer` is
+/// Whether the session may write: `Owner` creates the run, anybody else is
 /// forbidden. Bearer-authenticated, so no CSRF token is involved.
 async fn may_write(app: &axum::Router, session: &str) -> bool {
     let resp = app
@@ -581,7 +581,7 @@ async fn callback_rejects_a_forged_state() {
 }
 
 #[tokio::test]
-async fn non_owner_logs_in_as_viewer() {
+async fn someone_who_is_no_owner_logs_in_without_a_role() {
     let p = provider(None).await;
     // alice is NOT in the owners list this time.
     let app = app_for(&p, vec!["someone-else".into()], false);
@@ -591,7 +591,7 @@ async fn non_owner_logs_in_as_viewer() {
     let session = cookie_from(&resp, "scarab_session").unwrap();
     let csrf = cookie_from(&resp, "scarab_csrf").unwrap();
 
-    // A Viewer may read…
+    // What lists across orgs answers, with what they may read: nothing…
     let resp = app
         .clone()
         .oneshot(
@@ -1165,7 +1165,7 @@ async fn unverified_email_owner_entry_does_not_grant_owner() {
         let session = v["session"].as_str().unwrap();
         assert!(
             !may_write(&app, session).await,
-            "email_verified={verified:?} must log in as Viewer"
+            "email_verified={verified:?} must not log in as Owner"
         );
     }
 }
@@ -1195,7 +1195,7 @@ async fn sign_in(app: &axum::Router) -> String {
 }
 
 /// The operator takes someone off `scarab.oauth.owners` and restarts the
-/// server. The session they have open is a Viewer's from then on, however they
+/// server. The session they have open has no role from then on, however they
 /// were listed: by handle, or by the verified email of their account. Someone
 /// still listed keeps the role, also when the list changed around them.
 #[tokio::test]
@@ -1222,7 +1222,7 @@ async fn someone_taken_off_the_owners_list_loses_the_role_in_their_open_session(
         let after = on(&["bob@example.com"]);
         assert!(!may_write(&after, &session).await, "{entry}: taken off");
         let v = body_json(get_as(&after, "/v1/me", &session).await).await;
-        assert_eq!(v["roles"], serde_json::json!(["Viewer"]), "{entry}");
+        assert_eq!(v["roles"], serde_json::json!([]), "{entry}");
         assert_eq!(v["global_admin"], false, "{entry}");
     }
 }
@@ -1241,9 +1241,10 @@ async fn someone_added_to_the_owners_list_gets_the_role_at_their_next_sign_in() 
 
 /// While the accounts cannot be read, nobody knows whether an owner still is
 /// one: the request is refused as a failure of the server, not served with
-/// either role. A Viewer's session keeps its role without asking.
+/// either role. The session of somebody who is no owner is served without
+/// asking.
 #[tokio::test]
-async fn an_owner_the_server_cannot_check_is_refused_and_a_viewer_is_not() {
+async fn an_owner_the_server_cannot_check_is_refused_and_others_are_not() {
     for entry in ["8f3c-opaque-uuid", "ada@example.com"] {
         let p = provider(Some(IdToken {
             email: Some("ada@example.com".into()),
@@ -1252,7 +1253,7 @@ async fn an_owner_the_server_cannot_check_is_refused_and_a_viewer_is_not() {
         }))
         .await;
         let accounts = Accounts::default();
-        let viewer = sign_in(&app_on(&p, &accounts, vec![], true, |st| st)).await;
+        let other = sign_in(&app_on(&p, &accounts, vec![], true, |st| st)).await;
         let app = app_on(&p, &accounts, vec![entry.into()], true, |st| st);
         let owner = sign_in(&app).await;
 
@@ -1262,7 +1263,7 @@ async fn an_owner_the_server_cannot_check_is_refused_and_a_viewer_is_not() {
             StatusCode::SERVICE_UNAVAILABLE,
             "{entry}"
         );
-        assert_eq!(status_of_runs(&app, &viewer).await, StatusCode::OK);
+        assert_eq!(status_of_runs(&app, &other).await, StatusCode::OK);
         accounts.identities.fail_reads(false);
         assert_eq!(
             status_of_runs(&app, &owner).await,

@@ -6,7 +6,8 @@
 // re-sync created, their org role, and how many repositories they hold a role
 // in. Someone with
 // repository roles only is listed too: they are a member of the org in
-// practice. So is someone with no role whom the forge listed as a member of
+// practice, and someone who holds a role on all orgs, which the row says. So
+// is someone with no role whom the forge listed as a member of
 // the org's account when they last signed in; their row says when the forge
 // last confirmed that, and has Grant role. Grant
 // role, beside the page title, grants an org role to anyone in a dialog.
@@ -68,10 +69,12 @@ export default function Members(props: { org: string }) {
   const visitorRows = () => (visitors.error ? [] : (visitors() ?? []));
   // `null` is a deployment with no role store (authorization off).
   const available = () => !members.loading && !members.error && members() !== null;
-  const roleless = (r: MemberRow) => !r.orgRole && r.repos.length === 0;
+  const roleless = (r: MemberRow) => !r.orgRole && !r.allOrgsRole && r.repos.length === 0;
   const suggested = (): SuggestedPerson[] => visitorRows();
-  const mine = () =>
-    grantableRoles([...(me()?.roles ?? []), allRows().find((r) => r.id === me()?.id)?.orgRole]);
+  const mine = () => {
+    const row = allRows().find((r) => r.id === me()?.id);
+    return grantableRoles([...(me()?.roles ?? []), row?.orgRole, row?.allOrgsRole]);
+  };
   // Nothing, not 0, until the list has loaded.
   const memberCount = () => (members.loading && !members() ? "" : allRows().length);
   const visitorCount = () =>
@@ -193,8 +196,22 @@ export default function Members(props: { org: string }) {
                                   />
                                 </td>
                                 <td>
-                                  <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
+                                  <Show
+                                    when={r.orgRole}
+                                    fallback={
+                                      <Show when={!r.allOrgsRole}>
+                                        <span class="subtle">no org role</span>
+                                      </Show>
+                                    }
+                                  >
                                     {(role) => <Pill tone="copper">{roleName(role())}</Pill>}
+                                  </Show>
+                                  <Show when={r.allOrgsRole}>
+                                    {(role) => (
+                                      <Pill tone="copper" title="Given by an owner of this server, and held in every org">
+                                        {roleName(role())} on all orgs
+                                      </Pill>
+                                    )}
                                   </Show>
                                   <Show when={roleless(r) && r.seenAt}>
                                     {(at) => (

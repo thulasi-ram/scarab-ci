@@ -157,6 +157,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/all-orgs-roles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Give a person a role on all orgs */
+        put: operations["put_all_orgs_role"];
+        post?: never;
+        /** Take a person's role on all orgs */
+        delete: operations["delete_all_orgs_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/callback": {
         parameters: {
             query?: never;
@@ -7294,6 +7312,13 @@ export interface components {
              *     for a CLI session: a maintainer acts from a browser.
              */
             maintained_environments: components["schemas"]["MaintainedEnvironmentDto"][];
+            /**
+             * @description Does this person hold no role at all: none in an org or a repository,
+             *     none on all orgs, and none from signing in? Then there is nothing they
+             *     can read, and somebody has to give them a role first. Always `false`
+             *     for an API token.
+             */
+            no_role: boolean;
             /** @description The principal's Scarab-native roles (e.g. `["Owner"]`). */
             roles: string[];
             /** @description The Principal's id: stable, random, never shown as a name. */
@@ -7362,6 +7387,11 @@ export interface components {
          *     the org. The member page reads this by the Principal's id.
          */
         MemberDto: {
+            /**
+             * @description The role they hold on all orgs (`viewer` | `admin`), this one among
+             *     them; absent = none.
+             */
+            all_orgs_role?: string | null;
             /** @description Their bindings in the org, org scope first, then by repository. */
             bindings: components["schemas"]["BindingDto"][];
             /**
@@ -7404,7 +7434,7 @@ export interface components {
          * @description Why a person is listed as a member of an org.
          * @enum {string}
          */
-        MemberVia: "binding" | "forge_membership";
+        MemberVia: "binding" | "forge_membership" | "all_orgs_role";
         /**
          * @description `POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the
          *     personal route cannot take from its path. Unknown keys are 400, as there.
@@ -7721,6 +7751,11 @@ export interface components {
         /** @description One row of an org's Members list. */
         OrgMemberDto: {
             /**
+             * @description The role they hold on all orgs (`viewer` | `admin`), this one among
+             *     them; absent = none. Only an install-wide owner changes it.
+             */
+            all_orgs_role?: string | null;
+            /**
              * @description `false` = created by a forge import and not signed into yet. Absent
              *     when no identity store knows them.
              */
@@ -7753,7 +7788,7 @@ export interface components {
              *     answer for leaves it as it was. Absent = listed for a role only.
              */
             seen_at?: number | null;
-            /** @description Why they are listed: one or both. */
+            /** @description Why they are listed: one or more. */
             via: components["schemas"]["MemberVia"][];
         };
         /**
@@ -9316,6 +9351,10 @@ export interface components {
              */
             overlay_etag?: string | null;
             privilege_grant?: null | components["schemas"]["EnvironmentProjectPrivilegeGrantDto"];
+        };
+        PutAllOrgsRoleRequest: {
+            /** @description `viewer` | `admin`. An owner is named in the server's configuration. */
+            role: string;
         };
         /**
          * @description The approval gate settings of a baseline `PUT`. Each omitted
@@ -11637,6 +11676,117 @@ export interface operations {
             };
             /** @description not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_all_orgs_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAllOrgsRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description given, or held already */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a role other than `viewer` or `admin`, a service account, or a person who has not signed in */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `step_up_required` (mode `action`); not an install-wide owner; or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description nobody holds that id or handle; or no role or identity store (authorization off) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_all_orgs_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the person's id (a handle is accepted too) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description taken */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an install-wide owner, or an API token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description nobody holds that id or handle, or they hold no role on all orgs; or no role or identity store (authorization off) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

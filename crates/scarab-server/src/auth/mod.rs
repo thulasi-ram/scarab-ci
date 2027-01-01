@@ -17,6 +17,7 @@ use scarab_identity::{
     Action, ApiTokenStore, IdentityStore, Principal, RbacStore, ServiceAccountStore, SessionStore,
 };
 
+use crate::base::config::SignInReads;
 use crate::base::error::ApiError;
 use crate::base::oauth::OAuthAuthenticator;
 
@@ -56,6 +57,8 @@ pub(crate) struct AuthPorts<'a> {
     /// The configured login providers, whose owners lists give the
     /// bootstrap role (ADR-0069).
     pub(crate) oauth_providers: &'a [Arc<OAuthAuthenticator>],
+    /// What signing in gives a person who holds no role (ADR-0111 §1).
+    pub(crate) sign_in_reads: SignInReads,
 }
 
 /// A state authentication can read: it hands out its [`AuthPorts`].
@@ -88,6 +91,7 @@ pub(crate) struct AuthStores {
     rbac: Option<Arc<dyn RbacStore>>,
     identities: Option<Arc<dyn IdentityStore>>,
     oauth_providers: Vec<Arc<OAuthAuthenticator>>,
+    sign_in_reads: SignInReads,
 }
 
 impl AuthStores {
@@ -103,6 +107,7 @@ impl AuthStores {
         rbac: Option<Arc<dyn RbacStore>>,
         identities: Option<Arc<dyn IdentityStore>>,
         oauth_providers: Vec<Arc<OAuthAuthenticator>>,
+        sign_in_reads: SignInReads,
     ) -> Self {
         Self {
             clock,
@@ -113,6 +118,7 @@ impl AuthStores {
             rbac,
             identities,
             oauth_providers,
+            sign_in_reads,
         }
     }
 }
@@ -128,6 +134,7 @@ impl AuthState for AuthStores {
             rbac: self.rbac.as_deref(),
             identities: self.identities.as_deref(),
             oauth_providers: &self.oauth_providers,
+            sign_in_reads: self.sign_in_reads,
         }
     }
 }

@@ -856,3 +856,56 @@ async fn a_merge_that_would_leave_an_org_without_an_owner_is_refused() {
     );
     tdb.cleanup().await;
 }
+
+/// Two accounts of one person, a Reader and an Admin on all orgs: linked, the
+/// person is an Admin on all orgs, once, whichever account is folded in.
+/// Kills: a merge that loses the role, or keeps the lower one.
+#[tokio::test]
+async fn a_merge_keeps_the_higher_role_on_all_orgs() {
+    use scarab_identity::{AllOrgsRole, FoldedPasskey, LinkOutcome, RbacStore, Role};
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for (n, kept_role, folded_role) in [
+        ("1", Role::Viewer, Role::Admin),
+        ("2", Role::Admin, Role::Viewer),
+    ] {
+        let okta = ProviderIdentity {
+            provider: "okta".into(),
+            ..ident(n, &format!("ada{n}@example.com"))
+        };
+        let github = ident(n, &format!("ada{n}"));
+        let handle = |i: &ProviderIdentity| format!("{}:{}", i.provider, i.handle);
+        let mut ids = Vec::new();
+        for (who, role) in [(&okta, kept_role), (&github, folded_role)] {
+            let person = db
+                .sign_in(who, &handle(who), Placeholder::Never, 1)
+                .await
+                .unwrap();
+            db.grant_all_orgs_role(&AllOrgsRole {
+                subject: person.id.clone(),
+                role,
+                granted_by: "root".into(),
+                granted_at: 1,
+            })
+            .await
+            .unwrap();
+            ids.push(person.id);
+        }
+        let linked = db
+            .link(&ids[0], &github, 2, &FoldedPasskey::Unproven)
+            .await
+            .unwrap();
+        assert!(matches!(linked, LinkOutcome::Merged { .. }), "{linked:?}");
+        let of = |id: String| {
+            let db = &db;
+            async move { db.all_orgs_role_of(&id).await.unwrap() }
+        };
+        assert_eq!(of(ids[0].clone()).await, Some(Role::Admin));
+        assert_eq!(of(ids[1].clone()).await, None);
+    }
+    tdb.cleanup().await;
+}

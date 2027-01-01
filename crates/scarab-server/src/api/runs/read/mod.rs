@@ -32,7 +32,7 @@ use std::convert::Infallible;
 use utoipa::ToSchema;
 
 use crate::api::runs::run_origin;
-use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller};
+use crate::auth::{authenticate, authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
@@ -954,32 +954,13 @@ pub(crate) async fn list_runs(
         st.db.list_runs_in(&tenants, limit).await?
     };
     if !caller.may_globally(Action::Read) {
-        // The store already scoped the page; this check is a second line.
-        // Resolve each distinct tenant once, never per run.
-        let mut allowed: std::collections::HashMap<(String, String), bool> =
-            std::collections::HashMap::new();
-        let mut visible = Vec::with_capacity(runs.len());
-        for r in runs {
-            let Some(tenant) = r.tenant.clone() else {
-                continue;
-            };
-            let ok = match allowed.get(&tenant) {
-                Some(ok) => *ok,
-                None => {
-                    let scope = scarab_identity::Scope::Project {
-                        org: tenant.0.clone(),
-                        name: tenant.1.clone(),
-                    };
-                    let ok = caller.may(&st, Action::Read, &scope).await?;
-                    allowed.insert(tenant.clone(), ok);
-                    ok
-                }
-            };
-            if ok {
-                visible.push(r);
-            }
-        }
-        runs = visible;
+        // The store already scoped the page; this check is a second line. It
+        // reads the same scope, so it asks for no role again.
+        runs.retain(|r| {
+            r.tenant
+                .as_ref()
+                .is_some_and(|(org, project)| tenants.holds(org, project))
+        });
     }
     Ok(Json(RunListResponse {
         runs: run_summaries(&st, runs).await?,
@@ -1005,10 +986,11 @@ pub(crate) async fn get_run(
 ) -> Result<Json<RunStatusResponse>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authenticate(&st, &headers, Action::Read).await?;
     if let Some(scarab_identity::Scope::Project { org, .. }) = scope.as_ref() {
         st.note_org_visit(&caller, org).await;
     }
+    authorize_caller(&st, &caller, Action::Read, scope.as_ref()).await?;
     // The tag comes with the steps in one read, and before the rest: a tag
     // newer than the steps shown would let a Rerun confirmed on them through.
     let (rearm_seq, steps) = st.db.steps_with_rearm_seq(&run).await?;
@@ -1424,8 +1406,9 @@ pub(crate) async fn list_repo_runs(
         org: org.clone(),
         name: repo.clone(),
     };
-    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authenticate(&st, &headers, Action::Read).await?;
     st.note_org_visit(&caller, &org).await;
+    authorize_caller(&st, &caller, Action::Read, Some(&scope)).await?;
     if q.environment.as_deref() == Some("") {
         return Err(ApiError::BadRequest(
             "`environment` must name an Environment; omit it to list every run".into(),

@@ -719,7 +719,7 @@ scarab:
     # alone makes the server refuse to boot, so the chart refuses to render it.
     issuer: ""          # e.g. https://dex.example.com
     # Subjects granted Owner at login (bootstrap until scoped RBAC, ADR-0049
-    # C2); everyone else authenticates as Viewer. Rendered comma-separated into
+    # C2); what everyone else can read is `signInReads`. Rendered comma-separated into
     # SCARAB_OAUTH_OWNERS. Leave empty and nobody can administer the install.
     # An entry matches the provider subject OR a verified email claim — with an
     # OIDC issuer, `sub` is usually an opaque id, so prefer the email there.
@@ -729,6 +729,15 @@ scarab:
     # honoured only when THAT provider asserts email_verified. A bare email is
     # refused at boot when more than one provider is configured.
     owners: []
+    # What a person who signs in can read before anybody gives them a role
+    # (SCARAB_SIGN_IN_READS):
+    #   roles     nothing. Reading needs a role, in an org, in a repository or
+    #             on all orgs.
+    #   everyone  every org, as Reader. Only for an install whose logs and
+    #             artifacts anyone who can sign in may read.
+    # The docs page "Deploy with Helm" says how to see who has no role and how
+    # to give one.
+    signInReads: roles
     # This provider's id (ADR-0069; default `default`). It keeps minting the
     # pre-ADR-0069 bare ids, so existing bindings keep resolving.
     providerId: ""

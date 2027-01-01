@@ -235,6 +235,114 @@
         ]
       }
     },
+    "/v1/all-orgs-roles/{id}": {
+      "put": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Give a person a role on all orgs",
+        "operationId": "put_all_orgs_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAllOrgsRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "given, or held already"
+          },
+          "400": {
+            "description": "a role other than `viewer` or `admin`, a service account, or a person who has not signed in"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "`step_up_required` (mode `action`); not an install-wide owner; or an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "nobody holds that id or handle; or no role or identity store (authorization off)"
+          },
+          "409": {
+            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Take a person's role on all orgs",
+        "operationId": "delete_all_orgs_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the person's id (a handle is accepted too)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "taken"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not an install-wide owner, or an API token"
+          },
+          "404": {
+            "description": "nobody holds that id or handle, or they hold no role on all orgs; or no role or identity store (authorization off)"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/callback": {
       "get": {
         "tags": [
@@ -21345,6 +21453,7 @@
           "can_administer",
           "admin_orgs",
           "global_admin",
+          "no_role",
           "maintained_environments",
           "token_mint_orgs",
           "identities"
@@ -21393,6 +21502,10 @@
               "$ref": "#/components/schemas/MaintainedEnvironmentDto"
             },
             "description": "The Environments whose protection rules this principal may change\nwithout being an org admin, sorted. Always empty for an API token and\nfor a CLI session: a maintainer acts from a browser."
+          },
+          "no_role": {
+            "type": "boolean",
+            "description": "Does this person hold no role at all: none in an org or a repository,\nnone on all orgs, and none from signing in? Then there is nothing they\ncan read, and somebody has to give them a role first. Always `false`\nfor an API token."
           },
           "roles": {
             "type": "array",
@@ -21506,6 +21619,13 @@
           "bindings"
         ],
         "properties": {
+          "all_orgs_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The role they hold on all orgs (`viewer` | `admin`), this one among\nthem; absent = none."
+          },
           "bindings": {
             "type": "array",
             "items": {
@@ -21596,7 +21716,8 @@
         "description": "Why a person is listed as a member of an org.",
         "enum": [
           "binding",
-          "forge_membership"
+          "forge_membership",
+          "all_orgs_role"
         ]
       },
       "MintOwnTokenRequest": {
@@ -22163,6 +22284,13 @@
           "via"
         ],
         "properties": {
+          "all_orgs_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The role they hold on all orgs (`viewer` | `admin`), this one among\nthem; absent = none. Only an install-wide owner changes it."
+          },
           "claimed": {
             "type": [
               "boolean",
@@ -22221,7 +22349,7 @@
             "items": {
               "$ref": "#/components/schemas/MemberVia"
             },
-            "description": "Why they are listed: one or both."
+            "description": "Why they are listed: one or more."
           }
         }
       },
@@ -25222,6 +25350,19 @@
             ]
           }
         }
+      },
+      "PutAllOrgsRoleRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "`viewer` | `admin`. An owner is named in the server's configuration."
+          }
+        },
+        "additionalProperties": false
       },
       "PutApprovalGateRules": {
         "type": "object",

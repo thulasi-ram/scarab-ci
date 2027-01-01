@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 use super::{shown_environment, OrgEnvironmentDto};
 use crate::api::groups::member_groups::org_admin;
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverKindDto;
 use crate::govern::state::GovernState;
 use crate::step_up::ops;
@@ -80,6 +81,13 @@ pub(crate) async fn confirm_environment_approver(
                 body.name
             ))
         })?;
+    caller
+        .refuse_naming_itself(
+            &st,
+            &rbac_scope(&org, None),
+            std::iter::once(person.id.as_str()),
+        )
+        .await?;
     guard
         .require(vec![format!(
             "`{}`{} can approve for environment `{env}`, as the approver `{}` of the Helm chart",

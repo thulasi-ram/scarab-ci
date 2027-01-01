@@ -1,0 +1,115 @@
+# 0112. The person who started a Run does not approve it
+
+- **Status:** Proposed
+- **Date:** 2027-01-01
+- **Deciders:** thulasi.ram (architect)
+- **Builds on:** 0075 (Policies), 0078 (the Environment approval gate), 0098 (member groups), 0101 (settings from Helm), 0103 (maintainers),
+  0110 (service accounts)
+- **Changes in 0078:** an approval by the person who asked for the Run can be left out of the count
+- **Assumed, not yet confirmed by the owner:** a Run whose starter is unknown needs two approvers (section 2). Reverse it in one place, where
+  the three kinds of starter are told apart. The setting is off by default.
+- **Built:** nothing yet
+
+## Context
+
+An auditor asks that the person who ships a change is not the only one who approved it. Scarab can do this today with a Policy on
+`gate.resolve`; `usage/policies.mdx` has the rule. Three things are wrong with that as the only way:
+
+- It is code to write, for the most common request of an audit, and a reviewer has to read CEL to see that it is on.
+- A Policy denies the approval and does not know the approver list. With "every approver must approve", a Run started by one of them can never
+  be released.
+- The documented rule passes a Run with an unknown starter: a push by a GitHub account that is not linked in Scarab. A person can start a Run that
+  way and approve it.
+
+Policies were kept separate from typed settings on purpose (ADR 0075 §7): a setting that most orgs need is a field, and a Policy is for a rule
+of one org.
+
+### Example
+
+`production` of `acme/payments` has the approvers alice, bob and carol and needs two. "The person who started a Run may approve it" is off.
+
+1. Alice merges a pull request. The push starts a Run, and its gate waits for two approvals.
+2. Alice opens the gate. Approve is disabled: "You started this Run. Two of bob and carol must approve."
+3. Bob and carol approve, and the deploy starts.
+4. Two weeks later bob reruns the deploy Step alone, which puts production back to this commit. The launch is refused: bob has asked for this
+   deploy and was one of the two who approved it. "Rerun the gate, so that somebody else approves."
+5. Bob reruns the gate. Now he and alice have asked. Carol's approval is needed and is enough, because nobody else is left on the list.
+
+## Decision
+
+### 1. A setting of the Environment
+
+An org Environment gets `self_approval`: `allow` (default, as today) or `refuse`. The page calls it "The person who started a Run may approve it".
+It is set for the Environment and holds for every repository; a repository cannot change it. It can be set by Helm, API and page, like
+`replace_waiting_runs` (migration 0140), and it is in `scarab config export`. Changing `refuse` to `allow` is a loosening and asks for a passkey. A
+maintainer's change is confirmed by an Admin, as their other changes are.
+
+### 2. Who asked for a Run
+
+- the person who started it: by hand, by API, by a push or pull request of a linked account, or through a connected app or their own token;
+- the person whose Rerun made the gate wait again, and at a launch the person whose Rerun produced this attempt;
+- for a Run that another Run started, the person who started the first one, and the one who reran it.
+
+The trigger record gets one of three answers: nobody, these people, or unknown. A follow-up Run carries the answer of the Run before it, so
+an unlinked push stays unknown down the chain. A Run from before this field is unknown.
+
+Ids are compared after following linked accounts. A person with two accounts that were never linked is two people to Scarab. The author of a commit is not the starter when somebody else merged it. A Retry of a Step adds
+nobody: it repeats the same attempt under the same approval.
+
+| Case | With `refuse` |
+|---|---|
+| A schedule started it | no person asked; anyone on the list approves |
+| The account that started it is not linked, or the trigger record names nobody | the approvals of two different people are needed, or more if the count says so. With one approver on the list the gate waits until a second is added |
+| A service account started it | it cannot today, as it is a Reader at most. When stage 2 of ADR 0110 §7 is built, its mark is the unknown case here |
+| One approver, and they started it | the gate waits, and says who started it and that no other approver exists |
+| A group | its members count, except those who asked |
+| The Environment has no approvers, and a gate all the same | any Writer but the ones who asked |
+
+For an unknown starter, two approvals mean that at least one person is not the starter. It also closes the way around: pushing from an account that
+is not linked.
+
+### 3. How it is counted
+
+The people who asked are taken out of what the rules need:
+
+- "every approver": each of the others;
+- a number: that many of the others. When the list names only people, at most as many as are left, as the count is capped today;
+- a list for the repository: each of the others on it;
+- a list that becomes empty holds the gate. It never means that no approval is needed.
+
+The check is part of the built-in release rule (`gate_release` in `scarab-policy`), so it is decided and recorded with the other rules and its reason is
+in the Run's Policy decision. It applies at each place that counts approvals: the approve route, the lists of gates waiting for a person, the
+release after the wait timer, and the check when a deploy Step launches. An approval that does not count is kept in the history.
+
+Turning it on affects gates that wait and Steps that have not launched. A Step that runs goes on. At a launch, when the approvals without the ones
+of the people who asked no longer meet the rules, the launch is refused and the message says to rerun the gate.
+
+When an Admin saves `refuse` with one person and no group on the list, the page warns: "Runs that alice starts can not be approved by anyone."
+
+### 4. Policies stay
+
+An org-wide rule, or one with an exception, is still a Policy. Both can be on. The docs put the setting first.
+
+## Consequences
+
+- `refuse` gives an auditor one field to look at, also in Git when the Environment is in Helm.
+- An org where many people have not linked their GitHub account gets two approvals on most push Runs. The gate says why, and the docs say to
+  link accounts before turning it on.
+- An Admin can turn it off, with a passkey and an event. Keep the Environment in Helm where that is not acceptable.
+- **Cost:** one column. The approve route already reads the trigger record and the Run's events when Policies apply; with `refuse` it reads them
+  always. At launch, one read of each more, only for a Step behind such an Environment. With `allow`, nothing.
+- **Migration:** `ALTER TABLE org_environments ADD COLUMN self_approval TEXT NOT NULL DEFAULT 'allow'` with a CHECK. No rewrite. The table is small.
+- **Old and new servers together:** an old server ignores the field and would count the approval. New servers check again at launch, but an old one
+  may launch. Turn it on after every server is upgraded. After a rollback the column is gone and self-approval works again; a Policy is the way to keep
+  the rule across one.
+
+## Alternatives considered
+
+- **Only better docs for the Policy.** No code. The deadlock with "every approver" stays, since a Policy cannot change what the list needs.
+- **A setting that writes a CEL Policy.** One engine. The generated rule has the same deadlock, would appear in the org's Policy list where it could
+  be edited, and changes with the Policy input format.
+- **Put it beside the engine, in the approve route.** Smaller. The decision record would not show it, and the timer and launch checks would each need
+  a copy.
+- **On for every Environment.** What an auditor wants. A team of one could no longer deploy after an upgrade.
+- **Refuse an unknown starter.** Simple. A push from an unlinked account could then never be deployed.
+- **Let an unknown starter pass, and say so.** No extra approvals. Anyone can avoid the rule by unlinking an account.

@@ -77,6 +77,9 @@ pub(crate) async fn list_projects(
         .list_connections()
         .await
         .map_err(ApiError::from)?;
+    // Read once: a server that gives no role at sign-in would otherwise ask
+    // for the caller's roles at every repository.
+    let readable = caller.tenants_where(&st, Action::Read).await?;
     let mut out = Vec::new();
     for conn in conns {
         let repos = connections
@@ -89,14 +92,8 @@ pub(crate) async fn list_projects(
             };
             // Tenancy (ADR-0049): scoped callers see only their projects, and
             // an issued API token only those its own scope covers.
-            if !caller.may_globally(Action::Read) {
-                let scope = scarab_identity::Scope::Project {
-                    org: resolved.org.clone(),
-                    name: resolved.project.clone(),
-                };
-                if !caller.may(&st, Action::Read, &scope).await? {
-                    continue;
-                }
+            if !readable.holds(&resolved.org, &resolved.project) {
+                continue;
             }
             // Recency signal (ADR-0046): the tenant's most recent run, if any.
             let last_run_at = st
@@ -484,10 +481,11 @@ pub(crate) async fn org_repos(
 ) -> Result<Json<OrgReposPageDto>, ApiError> {
     let caller = authenticate(&st, &headers, Action::Read).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
+    // Before the answer: whom this refuses is who an admin may give a role.
+    st.note_org_visit(&caller, &org).await;
     if !caller.may_globally(Action::Read) && !caller.may(&st, Action::Read, &scope).await? {
         return Err(ApiError::Forbidden);
     }
-    st.note_org_visit(&caller, &org).await;
     let global_admin = caller.may_globally(Action::Administer);
     let can_administer = global_admin || caller.may(&st, Action::Administer, &scope).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;

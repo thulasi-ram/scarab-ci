@@ -59,6 +59,7 @@ import {
   type Service,
   type RerunPlan,
   type RetentionInfo,
+  isForbidden,
 } from "../api/client";
 import { activeInfraConditions, infraReasonText, NODE_WAIT_REASONS, type ActiveInfraCondition } from "../events";
 import {
@@ -136,6 +137,7 @@ import RunGateBar from "../components/RunGateBar";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import Doodle from "../components/Doodle";
+import NoAccess from "../components/NoAccess";
 import Dag, { type DagStep, type DagService, type DagControls } from "../components/Dag";
 import StepList from "../components/StepList";
 import VersionRibbon from "../components/VersionRibbon";
@@ -706,8 +708,18 @@ export default function RunDetail() {
     if (readArtifacts) void refetchArtifacts();
   }
 
+  // The first read was refused: a person with no role in the repository, or
+  // no such run.
+  const [refused, setRefused] = createSignal(false);
+
   onMount(async () => {
-    await refresh();
+    try {
+      await refresh();
+    } catch (e) {
+      if (!isForbidden(e)) throw e;
+      setRefused(true);
+      return;
+    }
     if (live() || !loaded()) poll = setInterval(() => void refresh(), POLL_MS);
   });
   onCleanup(() => {
@@ -1175,7 +1187,14 @@ export default function RunDetail() {
     <section class="page page-run">
       <Doodle icon="container" size={230} rotate={14} opacity={0.16} top="52px" right="48px" />
 
-      <Show when={run()} fallback={<p class="empty">loading…</p>}>
+      <Show
+        when={run()}
+        fallback={
+          <Show when={refused()} fallback={<p class="empty">loading…</p>}>
+            <NoAccess refused={{ kind: "run" }} />
+          </Show>
+        }
+      >
         {(r) => (
           <>
             {/* ── Run header ── */}
