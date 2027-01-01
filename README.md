@@ -52,13 +52,13 @@ own output, so you can rerun one step without the ones before it.
 speech too, under the [AGPL-3.0](LICENSE). You pay for the cluster, the Postgres and the storage it runs on.
 
 **Choosing a CI?** We wrote up how Scarab compares with
-[Jenkins](https://thulasi-ram.github.io/scarab-ci/beta/compare/jenkins/),
-[Tekton](https://thulasi-ram.github.io/scarab-ci/beta/compare/tekton/),
-[Argo Workflows](https://thulasi-ram.github.io/scarab-ci/beta/compare/argo-workflows/),
-[Drone](https://thulasi-ram.github.io/scarab-ci/beta/compare/drone/),
-[Woodpecker](https://thulasi-ram.github.io/scarab-ci/beta/compare/woodpecker/) and
-[Hatchet](https://thulasi-ram.github.io/scarab-ci/beta/compare/hatchet/), and
-[when Scarab is the wrong choice](https://thulasi-ram.github.io/scarab-ci/beta/compare/#when-scarab-is-the-wrong-choice).
+[Jenkins](https://thulasi-ram.github.io/scarab-ci/compare/jenkins/),
+[Tekton](https://thulasi-ram.github.io/scarab-ci/compare/tekton/),
+[Argo Workflows](https://thulasi-ram.github.io/scarab-ci/compare/argo-workflows/),
+[Drone](https://thulasi-ram.github.io/scarab-ci/compare/drone/),
+[Woodpecker](https://thulasi-ram.github.io/scarab-ci/compare/woodpecker/) and
+[Hatchet](https://thulasi-ram.github.io/scarab-ci/compare/hatchet/), and
+[when Scarab is the wrong choice](https://thulasi-ram.github.io/scarab-ci/compare/#when-scarab-is-the-wrong-choice).
 
 Durability is how the engine is built, not the main reason to pick it. Several useful
 features come from it: resuming a run, restarting a single step, approval gates that survive a
