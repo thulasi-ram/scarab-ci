@@ -1,6 +1,8 @@
 //! A terminal on a Step: attach to its running container, and the debug Pod
 //! started from its inputs.
 
+use std::future::Future;
+
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -12,7 +14,8 @@ use futures::SinkExt;
 use scarab_engine::{Db, DbError, ExecError, RunId, StepId, StepRun, StepStatus};
 use scarab_identity::Action;
 
-use crate::auth::authorize_scoped;
+use crate::auth::authorize_scoped_caller;
+use crate::auth::still_allowed::until_refused;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -22,7 +25,8 @@ use crate::state::AppState;
 /// surface. Only a running step has a live Pod (they are `restartPolicy: Never`
 /// and gone once done), so a terminal/pending step is refused. Bridges the
 /// Pod's TTY to the socket: client text/binary → shell stdin, shell output →
-/// client. Disabled (404) unless an attacher is wired (k8s executor only).
+/// client, until the person may no longer hold it: that is checked again while
+/// the shell is open. Disabled (404) unless an attacher is wired (k8s executor only).
 #[utoipa::path(
     get,
     path = "/v1/runs/{id}/steps/{step}/attach",
@@ -44,7 +48,8 @@ pub(crate) async fn attach_step(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
     // After the role check: a request that is no upgrade is refused for its
     // role first, like every other read of a Run.
     let ws = match ws {
@@ -71,7 +76,7 @@ pub(crate) async fn attach_step(
         .map_err(|e| ApiError::BadRequest(shell_failed(&sr, "attach failed", &e)))?;
     Ok(ws
         .protocols([WS_PROTOCOL])
-        .on_upgrade(move |socket| bridge_attach(socket, io)))
+        .on_upgrade(move |socket| bridge_attach(socket, io, refused)))
 }
 
 /// What the person who asked for a shell of `sr` is told of `e`: a refusal's
@@ -89,9 +94,14 @@ fn shell_failed(sr: &StepRun, failed: &str, e: &ExecError) -> String {
 }
 
 /// Pump bytes both ways between a WebSocket and an attached step shell until
-/// either end closes. `_process` in the `AttachIo` keeps the Pod exec alive for
-/// the lifetime of this task.
-async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
+/// either end closes, or the person is `refused` the shell they hold.
+/// `_process` in the `AttachIo` keeps the Pod exec alive for the lifetime of
+/// this task.
+async fn bridge_attach(
+    socket: WebSocket,
+    io: scarab_executor_k8s::AttachIo,
+    refused: impl Future<Output = ()>,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut ws_tx, mut ws_rx) = socket.split();
     let scarab_executor_k8s::AttachIo {
@@ -100,8 +110,15 @@ async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
         _process,
     } = io;
     let mut buf = [0u8; 8192];
+    tokio::pin!(refused);
     loop {
         tokio::select! {
+            () = &mut refused => {
+                let why = "\r\nclosed: you may not hold this shell any more\r\n";
+                let _ = ws_tx.send(Message::Text(why.into())).await;
+                let _ = ws_tx.send(Message::Close(None)).await;
+                break;
+            }
             read = output.read(&mut buf) => match read {
                 Ok(0) | Err(_) => break, // shell exited or stream error
                 Ok(n) => {
@@ -133,7 +150,8 @@ async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
 /// running `sleep` so the operator can shell in and debug. The
 /// live-attach surface needs a still-running step; this one works after the fact.
 /// Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-/// the socket closes. Disabled (404) unless a debug launcher is wired (k8s only).
+/// the socket closes, as it does when the person loses access. Disabled (404)
+/// unless a debug launcher is wired (k8s only).
 #[utoipa::path(
     get,
     path = "/v1/runs/{id}/steps/{step}/debug-pod",
@@ -155,7 +173,8 @@ pub(crate) async fn debug_pod_step(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
     // After the role check: a request that is no upgrade is refused for its
     // role first, like every other read of a Run.
     let ws = match ws {
@@ -210,7 +229,7 @@ pub(crate) async fn debug_pod_step(
                     match launcher.attach_debug(&dp.name).await {
                         Ok(io) => {
                             let _ = socket.send(Message::Text("\r\n".into())).await;
-                            bridge_attach(socket, io).await;
+                            bridge_attach(socket, io, refused).await;
                         }
                         Err(e) => {
                             let why = shell_failed(&sr, "attach failed", &e);

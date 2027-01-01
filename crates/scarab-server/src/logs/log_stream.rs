@@ -64,6 +64,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -847,7 +848,9 @@ pub fn incomplete_utf8_tail(buf: &[u8]) -> usize {
 
 /// Open a stream and serve it as SSE. The first batch is read before the
 /// response starts, so a log whose first promised chunk will not read is a 500
-/// (ADR-0063 part 5); a later failure is an `event: error` and the end.
+/// (ADR-0063 part 5); a later failure is an `event: error` and the end. It
+/// also ends, as a lost connection does, when `refused` says that the reader may
+/// not read it any more.
 pub async fn sse(
     db: &Arc<dyn Db>,
     logs: &Arc<LogService>,
@@ -855,6 +858,7 @@ pub async fn sse(
     scope: Scope,
     start: Start,
     live: bool,
+    refused: impl Future<Output = ()> + Send + 'static,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let mut s = LogStream::open(logs.clone(), db.clone(), run, scope, start, live).await?;
     let mut head = Vec::new();
@@ -878,7 +882,8 @@ pub async fn sse(
     });
     let events = stream::iter(head)
         .chain(rest)
-        .map(|item| Ok(item.into_event()));
+        .map(|item| Ok(item.into_event()))
+        .take_until(refused);
     Ok(Sse::new(events.boxed()))
 }
 
