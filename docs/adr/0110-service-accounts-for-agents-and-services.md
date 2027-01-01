@@ -1,6 +1,6 @@
 # 0110. Service accounts for agents and services that act for no one person
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-01
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0049](0049-identity-and-access.md) (roles), [0069](0069-identity-links.md) and [0080](0080-principals-have-an-internal-id.md) (Principals),
