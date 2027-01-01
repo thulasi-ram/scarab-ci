@@ -86,7 +86,6 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
         "session.end",
         "COND-W", "SIGN",
     ),
-    ("GET", "/v1/all-orgs-roles", "access.read", "READ", "NO"),
     (
         "PUT",
         "/v1/all-orgs-roles/{id}",
@@ -1760,18 +1759,6 @@ async fn min_role_is_exactly_the_lowest_role_the_handler_accepts() {
         h.grant(&under, Scope::Org("acme".into()), below).await;
         let s = h.browser_session(scoped(&under)).await;
         let (st, b) = h.cookie(r.method.as_str(), &uri, body, &s).await;
-        if r.method == axum::http::Method::GET {
-            // The debug shell: its handler's WebSocket extractor refuses a
-            // request that is not an upgrade before the handler's role
-            // check runs, so only "not asked for a step-up" is visible here.
-            assert!(
-                !is_step_up(st, &b),
-                "{} {} at {below:?}: {b}",
-                r.method,
-                r.path
-            );
-            continue;
-        }
         assert_eq!(
             (st, b.clone()),
             (

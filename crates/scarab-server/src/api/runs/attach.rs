@@ -2,10 +2,11 @@
 //! started from its inputs.
 
 use axum::body::Bytes;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures::stream::StreamExt;
 use futures::SinkExt;
 use scarab_engine::{Db, DbError, ExecError, RunId, StepId, StepRun, StepStatus};
@@ -36,7 +37,7 @@ use crate::state::AppState;
     )
 )]
 pub(crate) async fn attach_step(
-    ws: WebSocketUpgrade,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     State(st): State<AppState>,
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
@@ -44,6 +45,12 @@ pub(crate) async fn attach_step(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    // After the role check: a request that is no upgrade is refused for its
+    // role first, like every other read of a Run.
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(not_an_upgrade) => return Ok(not_an_upgrade.into_response()),
+    };
     let attacher = st.attacher.as_ref().ok_or(ApiError::NotFound)?.clone();
     let step_id = StepId(step);
     let sr = st
@@ -141,7 +148,7 @@ async fn bridge_attach(socket: WebSocket, io: scarab_executor_k8s::AttachIo) {
     )
 )]
 pub(crate) async fn debug_pod_step(
-    ws: WebSocketUpgrade,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     State(st): State<AppState>,
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
@@ -149,6 +156,12 @@ pub(crate) async fn debug_pod_step(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
+    // After the role check: a request that is no upgrade is refused for its
+    // role first, like every other read of a Run.
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(not_an_upgrade) => return Ok(not_an_upgrade.into_response()),
+    };
     let launcher = st
         .debug_launcher
         .as_ref()

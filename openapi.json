@@ -235,47 +235,6 @@
         ]
       }
     },
-    "/v1/all-orgs-roles": {
-      "get": {
-        "tags": [
-          "api::auth::all_orgs"
-        ],
-        "summary": "Who holds a role on all orgs",
-        "operationId": "list_all_orgs_roles",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AllOrgsRoleDto"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "not signed in"
-          },
-          "403": {
-            "description": "not an install-wide owner, or an API token"
-          },
-          "404": {
-            "description": "no role or identity store (authorization off)"
-          }
-        },
-        "security": [
-          {
-            "apiToken": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ]
-      }
-    },
     "/v1/all-orgs-roles/{id}": {
       "put": {
         "tags": [
@@ -16138,46 +16097,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "AllOrgsRoleDto": {
-        "type": "object",
-        "description": "One person's role on all orgs.",
-        "required": [
-          "id",
-          "handle",
-          "role",
-          "granted_by",
-          "granted_at"
-        ],
-        "properties": {
-          "display_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "granted_at": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Unix ms."
-          },
-          "granted_by": {
-            "type": "string",
-            "description": "The handle of the owner who gave it."
-          },
-          "handle": {
-            "type": "string",
-            "description": "What people read and type (`github:alice`)."
-          },
-          "id": {
-            "type": "string",
-            "description": "The Principal's id."
-          },
-          "role": {
-            "type": "string",
-            "description": "`viewer` | `admin`."
-          }
-        }
       },
       "ApiTokenDto": {
         "type": "object",

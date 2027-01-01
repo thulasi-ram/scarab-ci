@@ -4,11 +4,11 @@
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::{Extension, Json};
+use axum::Extension;
 use scarab_identity::{
     Action, AllOrgsRole, IdentityStore, PrincipalKind, PrincipalRecord, RbacStore,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use utoipa::ToSchema;
 
 use crate::api::auth::parse_role_name;
@@ -16,22 +16,6 @@ use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
-
-/// One person's role on all orgs.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AllOrgsRoleDto {
-    /// The Principal's id.
-    pub id: String,
-    /// What people read and type (`github:alice`).
-    pub handle: String,
-    pub display_name: Option<String>,
-    /// `viewer` | `admin`.
-    pub role: String,
-    /// The handle of the owner who gave it.
-    pub granted_by: String,
-    /// Unix ms.
-    pub granted_at: i64,
-}
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -58,8 +42,7 @@ async fn install_owner(
     let caller = authenticate(st, headers, action).await?;
     if !caller.may_globally(Action::Administer) {
         return Err(ApiError::Denied(
-            "only an install-wide owner, signed in, sees or changes who holds a role on all orgs"
-                .into(),
+            "only an install-wide owner, signed in, gives or takes a role on all orgs".into(),
         ));
     }
     Ok(caller)
@@ -72,50 +55,6 @@ async fn named(store: &dyn IdentityStore, who: &str) -> Result<PrincipalRecord, 
         .await?
         .ok_or_else(unknown)?;
     store.principal(&id).await?.ok_or_else(unknown)
-}
-
-/// The people who hold a role on all orgs, by handle. Install-wide owner only.
-#[utoipa::path(
-    get,
-    path = "/v1/all-orgs-roles",
-    summary = "Who holds a role on all orgs",
-    responses(
-        (status = 200, body = [AllOrgsRoleDto]),
-        (status = 401, description = "not signed in"),
-        (status = 403, description = "not an install-wide owner, or an API token"),
-        (status = 404, description = "no role or identity store (authorization off)")
-    )
-)]
-pub(crate) async fn list_all_orgs_roles(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<AllOrgsRoleDto>>, ApiError> {
-    install_owner(&st, &headers, Action::Read).await?;
-    let (rbac, _) = stores(&st)?;
-    let given = rbac.all_orgs_roles().await?;
-    let people = st
-        .people(
-            given
-                .iter()
-                .flat_map(|g| [g.subject.as_str(), g.granted_by.as_str()]),
-        )
-        .await;
-    let mut out: Vec<AllOrgsRoleDto> = given
-        .into_iter()
-        .map(|g| {
-            let person = people.person(&g.subject);
-            AllOrgsRoleDto {
-                id: person.id,
-                handle: person.handle,
-                display_name: person.display_name,
-                role: g.role.as_str().to_string(),
-                granted_by: people.handle(&g.granted_by),
-                granted_at: g.granted_at,
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| a.handle.cmp(&b.handle).then_with(|| a.id.cmp(&b.id)));
-    Ok(Json(out))
 }
 
 /// Give a person a role on all orgs, in place of the one they hold. They have

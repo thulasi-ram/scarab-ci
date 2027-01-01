@@ -42,11 +42,6 @@ struct World {
 }
 
 async fn world() -> World {
-    world_with(|st| st).await
-}
-
-/// [`world`], with what `extra` sets on the server.
-async fn world_with(extra: impl FnOnce(AppState) -> AppState) -> World {
     let f = forge().await;
     let db = Arc::new(InMemoryDb::new());
     for c in [
@@ -73,7 +68,7 @@ async fn world_with(extra: impl FnOnce(AppState) -> AppState) -> World {
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    let app = router(extra(
+    let app = router(
         AppState::new(db.clone(), clock.clone(), logs)
             .with_public_url("https://scarab.example.com")
             .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
@@ -82,7 +77,7 @@ async fn world_with(extra: impl FnOnce(AppState) -> AppState) -> World {
             .with_identities(identities.clone())
             .with_forge_connections(db.clone())
             .with_api_tokens(Arc::new(InMemoryApiTokens::new())),
-    ));
+    );
     World {
         f,
         app,
@@ -271,7 +266,7 @@ async fn a_forge_listed_member_is_not_listed() {
     assert!(w.visitor_ids(&boss, "acme").await.is_empty());
 }
 
-/// An org the server does not know, read twice, answers as before and
+/// An org the server does not know, read twice, refuses both times and
 /// records nothing; acme spelled in another case records nothing either.
 /// Kills: a recorder that stores any name a URL carries; a throttle that
 /// fails a request it skips.
@@ -283,7 +278,7 @@ async fn an_org_the_server_does_not_know_records_nothing() {
         assert_eq!(
             w.opens(&ada_session, "/v1/repos/initech/widgets/runs")
                 .await,
-            StatusCode::OK
+            StatusCode::FORBIDDEN
         );
     }
     w.opens(&ada_session, "/v1/repos/ACME/widgets/runs").await;
@@ -293,14 +288,13 @@ async fn an_org_the_server_does_not_know_records_nothing() {
     assert!(w.recorded("acme").await.is_empty());
 }
 
-/// On a server where reading needs a role, Ada opens acme and one of its
-/// repositories and is refused: acme's admin sees her and can give her one.
+/// Ada opens one of acme's repositories and is refused: acme's admin sees her
+/// and can give her a role.
 /// Kills: a visit recorded only when it was let in, which leaves the list
 /// empty where it is needed most.
 #[tokio::test]
 async fn a_person_who_is_refused_is_listed() {
-    use scarab_server::config::SignInReads;
-    let w = world_with(|st| st.with_sign_in_reads(SignInReads::Roles)).await;
+    let w = world().await;
     let (boss, _) = w.signs_in(1, "boss").await;
     let (ada_session, ada) = w.signs_in(11, "ada").await;
     for org in ["acme", "initech"] {

@@ -407,11 +407,6 @@ fn route_list(routes: Routes) -> Routes {
             crate::api::auth::end_sessions::end_sessions_of_person,
         )
         // The roles people hold on all orgs (ADR-0111 §2).
-        .get(
-            "/v1/all-orgs-roles",
-            &ops::ACCESS_READ,
-            crate::api::auth::all_orgs::list_all_orgs_roles,
-        )
         .put(
             "/v1/all-orgs-roles/{id}",
             &ops::ALL_ORGS_ROLE_GRANT,

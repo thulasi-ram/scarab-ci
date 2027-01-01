@@ -954,32 +954,13 @@ pub(crate) async fn list_runs(
         st.db.list_runs_in(&tenants, limit).await?
     };
     if !caller.may_globally(Action::Read) {
-        // The store already scoped the page; this check is a second line.
-        // Resolve each distinct tenant once, never per run.
-        let mut allowed: std::collections::HashMap<(String, String), bool> =
-            std::collections::HashMap::new();
-        let mut visible = Vec::with_capacity(runs.len());
-        for r in runs {
-            let Some(tenant) = r.tenant.clone() else {
-                continue;
-            };
-            let ok = match allowed.get(&tenant) {
-                Some(ok) => *ok,
-                None => {
-                    let scope = scarab_identity::Scope::Project {
-                        org: tenant.0.clone(),
-                        name: tenant.1.clone(),
-                    };
-                    let ok = caller.may(&st, Action::Read, &scope).await?;
-                    allowed.insert(tenant.clone(), ok);
-                    ok
-                }
-            };
-            if ok {
-                visible.push(r);
-            }
-        }
-        runs = visible;
+        // The store already scoped the page; this check is a second line. It
+        // reads the same scope, so it asks for no role again.
+        runs.retain(|r| {
+            r.tenant
+                .as_ref()
+                .is_some_and(|(org, project)| tenants.holds(org, project))
+        });
     }
     Ok(Json(RunListResponse {
         runs: run_summaries(&st, runs).await?,

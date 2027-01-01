@@ -1231,7 +1231,7 @@ fn claim_str(claims: &serde_json::Value, key: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
+fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

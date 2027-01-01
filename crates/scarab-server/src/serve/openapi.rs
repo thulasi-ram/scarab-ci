@@ -704,7 +704,6 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::sign_ins::sign_ins,
         api::auth::end_sessions::end_sessions_of_person,
         api::auth::end_sessions::end_my_other_sessions,
-        api::auth::all_orgs::list_all_orgs_roles,
         api::auth::all_orgs::put_all_orgs_role,
         api::auth::all_orgs::delete_all_orgs_role,
         api::step_up::events::org_security_events,
@@ -1049,7 +1048,6 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::sign_ins::SignInDto,
         api::auth::sign_ins::SignInsResponse,
         api::auth::end_sessions::SessionsEndedDto,
-        api::auth::all_orgs::AllOrgsRoleDto,
         api::auth::all_orgs::PutAllOrgsRoleRequest,
         api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto

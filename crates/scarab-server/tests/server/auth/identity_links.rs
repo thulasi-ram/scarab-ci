@@ -353,7 +353,7 @@ async fn linking_proves_and_merges_an_imported_account_without_email() {
     let mut ada = browser_sign_in(&app, "okta").await;
     let before = me(&app, &mut ada).await;
     assert_eq!(before["handle"], "okta:ada@example.com");
-    assert_eq!(before["roles"], serde_json::json!(["Viewer"]));
+    assert_eq!(before["roles"], serde_json::json!([]));
     let ada_id = before["subject"].as_str().unwrap().to_string();
     let ada_id = ada_id.as_str();
     // A deliberate native downgrade the merge must not undo.

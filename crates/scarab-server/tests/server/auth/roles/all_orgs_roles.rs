@@ -146,12 +146,6 @@ async fn its_admin_is_refused_what_belongs_to_owners() {
             None,
         ),
         (
-            "see who holds a role on all orgs",
-            "GET",
-            "/v1/all-orgs-roles",
-            None,
-        ),
-        (
             "give a role on all orgs",
             "PUT",
             "/v1/all-orgs-roles/bob",
@@ -271,7 +265,8 @@ async fn its_admin_names_herself_nowhere() {
     }
 }
 
-/// Root gives bob Admin on all orgs and takes it, over real stores.
+/// Root, an owner the configuration names, gives bob Admin on all orgs and
+/// takes it, over real stores.
 /// Kills: a grant with no passkey, or by an API token; a role for a service
 /// account, or for a name nobody has signed in under, which its first user
 /// would take over; a change the install's log does not have; and an API token
@@ -279,6 +274,7 @@ async fn its_admin_names_herself_nowhere() {
 #[tokio::test]
 async fn an_owner_gives_it_with_a_passkey_and_its_end_reaches_tokens() {
     let Some((tdb, pg)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
     for (i, who) in ["root", "bob"].iter().enumerate() {
@@ -292,6 +288,7 @@ async fn an_owner_gives_it_with_a_passkey_and_its_end_reaches_tokens() {
     let store = pg.clone();
     let h = harness_on(Backend::Pg(pg.clone()), move |st| {
         st.with_identities(store.clone())
+            .with_oauth_login(provider_with_owners(&["root"]))
             .with_security_events(store.clone())
             .with_forge_connections(store.clone())
             .with_service_accounts(store)
@@ -372,12 +369,15 @@ async fn an_owner_gives_it_with_a_passkey_and_its_end_reaches_tokens() {
     let repos = || async { h.bearer("GET", "/v1/orgs/acme/repos", None, &bobs).await.0 };
     assert_eq!(repos().await, StatusCode::OK);
 
-    h.grant("root", acme(), Role::Owner).await;
     let roots = as_token("roots", "root").await;
     for (method, body) in [("PUT", Some(json!({ "role": "viewer" }))), ("DELETE", None)] {
         let uri = "/v1/all-orgs-roles/bob";
         let (st, b) = h.bearer(method, uri, body, &roots).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{method}: {b}");
+        assert!(
+            b.to_string().contains("install-wide owner"),
+            "{method}: {b}"
+        );
     }
     assert_eq!(pg.all_orgs_role_of("bob").await.unwrap(), Some(Role::Admin));
 

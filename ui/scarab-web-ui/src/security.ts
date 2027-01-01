@@ -185,8 +185,7 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
 
 /** Who did something, for a page: a person's handle as it is, and the Helm
  *  chart by its name. */
-export const actorName = (actor: string) =>
-  actor === "server:chart" ? "Helm chart" : actor === "server:config" ? "Server configuration" : actor;
+export const actorName = (actor: string) => (actor === "server:chart" ? "Helm chart" : actor);
 
 const TOKEN_CALLERS = [
   ["api_token:", "API token"],
@@ -200,7 +199,7 @@ export function callerLabel(caller: string): string {
   if (caller === "session:bearer") return "CLI session";
   if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
   if (caller === "server:forge_membership") return "forge membership check";
-  if (caller === "server:chart" || caller === "server:config") return "server start";
+  if (caller === "server:chart") return "server start";
   if (caller === "server:identity_link") return "account link";
   for (const [prefix, holder] of TOKEN_CALLERS) {
     if (caller.startsWith(prefix)) return `${holder} ${caller.slice(prefix.length)}`;
