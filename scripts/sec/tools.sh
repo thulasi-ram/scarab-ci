@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Install the security scanners `just check sec` runs, at pinned versions, into
-# target/sec-tools/bin. Every download is checked against the sha256 written
+# Install security tools at pinned versions into target/sec-tools/bin, and print
+# that path on the last line:
+#   tools.sh              the five scanners `just check sec` runs
+#   tools.sh <tool>...    only these; also syft (SBOMs) and cosign (signatures),
+#                         which image.yml uses on the published images
+# Every download is checked against the sha256 written
 # below before it is unpacked; a mismatch stops the install.
 #
 # Why binaries and not the vendors' GitHub Actions: in March 2026 an attacker
@@ -9,8 +13,8 @@
 # here cannot be moved by anyone upstream.
 #
 # Picking a version: take a release at least two weeks old, so a compromised
-# release has had time to be found. Betterleaks, Trivy and cargo-deny publish
-# checksum files and the hashes below match them. Opengrep and zizmor publish
+# release has had time to be found. Betterleaks, Trivy, cargo-deny,
+# Syft and cosign publish checksum files and the hashes below match them. Opengrep and zizmor publish
 # none, so their hashes are of the files downloaded when the pin was set.
 #
 # Bump: change the version and both hashes together, then run
@@ -33,6 +37,8 @@ BETTERLEAKS_VERSION=1.10.1
 TRIVY_VERSION=0.77.0
 ZIZMOR_VERSION=v1.33.1
 CARGO_DENY_VERSION=0.22.3
+SYFT_VERSION=1.58.0
+COSIGN_VERSION=v3.1.7
 
 # name  url  sha256  member-in-archive (empty: the download is the binary)
 spec() {
@@ -58,13 +64,24 @@ spec() {
       echo "$gh/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl.tar.gz f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl/cargo-deny" ;;
     cargo-deny-darwin-arm64)
       echo "$gh/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/cargo-deny-$CARGO_DENY_VERSION-aarch64-apple-darwin.tar.gz be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9 cargo-deny-$CARGO_DENY_VERSION-aarch64-apple-darwin/cargo-deny" ;;
+    syft-linux-x64)
+      echo "$gh/anchore/syft/releases/download/v$SYFT_VERSION/syft_${SYFT_VERSION}_linux_amd64.tar.gz 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 syft" ;;
+    syft-darwin-arm64)
+      echo "$gh/anchore/syft/releases/download/v$SYFT_VERSION/syft_${SYFT_VERSION}_darwin_arm64.tar.gz 24818be31c9473ad791e80802412e0942da8a2747facb53432b0c3053a699053 syft" ;;
+    cosign-linux-x64)
+      echo "$gh/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe -" ;;
+    cosign-darwin-arm64)
+      echo "$gh/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-darwin-arm64 b631fe3891235e5359c0564b789b958862b36cb16ef476954caac7e57c150522 -" ;;
+    *) return 1 ;;
   esac
 }
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-for tool in opengrep betterleaks trivy zizmor cargo-deny; do
-  read -r url want member <<<"$(spec "$tool")"
+(( $# )) || set -- opengrep betterleaks trivy zizmor cargo-deny
+for tool in "$@"; do
+  line="$(spec "$tool")" || { echo "error: no pinned tool named $tool" >&2; exit 1; }
+  read -r url want member <<<"$line"
   stamp="$BIN/.$tool.sha256"
   if [[ -x "$BIN/$tool" && -f "$stamp" && "$(cat "$stamp")" == "$want" ]]; then
     continue
