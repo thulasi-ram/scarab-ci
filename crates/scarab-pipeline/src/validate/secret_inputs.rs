@@ -12,12 +12,6 @@ pub(crate) fn validate_secret_inputs(ir: &PipelineIr, diagnostics: &mut Vec<Stri
     let inputs = &ir.interface.inputs;
     check_secret_declarations(inputs, "interface", diagnostics);
     let secrets: Vec<&ParamSpec> = inputs.iter().filter(|p| p.secret).collect();
-    if secrets.len() > MAX_SECRET_INPUTS {
-        diagnostics.push(format!(
-            "interface: {} secret inputs, more than the {MAX_SECRET_INPUTS} a Pipeline may declare",
-            secrets.len()
-        ));
-    }
     if let Some(first) = secrets.first() {
         for kind in ir.triggers.0.keys() {
             if !ASKING_TRIGGERS.contains(&kind.as_str()) {
@@ -61,6 +55,12 @@ pub(crate) fn check_secret_declarations(
     what: &str,
     diagnostics: &mut Vec<String>,
 ) {
+    let secrets = inputs.iter().filter(|p| p.secret).count();
+    if secrets > MAX_SECRET_INPUTS {
+        diagnostics.push(format!(
+            "{what}: {secrets} secret inputs, more than the {MAX_SECRET_INPUTS} one may declare"
+        ));
+    }
     for p in inputs {
         let name = &p.name;
         if p.format.is_some() && p.r#type != ParamType::String {

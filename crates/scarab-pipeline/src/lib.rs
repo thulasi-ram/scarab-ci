@@ -64,6 +64,7 @@ pub use compile::permissions::{
     asked_permissions, permission_changes, AskedPermission, AskedPermissions, PermissionChange,
     PermissionChanges,
 };
+pub use compile::secret_inputs::old_secret_declarations;
 pub use compile::{
     check_installed_library, compile_with_libraries, compile_yaml, compile_yaml_with_libs,
     cron_schedules_of, invoke_refs, is_library, triggers_of, unresolved_library_stubs,

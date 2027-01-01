@@ -2,6 +2,7 @@
 //! read, its outputs, plugin gates, and placement maps.
 
 use super::LibsRef;
+use crate::compile::level::Level;
 use crate::compile::library::{invoke_of, is_own_node, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOURCE_BYTES};
 use crate::compile::secret_inputs;
@@ -67,6 +68,15 @@ pub(super) fn plugin_gate_nodes(
     check_with(step, &what, &def.interface.inputs, diagnostics);
     // A plugin gate takes no file (`validate_gate_interface` says so), so a
     // file input of its interface is not bound, and not reported twice.
+    for (name, raw) in &step.with {
+        let passed = exact_input_name(raw).and_then(|x| level.declared(&x));
+        if passed.is_some_and(|p| p.secret && p.r#type == ParamType::File) {
+            diagnostics.push(format!(
+                "step `{}`: `with.{name}` passes a secret file; a plugin gate takes no file",
+                step.id
+            ));
+        }
+    }
     let bindable: Vec<ParamSpec> = def
         .interface
         .inputs
@@ -301,7 +311,7 @@ fn plugin_connections(
 /// names, and not bound by a caller to a template that reads `outputs` or
 /// `run`: a connection is decided when the Run is created.
 fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
-    let Some(p) = declared_input(name, level) else {
+    let Some(p) = level.declared(name) else {
         let by = match level.library {
             Some(_) => "the library",
             None => "the Pipeline",
@@ -325,16 +335,6 @@ fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
          a connection comes only from a name or a launch parameter passed down unchanged"
             .to_string()
     })
-}
-
-/// The input `inputs.<name>` reads at `level`: one the library declares, or
-/// a launch parameter of the Pipeline file.
-pub(super) fn declared_input<'a>(name: &str, level: &Level<'a>) -> Option<&'a ParamSpec> {
-    let declared = match level.library {
-        Some((_, inputs)) => inputs,
-        None => level.run_params,
-    };
-    declared.iter().find(|p| p.name == name)
 }
 
 /// Why an input of `p`'s type cannot hold a connection name, as the rest of
@@ -488,7 +488,8 @@ pub(crate) fn bind_with(
                 let passed_down = exact_input_name(raw).filter(|n| {
                     !level.composed.contains(n)
                         && !bound_to_a_literal_not_a_name(n, level)
-                        && declared_input(n, level)
+                        && level
+                            .declared(n)
                             .is_some_and(|c| connection_type_problem(c).is_none())
                 });
                 if passed_down.is_none() {
@@ -588,7 +589,7 @@ fn bind_file(p: &ParamSpec, raw: &str, level: &Level<'_>) -> Result<Option<Bindi
         ));
     };
     let (input, outer_max) = match level.library {
-        None => match declared_input(&x, level) {
+        None => match level.declared(&x) {
             None => return Err(format!("`inputs.{x}` is not an input of this pipeline")),
             Some(c) if c.r#type != ParamType::File => {
                 return Err(format!(
@@ -610,7 +611,7 @@ fn bind_file(p: &ParamSpec, raw: &str, level: &Level<'_>) -> Result<Option<Bindi
                         "`inputs.{x}` is not a file input of library `{label}`"
                     ))
                 }
-                None => match declared_input(&x, level) {
+                None => match level.declared(&x) {
                     // Declared and not bound: its caller's `with:` was
                     // reported already.
                     Some(c) if c.r#type == ParamType::File => return Ok(None),
@@ -633,29 +634,6 @@ fn bind_file(p: &ParamSpec, raw: &str, level: &Level<'_>) -> Result<Option<Bindi
     Ok(Some(Binding::file(crate::scope::FilePlacement::new(
         input, path, max_size,
     ))))
-}
-
-/// The scope that the templates written at one level of `invoke:` nesting
-/// read (ADR-0076).
-pub(crate) struct Level<'a> {
-    /// Its `inputs` and its callers; `outputs` and `matrix` are set for each
-    /// Step or `with:` that reads them.
-    pub(crate) scope: &'a Scope,
-    /// The library inlined at this level and the inputs it declares; `None`
-    /// for the Pipeline file.
-    pub(crate) library: Option<(&'a str, &'a [ParamSpec])>,
-    /// This level's inputs bound to a caller's template that reads
-    /// `outputs`, directly or through the caller's own inputs: they have no
-    /// value until a Step launches, so a `when:` cannot read them.
-    pub(crate) late: &'a BTreeSet<String>,
-    /// This level's inputs a caller binds to text other than one launch
-    /// parameter or caller input passed down unchanged ([`BoundWith::composed`]):
-    /// they cannot choose a connection. Empty for the Pipeline file.
-    pub(crate) composed: &'a BTreeSet<String>,
-    /// The Pipeline file's launch parameters (its `interface.inputs`), which
-    /// its `${{ inputs.<name> }}` reads; empty inside a library, whose inputs
-    /// are in [`library`](Self::library).
-    pub(crate) run_params: &'a [ParamSpec],
 }
 
 /// The `outputs.<name>` reads of templates written at one level: each name

@@ -2559,7 +2559,8 @@ This part is for plugin authors.
   wait from before Runs chose connections. Call `…/slots/argocd/connections/qa/…` to read for it.
   The choice is made when the Run is created and a rerun keeps it.
 - **Secret inputs.** A gate input declared with `secret: true` in your manifest is a `string` or a
-  `number`. The wait has its value in `inputs`, for your plugin only; the Run page shows the name of the
+  `number`. The wait has its value in `inputs`, for your plugin only, and always as the text that was
+  given: a number is the string `"0042"`. The Run page shows the name of the
   Run's input. Keep the value out of your logs, and out of the outputs, the reason and the notes you
   send: Scarab shows those as they are.
 - **Frame context.** The `x-scarab-frame-context` header of a data call gives each gate's

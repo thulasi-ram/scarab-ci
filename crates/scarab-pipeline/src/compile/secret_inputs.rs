@@ -4,10 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
-
 use crate::cel;
-use crate::compile::bind::{declared_input, Level};
+use crate::compile::level::Level;
 use crate::ir::PipelineIr;
 use crate::params::ParamSpec;
 use crate::scope::{Binding, BoundValue, ScopeInputs};
@@ -16,27 +14,21 @@ use crate::step::{exact_input_name, SecretInputRef, StepSpec};
 /// One diagnostic for each input of `source`, a file as written, declared
 /// with the `type: secret` of Scarab 0.35.
 pub(super) fn old_declarations(source: &str) -> Vec<String> {
-    #[derive(Deserialize)]
-    struct File {
-        #[serde(default)]
-        interface: Interface,
-    }
-    #[derive(Deserialize, Default)]
-    struct Interface {
-        #[serde(default)]
-        inputs: Vec<serde_json::Value>,
-    }
-    let Ok(file) = scarab_yaml::from_str::<File>(source) else {
-        return Vec::new();
-    };
-    let inputs = file.interface.inputs.iter();
+    let file: serde_json::Value = scarab_yaml::from_str(source).unwrap_or_default();
+    old_secret_declarations(&file["interface"])
+}
+
+/// [`old_declarations`], of an `interface` as written: a plugin gate's in its
+/// manifest, whose type is gone once the manifest is read.
+pub fn old_secret_declarations(interface: &serde_json::Value) -> Vec<String> {
+    let inputs = interface["inputs"].as_array().into_iter().flatten();
     inputs
-        .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("secret"))
+        .filter(|p| p["type"] == "secret")
         .map(|p| {
-            let name = p.get("name").and_then(|n| n.as_str()).unwrap_or_default();
             format!(
-                "interface: input `{name}` is `type: secret`, which is now `type: string, secret: \
-                 true`; a `file` or a `number` can be secret too"
+                "interface: input `{}` is `type: secret`, which is now `type: string, secret: \
+                 true`; a `file` or a `number` can be secret too",
+                p["name"].as_str().unwrap_or_default()
             )
         })
         .collect()
@@ -60,7 +52,7 @@ pub(super) fn split_off(step: &mut StepSpec, level: &Level<'_>, diagnostics: &mu
                 None => {
                     // One that is declared has no value because of its
                     // caller's `with:`, which was reported.
-                    if !declared_input(&named, level).is_some_and(|p| p.secret) {
+                    if !level.declared(&named).is_some_and(|p| p.secret) {
                         diagnostics.push(format!(
                             "library `{label}`, step `{}`: `secrets:` names input `{named}`, \
                              which is not a secret input of the library",
@@ -104,7 +96,7 @@ pub(super) fn bind(
     level: &Level<'_>,
 ) -> Option<Result<Option<Binding>, String>> {
     let read = exact_input_name(raw);
-    let given = read.as_deref().and_then(|x| declared_input(x, level));
+    let given = read.as_deref().and_then(|x| level.declared(x));
     let given_secret = given.filter(|c| c.secret);
     if !p.secret {
         let c = given_secret?;

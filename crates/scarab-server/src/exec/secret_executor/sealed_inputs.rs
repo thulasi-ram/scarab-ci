@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 
 use scarab_engine::ports::SecretInputStore;
 use scarab_engine::{Db, DbError, RunId, StepSpec};
-use scarab_pipeline::params::coerce;
-use scarab_pipeline::{referenced_secret, ParamSpec, ParamType, SecretRef};
+use scarab_pipeline::{referenced_secret, SecretRef};
 use scarab_secrets::{Sealer, SecretError};
 
 /// How many stored values one read of [`reseal_all`] takes.
@@ -61,14 +60,13 @@ fn open(
 
 /// Put the values of `run`'s secret inputs in the places `inputs`, what a
 /// plugin gate of it stored, names them ([`referenced_secret`]): each as the
-/// plugin's manifest types it, text or a number, as `declared` by the Run's
-/// Pipeline. Only for the answer to the plugin itself: what is stored, and
-/// everything a person sees, keeps the names.
+/// text that was given, a number too, as a Step gets it. Only for the answer
+/// to the plugin itself: what is stored, and everything a person sees, keeps
+/// the names.
 pub(crate) async fn fill_references(
     db: &dyn Db,
     sealer: Option<&dyn Sealer>,
     run: &RunId,
-    declared: &[ParamSpec],
     inputs: &mut serde_json::Value,
 ) -> Result<(), NotOpened> {
     let named = |v: &serde_json::Value| referenced_secret(v).map(str::to_string);
@@ -81,16 +79,9 @@ pub(crate) async fn fill_references(
     let stored = db.sealed_secret_inputs(run).await?.into_iter().collect();
     for value in inputs.values_mut() {
         let Some(name) = named(value) else { continue };
-        let text = String::from_utf8(open(sealer, run, &stored, &name)?).unwrap_or_default();
-        let number = declared
-            .iter()
-            .any(|p| p.name == name && p.r#type == ParamType::Number);
-        let text = serde_json::Value::String(text);
-        // A number was checked to be one before the Run started.
-        *value = match number.then(|| coerce(&text, ParamType::Number)) {
-            Some(Ok(number)) => number,
-            _ => text,
-        };
+        // A gate takes no secret file, so the value is text.
+        let value_text = open(sealer, run, &stored, &name)?;
+        *value = String::from_utf8_lossy(&value_text).into_owned().into();
     }
     Ok(())
 }

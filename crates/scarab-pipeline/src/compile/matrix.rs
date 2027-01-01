@@ -2,7 +2,7 @@
 //! matrixed step becomes.
 
 use crate::cel;
-use crate::compile::bind::Level;
+use crate::compile::level::Level;
 use crate::compile::limits::{
     ir_too_large, json_len, too_many_steps, MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS,
     MAX_MATRIX_COMBINATIONS, MAX_MATRIX_COMBINATIONS_PER_COMPILE, MAX_MATRIX_EXCLUDES,

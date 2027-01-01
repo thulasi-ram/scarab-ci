@@ -409,7 +409,7 @@ async fn post_run_declaring_a_file_input_is_refused_and_creates_no_run() {
         .unwrap();
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("`notes`: an inline run cannot declare a `type: file` input"),
+        text.contains("`notes`: an inline run cannot declare a file input"),
         "{text}"
     );
     assert!(db.list_runs(100).await.unwrap().is_empty());

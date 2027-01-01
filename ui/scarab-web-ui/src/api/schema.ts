@@ -7846,8 +7846,8 @@ export interface components {
             gate: string;
             /**
              * @description The gate's inputs, rendered when it was reached. A secret input is
-             *     here as its value: keep it out of logs and out of what the plugin
-             *     returns or shows.
+             *     here as its value, always as text: keep it out of logs and out of
+             *     what the plugin returns or shows.
              */
             inputs: Record<string, never>;
             /**

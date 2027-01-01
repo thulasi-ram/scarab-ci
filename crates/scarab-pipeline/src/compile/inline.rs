@@ -5,8 +5,9 @@ use super::LibsRef;
 use crate::compile::bind::{
     bind_with, carry_invoke_fields, check_reads, exposed_outputs, invoke_output_scope,
     library_step_scope, namespace_ref, namespace_view, placement_map, plugin_gate_nodes,
-    rewrite_through_seam, BoundWith, Level, Written,
+    rewrite_through_seam, BoundWith, Written,
 };
+use crate::compile::level::Level;
 use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,

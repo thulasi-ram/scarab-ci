@@ -1107,7 +1107,8 @@ steps:
 
 /// A person's secret input, given to a plugin's gate. Kills: a value stored
 /// with the wait, or in what people read of the Run; a plugin that gets the
-/// name of the input in place of its value; a number given as text.
+/// name of the input in place of its value, or a number without its zeros;
+/// a gate that waits with no word of why the plugin does not get it.
 #[tokio::test]
 async fn a_plugin_gets_a_secret_input_and_people_see_its_name() {
     let Some(tdb) = fresh_db().await else {
@@ -1126,7 +1127,7 @@ async fn a_plugin_gets_a_secret_input_and_people_see_its_name() {
     ]);
     let manifest = manifest.to_string();
     let source = scarab_server::test_support::ARGOCD_MANIFEST_SOURCE;
-    let fetcher = scarab_server::test_support::StaticFetcher::new();
+    let fetcher = Arc::new(scarab_server::test_support::StaticFetcher::new());
     fetcher.serve(source, &manifest);
 
     let value = "tr0ub4dor-horse-battery-a1b2";
@@ -1146,7 +1147,7 @@ steps:
         .with_file(".scarab/hook.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let registry = crate::runs::uploads::registry().await;
-    let (h, _) = harness_off(|st| {
+    let (h, st) = harness_off(|st| {
         st.with_forge_connections(registry)
             .with_forge(Arc::new(forge))
             .with_sealer(real_sealer())
@@ -1161,9 +1162,21 @@ steps:
             )
             .with_plugin_tokens(Arc::new(FakeTokenReview))
             .with_plugin_api_tokens(Arc::new(FakeTokenReview))
-            .with_library_fetcher(Arc::new(fetcher))
+            .with_library_fetcher(fetcher.clone())
     });
     let s = h.browser_session(owner("amy")).await;
+    let old = source.replace("0a90", "0a91");
+    fetcher.serve(
+        &old,
+        &manifest.replace(r#""secret":true,"type":"string""#, r#""type":"secret""#),
+    );
+    let fetch = Some(json!({ "source": old }));
+    let (status, b) = h
+        .cookie("POST", "/v1/orgs/acme/plugin-fetch", fetch, &s)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("which is now `type: string"), "{b}");
+
     let install = json!({
         "name": "argocd-prod",
         "image": image(),
@@ -1196,7 +1209,7 @@ steps:
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(
         page["gates"][0]["inputs"],
-        json!({ "app": "web", "image": "x", "token": value, "pin": 42 }),
+        json!({ "app": "web", "image": "x", "token": value, "pin": "0042" }),
     );
     let (status, detail) = h
         .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
@@ -1214,4 +1227,17 @@ steps:
         json!({ "secret_input": "pw" }),
         "{detail}"
     );
+
+    // A replica without the key lists no gate, and the Run says why.
+    let other = scarab_secrets_postgres::MasterKeySet::new(vec![[8u8; 32]]).unwrap();
+    let other = scarab_secrets_postgres::KeySealer::new(other);
+    let (status, page) =
+        pending(&router(st.with_sealer(Arc::new(other))), "acme", &token, "").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["gates"], json!([]));
+    let (_, detail) = h
+        .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+        .await;
+    let note = "Scarab cannot give the plugin its inputs";
+    assert!(detail.to_string().contains(note), "{detail}");
 }

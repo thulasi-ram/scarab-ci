@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use super::{compile, compile_with, errors, errors_with, installed, launch};
 use crate::ir::IR_VERSION_SECRET_MODIFIER;
 use crate::step::{PluginGateDef, SecretInputRef, StepSpec};
-use crate::{compile_with_libraries, unresolved_library_stubs, Libraries};
+use crate::{
+    compile_with_libraries, unresolved_library_stubs, unresolved_plugin_gate_stubs, Libraries,
+};
 
 fn pipeline(inputs: &str, rest: &str) -> String {
     format!("interface: {{ inputs: [{inputs}] }}\n{rest}")
@@ -298,6 +300,18 @@ fn a_check_without_the_library_or_without_a_caller_takes_a_secret() {
         ..Default::default()
     };
     compile_with_libraries(&yaml, &libraries).unwrap();
+
+    // A plugin takes no file, which needs no manifest to know.
+    let yaml = pipeline(
+        "{ name: pw, type: file, secret: true }",
+        "steps:\n  - { id: s, invoke: plugin:hook/wait, gate: { expires_after: 60 }, with: { p: \"${{ inputs.pw }}\" } }\n",
+    );
+    let libraries = Libraries {
+        plugin_gates: unresolved_plugin_gate_stubs([yaml.as_str()]),
+        ..Default::default()
+    };
+    let e = compile_with_libraries(&yaml, &libraries).unwrap_err();
+    assert!(e.to_string().contains("a plugin gate takes no file"), "{e}");
 
     let lib = "kind: library\ninterface: { inputs: [{ name: p, secret: true, format: json }, { name: c, type: file, secret: true }] }\nsteps:\n  - { id: a, image: busybox, secrets: [{ input: p }, { input: c }] }\n";
     let source = format!("github.com/acme/libs//x.yaml@{}", "1".repeat(40));

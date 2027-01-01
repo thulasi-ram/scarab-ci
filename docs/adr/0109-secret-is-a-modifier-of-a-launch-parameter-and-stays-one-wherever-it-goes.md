@@ -65,7 +65,7 @@ A library and a plugin gate declare a secret input the same way, and the caller 
 - Both sides must agree: a secret goes only into a secret input, of the same type, and with `format: json` when the callee declares it.
   Anything else does not compile. So no library can receive a secret in an input that the Run page shows.
 - A library may pass it on to another library.
-- A plugin gate gets the value in the list of its open waits, which only that plugin can read. What is stored with the wait, and what
+- A plugin gate gets the value, as the text that was typed, in the list of its open waits, which only that plugin can read. What is stored with the wait, and what
   people see, is the name of the Run's input.
 - It needs no approval by an org admin. A library's `permissions:` are for what the library takes from the org. Here the Pipeline's author
   writes the handover in the Pipeline file, and the Run form says which library or plugin gets the value.

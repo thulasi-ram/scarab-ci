@@ -4,11 +4,12 @@
 
 pub(crate) mod bind;
 pub(crate) mod inline;
+pub(crate) mod level;
 pub(crate) mod library;
 pub(crate) mod limits;
 pub(crate) mod matrix;
 pub(crate) mod permissions;
-mod secret_inputs;
+pub(crate) mod secret_inputs;
 #[cfg(test)]
 mod tests;
 
