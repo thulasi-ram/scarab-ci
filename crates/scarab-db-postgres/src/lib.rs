@@ -218,6 +218,9 @@ pub struct PostgresDb {
     /// [`LEADER_TX_BOUND_MS`](scarab_engine::LEADER_TX_BOUND_MS) unless a
     /// test shortens it. See [`PostgresDb::begin_fenced`].
     leader_tx_bound: std::time::Duration,
+    /// How long a removal or a restore waits for a sign-in or a mint that
+    /// holds the person.
+    person_lock_wait: std::time::Duration,
 }
 
 /// How long a lease takeover waits for the holder's in-flight fenced
@@ -240,7 +243,15 @@ impl PostgresDb {
         Self {
             pool,
             leader_tx_bound: std::time::Duration::from_millis(scarab_engine::LEADER_TX_BOUND_MS),
+            person_lock_wait: std::time::Duration::from_secs(5),
         }
+    }
+
+    /// Override how long a removal waits for the person's row (tests that hold
+    /// it on purpose).
+    pub fn with_person_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.person_lock_wait = wait;
+        self
     }
 
     /// The connection pool, for tests that seed rows the ports never write

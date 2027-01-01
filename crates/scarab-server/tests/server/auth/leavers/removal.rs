@@ -199,6 +199,28 @@ async fn a_removal_that_stopped_half_way_is_shown_and_finished_by_asking_again()
     w.tdb.cleanup().await;
 }
 
+/// Ada linked an older account of hers, and root removes her by its id.
+/// Kills: a removal that ends the old account only, and is said to be done.
+#[tokio::test]
+async fn a_removal_by_a_folded_accounts_id_removes_the_person() {
+    let Some(mut w) = world(&["root"], |st| st).await else {
+        return;
+    };
+    let ada = w.session("ada").await;
+    let old = "p_0000000000000000000000000000000c";
+    w.run(&format!(
+        "INSERT INTO principals (id, handle, created_at, claimed_at, merged_into)
+             VALUES ('{old}', 'okta:ada', 0, 1, 'ada')"
+    ))
+    .await;
+    assert_eq!(w.remove(old).await["finished"], true);
+    let (st, _) = w.h.cookie("GET", "/v1/me", None, &ada).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (_, list) = w.h.cookie("GET", "/v1/removed-people", None, &w.root).await;
+    assert_eq!(list[0]["person"]["id"], "ada", "{list}");
+    w.tdb.cleanup().await;
+}
+
 /// The lists that name ada cannot be read once her access has ended.
 /// Kills: an answer that says the removal failed when she is already out; and
 /// one that says it is all done.

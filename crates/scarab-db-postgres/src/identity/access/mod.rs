@@ -15,6 +15,7 @@
 pub(crate) mod review;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
@@ -23,9 +24,6 @@ use scarab_identity::{IdentityError, LoginKind, SecurityEvent, SignInRecord};
 use super::{lock_org_roles, sign_ins};
 use crate::security_events::insert_security_event;
 use crate::{identity_err, PostgresDb};
-
-/// How long a removal waits for a sign-in or a mint that holds the person.
-const LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 
 /// The Principal `$1` and every one folded into it, as `names(id, handle)`.
 const NAMES: &str = "WITH RECURSIVE folded(id) AS (
@@ -174,7 +172,8 @@ impl PostgresDb {
         org_event: OrgEvent<'_>,
     ) -> Result<AccessRemoval, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let Person { ids, names } = lock_person(&mut tx, change.principal).await?;
+        let Person { ids, names } =
+            lock_person(&mut tx, change.principal, self.person_lock_wait).await?;
         let newly = sqlx::query(
             "UPDATE principals SET removed_at = $2, removed_by = $3
               WHERE id = ANY($1) AND removed_at IS NULL",
@@ -220,7 +219,8 @@ impl PostgresDb {
         change: &AccessChange<'_>,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let Person { ids, names } = lock_person(&mut tx, change.principal).await?;
+        let Person { ids, names } =
+            lock_person(&mut tx, change.principal, self.person_lock_wait).await?;
         let restored = sqlx::query(
             "UPDATE principals SET removed_at = NULL, removed_by = NULL
               WHERE id = ANY($1) AND removed_at IS NOT NULL",
@@ -426,8 +426,10 @@ async fn person_of(conn: &mut PgConnection, principal: &str) -> Result<Person, I
 async fn lock_person(
     tx: &mut Transaction<'_, Postgres>,
     principal: &str,
+    wait: Duration,
 ) -> Result<Person, IdentityError> {
-    sqlx::query(LOCK_TIMEOUT)
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{}ms", wait.as_millis()))
         .execute(&mut **tx)
         .await
         .map_err(identity_err)?;

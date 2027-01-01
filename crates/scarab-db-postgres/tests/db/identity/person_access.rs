@@ -4,6 +4,7 @@
 //! ended too. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::common::{fresh_db, wait_until_blocked, TestDb};
 use scarab_db_postgres::{AccessChange, AccessEnded, AccessRemoval, OrgAccessEnded, PostgresDb};
@@ -247,7 +248,9 @@ async fn a_removal_that_waits_too_long_changes_nothing_and_says_busy() {
         .execute(&mut *holder)
         .await
         .unwrap();
-    let tried = removal(&db, 100).await;
+    let hasty =
+        PostgresDb::with_pool(tdb.pool.clone()).with_person_lock_wait(Duration::from_millis(50));
+    let tried = removal(&hasty, 100).await;
     assert!(matches!(tried, Err(IdentityError::Busy)), "{tried:?}");
     holder.rollback().await.unwrap();
     assert_eq!(text(&tdb.pool, LEFT).await, before);
