@@ -149,6 +149,19 @@ data:
          — see values.yaml. */}}
   SCARAB_CAS_CONCURRENCY: {{ . | quote }}
   {{- end }}
+  {{- /* How long new tokens and sessions last at most (ADR-0111). `toString`
+         before `int`, which reads any word as 0. */}}
+  {{- range $limit := list
+      (dict "name" "scarab.tokens.maxDays" "env" "SCARAB_MAX_TOKEN_DAYS" "value" (.Values.scarab.tokens).maxDays "max" 365 "unit" "days")
+      (dict "name" "scarab.sessions.maxHours" "env" "SCARAB_MAX_SESSION_HOURS" "value" (.Values.scarab.sessions).maxHours "max" 24 "unit" "hours") }}
+  {{- if not (kindIs "invalid" $limit.value) }}
+  {{- $n := toString $limit.value }}
+  {{- if not (and (regexMatch "^[1-9][0-9]{0,2}$" $n) (le (int $n) (int $limit.max))) }}
+  {{- fail (printf "scarab: %s is `%s` — want a whole number of %s from 1 to %d." $limit.name $n $limit.unit (int $limit.max)) }}
+  {{- end }}
+  {{ $limit.env }}: {{ $n | quote }}
+  {{- end }}
+  {{- end }}
   {{- if not (kindIs "invalid" .Values.retention.webhookDeliveryDays) }}
   {{- /* ADR-0083 §8: how long webhook deliveries and their outcomes are
          kept. Any value that is set renders, 0 and "" included, so the

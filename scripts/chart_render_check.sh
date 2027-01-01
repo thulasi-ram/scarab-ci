@@ -159,6 +159,30 @@ for bad in role Everyone false; do
   done
 done
 
+# 1c. How long new tokens and sessions last at most: a default for each, none when
+#     a values file empties the key (the server has the same default), and a
+#     number out of range or no number fails the render and names the key.
+limit() { # <env> <helm args...>
+  local env=$1
+  shift
+  yq "select(.kind == \"ConfigMap\" and .metadata.name == \"t-scarab\") | .data.$env" \
+    <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x "$@")"
+}
+while read -r key env max; do
+  [ "$(limit "$env")" = "$max" ] || fail "$env is '$(limit "$env")' by default, want $max"
+  [ "$(limit "$env" --set "$key=null")" = null ] || fail "$key=null renders $env"
+  [ "$(limit "$env" --set "$key=7")" = 7 ] || fail "$key=7 does not render 7"
+  for bad in 0 $((max + 1)) -1 1.5 7d; do
+    if said=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set "$key=$bad" 2>&1); then
+      fail "$key=$bad rendered; want a failure"
+    fi
+    grep -q "$key" <<<"$said" || fail "$key=$bad does not name the key: $said"
+  done
+done <<'LIMITS'
+scarab.tokens.maxDays SCARAB_MAX_TOKEN_DAYS 365
+scarab.sessions.maxHours SCARAB_MAX_SESSION_HOURS 24
+LIMITS
+
 # 2. Each provider's secret, in the server: "<env>=<secret>/<key>".
 want="SCARAB_OAUTH_SECRET_GITHUB=scarab-oauth-github/client-secret
 SCARAB_OAUTH_SECRET_MY_IDP=idp/client-secret"
