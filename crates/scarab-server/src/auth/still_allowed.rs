@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use scarab_identity::{Action, Scope};
 
-use super::{login_session_may, AuthState, Caller};
+use super::{login_session_may, tokens, AuthState, Caller};
 use crate::base::error::ApiError;
 
 /// How often what stays open is checked again: how long it can outlive the
@@ -25,8 +25,12 @@ pub(crate) async fn until_refused<S: AuthState>(
 ) {
     // With no org, only a global role counts, and no binding names this one.
     let scope = scope.unwrap_or_else(|| Scope::Org(String::new()));
+    // At any point of the first interval: after a server starts, every browser
+    // opens its streams again at once.
+    let mut wait = CHECKED_EVERY.mul_f64(rand::random());
     loop {
-        tokio::time::sleep(CHECKED_EVERY).await;
+        tokio::time::sleep(wait).await;
+        wait = CHECKED_EVERY;
         if matches!(still_may(&st, &caller, action, &scope).await, Ok(false)) {
             return;
         }
@@ -47,8 +51,27 @@ async fn still_may<S: AuthState>(
         // No sign-in on this server: there is nothing to lose.
         return Ok(true);
     };
-    match tokens.by_id(&token.id).await? {
-        Some(now) if now.is_live(ports.clock.now().await.0) => caller.may(st, action, scope).await,
-        _ => Ok(false),
+    let now = ports.clock.now().await.0;
+    if !tokens
+        .by_id(&token.id)
+        .await?
+        .is_some_and(|t| t.is_live(now))
+    {
+        return Ok(false);
     }
+    if caller.service_account_roles.is_none() {
+        return caller.may(st, action, scope).await;
+    }
+    // The caller has the roles the account held when it asked.
+    let roles = tokens::service_account_roles(&ports, token)
+        .await
+        .map_err(|e| ApiError::Unavailable(e.to_string()))?;
+    let Some(roles) = roles else {
+        return Ok(false);
+    };
+    let caller = Caller {
+        service_account_roles: Some(roles),
+        ..caller.clone()
+    };
+    caller.may(st, action, scope).await
 }
