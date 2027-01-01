@@ -523,14 +523,23 @@ async fn next_pull_request_run(
     };
     assert_eq!(run["trigger_kind"], "pull_request", "{run:#}");
     let id = run["id"].as_str().expect("run id").to_string();
-    let detail = json_ok(
-        http.get(format!("{base}/v1/runs/{id}"))
-            .send()
-            .await
-            .expect("GET run"),
-        "run detail",
-    )
-    .await;
+    // A Run is listed before its Steps are written, and says what they were
+    // not given only once they are.
+    let detail = loop {
+        let detail = json_ok(
+            http.get(format!("{base}/v1/runs/{id}"))
+                .send()
+                .await
+                .expect("GET run"),
+            "run detail",
+        )
+        .await;
+        if detail["steps"].as_array().is_some_and(|s| !s.is_empty()) {
+            break detail;
+        }
+        assert!(Instant::now() < deadline, "no Steps on {detail:#}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
     seen.insert(id);
     detail
 }
