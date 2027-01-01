@@ -6,6 +6,8 @@
 - **Builds on:** 0075 (Policies), 0078 (the Environment approval gate), 0098 (member groups), 0101 (settings from Helm), 0103 (maintainers),
   0110 (service accounts)
 - **Changes in 0078:** an approval by the person who asked for the Run can be left out of the count
+- **Assumed, not yet confirmed by the owner:** a Run whose starter is unknown needs two approvers (section 2). Reverse it in one place, where
+  the three kinds of starter are told apart. The setting is off by default.
 - **Built:** the setting (migration 0191), who asked for a Run, the count on the approve route, in the lists of waiting gates, after the wait
   timer and at a launch, the gate panel and the Environment page. Not built: a service account as the starter, which waits for stage 2 of ADR 0110 §7.
 
