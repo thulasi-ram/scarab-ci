@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  secretGoesTo,
   asPinnedFile,
   asRunFileParams,
   canRunForm,
@@ -323,10 +324,10 @@ describe("mapServerError", () => {
   });
 });
 
-// A secret input (ADR 0108). Kills: a value in the text that says it is not
+// A secret input. Kills: a value in the text that says it is not
 // JSON; a trimmed or missing value sent; a value offered from an earlier run.
 describe("a secret input", () => {
-  const pw: ParamSpec = { name: "pw", type: "secret", required: true };
+  const pw: ParamSpec = { name: "pw", type: "string", secret: true, required: true };
   const creds: ParamSpec = { ...pw, name: "creds", format: "json" };
 
   it("is checked without a word of the value", () => {
@@ -346,5 +347,29 @@ describe("a secret input", () => {
     expect(toRequestParams([pw], { pw: " x\n" })).toEqual({ pw: { secret: " x\n" } });
     expect(reconcilePrefill([pw], { pw: "28 characters" })).toMatchObject({ values: { pw: "" }, reset: [] });
     expect(reconcilePrefill([pw], { pw: { secret: "typed" } })).toMatchObject({ values: { pw: "typed" } });
+  });
+
+  // Kills: a secret number sent as an ordinary one, or without its zeros; a
+  // secret file sent as an upload, or asked for by the upload footer.
+  it("is a number or a file too", () => {
+    const pin: ParamSpec = { name: "pin", type: "number", secret: true, required: true };
+    expect(validateField(pin, "hunter2")).toBe("must be a decimal number");
+    expect(toRequestParams([pin], { pin: "0042" })).toEqual({ pin: { secret: "0042" } });
+
+    const cert: ParamSpec = { name: "cert", type: "file", secret: true, required: true };
+    const file = { kind: "secret" as const, filename: "a.pem", size: 2, base64: "/wA=" };
+    expect(validateField(cert, paramInitialValue(cert))).toBe("choose a file");
+    expect(validateField(cert, { ...file, size: SECRET_MAX_BYTES + 1 })).toContain("32 KiB");
+    expect(toRequestParams([cert], { cert: file })).toEqual({ cert: { secret_base64: "/wA=" } });
+    expect(fileFooterNote([cert], { cert: "" })).toBeNull();
+    const kept = formValuesToKeep([cert], { cert: file });
+    expect(reconcilePrefill([cert], kept).values).toEqual({ cert: file });
+  });
+
+  it("says which steps get it, and whose they are", () => {
+    expect(secretGoesTo([])).toBe("No step uses it.");
+    expect(secretGoesTo([{ step: "a" }, { step: "b/c", library: "acme::x" }, { step: "d", plugin: "argo/wait" }])).toBe(
+      "Goes to steps a, b/c (library acme::x) and d (plugin argo/wait) only.",
+    );
   });
 });

@@ -42,6 +42,7 @@ import {
   formValuesToKeep,
   initialValues,
   isFileValue,
+  isSecretFile,
   reconcilePrefill,
   secretGoesTo,
   validateField,
@@ -51,6 +52,7 @@ import {
   type FieldValue,
   type ParamSpec,
   type PrefillFrom,
+  type SecretStep,
 } from "../params";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import CompileErrors from "./CompileErrors";
@@ -59,6 +61,7 @@ import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
 import FileParamField from "./FileParamField";
+import SecretFileInput from "./SecretFileInput";
 import SecretInput from "./SecretInput";
 import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 import { requestKeys } from "../request-keys";
@@ -485,7 +488,7 @@ function ParamField(props: {
   from: PrefillFrom | undefined;
   upload: ReturnType<typeof uploadQueue>;
   /** For a secret input: the steps that get it. */
-  goesTo: string[] | undefined;
+  goesTo: SecretStep[] | undefined;
   sending: boolean;
 }) {
   const spec = props.spec;
@@ -497,6 +500,24 @@ function ParamField(props: {
       <div class="rpd-cell rpd-bool">
         <Checkbox checked={props.value === true} onChecked={(v) => props.onChange(v)} label={label} help={spec.description} />
       </div>
+    );
+  }
+
+  if (spec.secret && spec.type === "file") {
+    return (
+      <Field
+        class="rpd-cell"
+        label={label}
+        required={spec.required}
+        help={`${spec.description ? `${spec.description} ` : ""}${secretGoesTo(props.goesTo)}`}
+        error={props.error}
+      >
+        <SecretFileInput
+          value={isSecretFile(props.value) ? props.value : null}
+          onValue={(v) => props.onChange(v)}
+          disabled={props.sending}
+        />
+      </Field>
     );
   }
 
@@ -515,7 +536,7 @@ function ParamField(props: {
     );
   }
 
-  if (spec.type === "secret" || (spec.type === "string" && spec.format === "json")) {
+  if (spec.secret || (spec.type === "string" && spec.format === "json")) {
     // Whether the text is JSON is said once the box is left, not while it is
     // typed.
     const [left, setLeft] = createSignal(false);
@@ -528,13 +549,13 @@ function ParamField(props: {
       <>
         {spec.description}
         <Show when={spec.format === "json"}> Must be valid JSON.</Show>
-        <Show when={spec.type === "secret"}> {secretGoesTo(props.goesTo)}</Show>
+        <Show when={spec.secret}> {secretGoesTo(props.goesTo)}</Show>
       </>
     );
     return (
       <div class="rpd-wide" onFocusOut={() => setLeft(true)}>
         <Field label={label} required={spec.required} help={help()} error={problem()}>
-          <Show when={spec.type === "secret"} fallback={<Textarea mono rows={4} value={str()} onValue={set} />}>
+          <Show when={spec.secret} fallback={<Textarea mono rows={4} value={str()} onValue={set} />}>
             <SecretInput value={str()} onValue={set} disabled={props.sending} />
           </Show>
         </Field>

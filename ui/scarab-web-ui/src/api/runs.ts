@@ -2,7 +2,7 @@
 // Run-Pipeline flow, and the actions a person takes on a run (rerun, retry,
 // cancel, gates).
 import type { components } from "./schema";
-import { asRunFileParams, asRunSecretParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam, type RunSecretParam } from "../params";
+import { asRunFileParams, asRunSecretParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam, type RunSecretParam, type SecretStep } from "../params";
 import { RUN_CHANGED } from "../rerun-confirm";
 import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
@@ -302,7 +302,7 @@ export type PipelineInterface = {
   api: boolean;
   inputs: ParamSpec[];
   /** The steps each secret input goes to, by input name. */
-  secret_steps?: Record<string, string[]>;
+  secret_steps?: Record<string, SecretStep[]>;
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a

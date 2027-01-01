@@ -174,18 +174,28 @@ function filePath(i: BoundInput): string | null {
   return typeof path === "string" ? path : null;
 }
 
-/** A bound input's value as text: a file binding as `file <path>`, a
- * string as it is, anything else as JSON. */
+/** A bound input's value as text: a file binding as `file <path>`, a secret
+ * as the name of the run's input, a string as it is, anything else as JSON. */
 export function boundValueText(i: BoundInput): string {
+  if (i.kind === "secret") return `secret input ${String(i.bound)}`;
   const path = filePath(i);
   if (path !== null) return `file ${path}`;
   return typeof i.bound === "string" ? i.bound : JSON.stringify(i.bound);
 }
 
+/** A gate input as the gate got it. The server answers a secret one with the
+ * name of the run's input and never its value. */
+export function gateInputText(v: unknown): string {
+  const secret = (v as { secret_input?: unknown } | null)?.secret_input;
+  if (typeof secret === "string") return `secret input ${secret}`;
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
 /** Where a rendered gate input came from: a template as its text, a file
- * binding as `file <path>`, a literal as `literal`; empty when unknown. */
+ * binding as `file <path>`, a literal as `literal`; empty when unknown, and
+ * for a secret, whose value already says. */
 export function boundSourceText(i: BoundInput | undefined): string {
-  if (!i) return "";
+  if (!i || i.kind === "secret") return "";
   if (i.kind === "template") return String(i.bound);
   const path = filePath(i);
   return path !== null ? `file ${path}` : "literal";

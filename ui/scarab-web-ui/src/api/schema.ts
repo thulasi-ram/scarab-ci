@@ -4479,14 +4479,15 @@ export interface components {
         BoundInputDto: {
             /**
              * @description The literal value, the template text, or for a file
-             *     `{input, path}`: the Run's file input and where the Step finds it.
+             *     `{input, path}`: the Run's file input and where the Step finds it. For
+             *     a secret, the name of the Run's secret input.
              */
             bound: Record<string, never>;
             /**
              * @description `literal` (a value known at compile: the caller's literal or the
              *     input's default), `template` (the caller's `${{ … }}`, rendered at
-             *     launch) or `file` (a library file input bound to the Run's file
-             *     input).
+             *     launch), `file` (a library file input bound to the Run's file input)
+             *     or `secret` (a secret input bound to the Run's).
              */
             kind: string;
             name: string;
@@ -5453,9 +5454,10 @@ export interface components {
              *     `param` of an earlier Run of this Project, whose file the Run stores
              *     again. An app (an OAuth token or a Plugin) may only reuse, and only
              *     from a Run of the same Pipeline file for the same input. The Run
-             *     stores the file before it starts. A `type: secret` input takes exactly
-             *     `{"secret": "<text>"}`, from a person and never from an app; it is
-             *     stored encrypted, and no answer has it. Absent = none supplied.
+             *     stores the file before it starts. A secret input takes exactly
+             *     `{"secret": "<text>"}`, or `{"secret_base64": "<the file, in base64>"}`
+             *     for a `file`, from a person and never from an app; it is stored
+             *     encrypted, and no answer to a person has it. Absent = none supplied.
              */
             params?: Record<string, never>;
             /**
@@ -6204,6 +6206,11 @@ export interface components {
             name: string;
             /** @description Whether a Pipeline must pass it (always true for an output). */
             required: boolean;
+            /**
+             * @description Whether it takes one of the Pipeline's secret inputs: the plugin gets
+             *     the value, and nobody sees it in Scarab.
+             */
+            secret?: boolean;
             /** @description `string`, `boolean`, `number` or `choice` (inputs only). */
             type: string;
         };
@@ -7837,7 +7844,11 @@ export interface components {
             expires_at?: number | null;
             /** @description The gate's name in the plugin's manifest. */
             gate: string;
-            /** @description The gate's inputs, rendered when it was reached. */
+            /**
+             * @description The gate's inputs, rendered when it was reached. A secret input is
+             *     here as its value: keep it out of logs and out of what the plugin
+             *     returns or shows.
+             */
             inputs: Record<string, never>;
             /**
              * @description The gate's step key: the `{step}` of the release route,
@@ -7933,11 +7944,11 @@ export interface components {
             /** @description This pipeline opts into `manual` dispatch (`on: manual`). */
             manual: boolean;
             /**
-             * @description The Steps each `type: secret` input's value goes to, by input name:
-             *     no other Step gets it. Omitted when the pipeline has none.
+             * @description The Steps each secret input's value goes to, by input name: no other
+             *     Step gets it. Omitted when the pipeline has none.
              */
             secret_steps?: {
-                [key: string]: string[];
+                [key: string]: components["schemas"]["SecretStepDto"][];
             };
             /**
              * @description The ref resolved to a concrete commit — the interface reflects this exact
@@ -8137,7 +8148,10 @@ export interface components {
             expires_at?: number | null;
             /** @description The gate's name in the plugin's manifest. */
             gate: string;
-            /** @description The inputs rendered when the gate was reached; absent before. */
+            /**
+             * @description The inputs rendered when the gate was reached; absent before. A
+             *     secret one is `{"secret_input": "<the Run's input>"}`, never its value.
+             */
             inputs?: Record<string, never> | null;
             installation: string;
             /** Format: int64 */
@@ -9546,7 +9560,7 @@ export interface components {
              */
             number?: number | null;
         };
-        /** @description One `type: secret` input of a Run. */
+        /** @description One secret input of a Run. */
         RunSecretParamDto: {
             /**
              * @description The value was deleted, as the Run's files are after a while: a Step
@@ -9630,7 +9644,7 @@ export interface components {
              */
             run_number?: number | null;
             /**
-             * @description The `type: secret` inputs the Run was started with, by name, without
+             * @description The secret inputs the Run was started with, by name, without
              *     their values. Omitted when it has none.
              */
             secret_params?: components["schemas"]["RunSecretParamDto"][];
@@ -10021,6 +10035,17 @@ export interface components {
             status: {
                 [key: string]: string;
             };
+        };
+        /** @description A Step a secret input's value goes to. */
+        SecretStepDto: {
+            /**
+             * @description The library whose Step it is, when it is not the pipeline's own: an
+             *     installed library's name, or the path of a library file.
+             */
+            library?: string | null;
+            /** @description The plugin installation that gets the value, when the Step is its gate. */
+            plugin?: string | null;
+            step: string;
         };
         /** @description One OrgSecurityEventLog row. */
         SecurityEventDto: {

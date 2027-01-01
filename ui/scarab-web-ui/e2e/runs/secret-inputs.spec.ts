@@ -1,4 +1,4 @@
-// A pipeline with secret inputs (ADR 0108): the Run dialog, and the page of a
+// A pipeline with secret inputs: the Run dialog, and the page of a
 // run that was started with them.
 import { test, expect, type Page } from "@playwright/test";
 import { collectErrors } from "../page-helpers";
@@ -18,6 +18,14 @@ test("the Run dialog takes secrets, says which steps get them, and checks the JS
   await expect(dialog).toContainText("The password to set. Goes to step rotate only.");
   await expect(dialog).toContainText("Goes to steps rotate and check only.");
 
+  // The file goes to a library's step, and is read here: nothing is sent
+  // before the run starts.
+  await expect(dialog).toContainText("Goes to step notify/send (library acme::notify) only.");
+  const choosing = page.waitForEvent("filechooser");
+  await dialog.getByRole("button", { name: "Choose file" }).click();
+  await (await choosing).setFiles({ name: "client.p12", mimeType: "application/x-pkcs12", buffer: Buffer.from([0xff, 0]) });
+  await expect(dialog).toContainText("client.p12");
+
   const password = dialog.getByRole("textbox", { name: "new_password" });
   const creds = dialog.getByRole("textbox", { name: "db_creds" });
   await password.fill(TYPED);
@@ -36,17 +44,24 @@ test("the Run dialog takes secrets, says which steps get them, and checks the JS
   await dialog.getByRole("button", { name: "Run", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(await dispatches(page)).toMatchObject([
-    { params: { new_password: { secret: TYPED }, db_creds: { secret: CREDS }, options: "{}" } },
+    {
+      params: {
+        new_password: { secret: TYPED },
+        db_creds: { secret: CREDS },
+        client_cert: { secret_base64: "/wA=" },
+        options: "{}",
+      },
+    },
   ]);
   expect(errors).toEqual([]);
 });
 
 test("a run shows what its secrets were, never the values, and asks for them again", async ({ page }) => {
   await page.goto(`${SECRET_RUN}?tab=inputs`);
-  await page.getByRole("tab", { name: "Inputs 3" }).click();
+  await page.getByRole("tab", { name: "Inputs 4" }).click();
   await expect(page.getByText("Secret, 28 characters, ends in a1b2")).toBeVisible();
   await expect(page.getByText("Secret, 4 lines, 96 characters")).toBeVisible();
-  await expect(page.getByText("Value deleted", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Value deleted", { exact: true })).toHaveCount(3);
 
   await page.getByRole("button", { name: "New run with these inputs" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Run rotate-password" });
@@ -58,7 +73,7 @@ test("a step whose secret was deleted says so, and offers a new run", async ({ p
   await page.goto(`${SECRET_RUN}?step=publish`);
   await page.getByRole("button", { name: /^Retry/ }).first().click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("The secrets given for db_creds and new_password were deleted, so this step can't run again.");
+  await expect(dialog).toContainText("The secrets given for client_cert, db_creds and new_password were deleted, so this step can't run again.");
   await dialog.getByRole("button", { name: "New run" }).click();
   await expect(page.getByRole("dialog", { name: "Run rotate-password" })).toBeVisible();
 });

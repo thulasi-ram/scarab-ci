@@ -72,6 +72,7 @@ import { approvalReleaseIn, pluginGateWaitText, type GateConditionLines, type Ga
 import {
   boundSourceText,
   boundValueText,
+  gateInputText,
   clock,
   clockLow,
   expiryPercent,
@@ -1694,7 +1695,7 @@ export default function StepPane(props: {
                                 {([k, v]) => (
                                   <tr>
                                     <td class="mono">{k}</td>
-                                    <td class="mono">{typeof v === "string" ? v : JSON.stringify(v)}</td>
+                                    <td class="mono">{gateInputText(v)}</td>
                                     <td class="subtle mono">
                                       {boundSourceText(bound(k))}
                                     </td>

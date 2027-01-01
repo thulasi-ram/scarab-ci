@@ -9,9 +9,8 @@ import { nameList } from "./snapshot-retention";
 
 /** The closed parameter vocabulary — each maps to one bounded widget. A
  * `file` input is a file picker that uploads the file before the run starts
- * (components/FileParamField); a `secret` input is a masked box
- * (components/SecretInput) whose value no answer of the server has. */
-export type ParamType = "string" | "boolean" | "number" | "choice" | "file" | "secret";
+ * (components/FileParamField). */
+export type ParamType = "string" | "boolean" | "number" | "choice" | "file";
 
 /** A compiled launch-parameter spec, as served by the interface endpoint. The
  * generated schema types `inputs` as an opaque object (the pure crate can't
@@ -29,11 +28,16 @@ export type ParamSpec = {
   path?: string;
   /** For a `file` input: the largest file it takes, in bytes. */
   max_size?: number;
-  /** For a `string` or a `secret` input: what its value must be. */
+  /** For a `string` input: what its value must be. */
   format?: "json";
+  /** The value is a secret, which no answer of the server has: a `string` or
+   * a `number` is a masked box (components/SecretInput), and a `file` is read
+   * here and sent with the request, never uploaded
+   * (components/SecretFileInput). */
+  secret?: boolean;
 };
 
-/** The most bytes a `secret` input takes, as the server caps it. */
+/** The most bytes a secret input takes, as the server caps it. */
 export const SECRET_MAX_BYTES = 32 * 1024;
 
 /** A file a run was started with, as the run's `params` holds it: the
@@ -127,10 +131,18 @@ export function asRunSecretParams(v: unknown): RunSecretParam[] {
   });
 }
 
+/** A step that gets a secret input's value (`secret_steps`): with the library
+ * it comes from, or the plugin whose gate it is. */
+export type SecretStep = { step: string; library?: string; plugin?: string };
+
 /** What the form says under a secret input: which steps get the value. */
-export function secretGoesTo(steps: readonly string[] | undefined): string {
+export function secretGoesTo(steps: readonly SecretStep[] | undefined): string {
   if (!steps || steps.length === 0) return "No step uses it.";
-  return `Goes to ${steps.length === 1 ? "step" : "steps"} ${nameList([...steps])} only.`;
+  const names = steps.map((s) => {
+    const from = s.plugin ? `plugin ${s.plugin}` : s.library ? `library ${s.library}` : null;
+    return from ? `${s.step} (${from})` : s.step;
+  });
+  return `Goes to ${steps.length === 1 ? "step" : "steps"} ${nameList(names)} only.`;
 }
 
 /** Why `text` is not valid JSON, with the place where it breaks when the
@@ -166,10 +178,23 @@ export type FileValue =
   | { kind: "uploaded"; id: string; filename: string; size: number; sha256: string }
   | { kind: "reuse"; run: string; runNumber?: number; file: RunFileParam; expired: boolean };
 
+/** A secret file input's value in the form: the file, read in the browser. */
+export type SecretFileValue = { kind: "secret"; filename: string; size: number; base64: string };
+
 /** A single field's live value. Booleans are real bools (checkbox); a file
- * input holds a `FileValue`; everything else is authored as a string in its
- * widget and coerced at request time. */
-export type FieldValue = string | boolean | FileValue;
+ * input holds a `FileValue`, or a `SecretFileValue` when it is secret and a
+ * file is chosen; everything else is authored as a string in its widget and
+ * coerced at request time. */
+export type FieldValue = string | boolean | FileValue | SecretFileValue;
+
+/** Whether a field value is a secret file. */
+export function isSecretFile(v: unknown): v is SecretFileValue {
+  return !!v && typeof v === "object" && (v as { kind?: unknown }).kind === "secret";
+}
+
+/** A file input whose file is uploaded and lands in the Workspace: the server
+ * keeps a secret one apart. */
+const isUploaded = (spec: ParamSpec) => spec.type === "file" && !spec.secret;
 
 /** Whether a field value is a file input's value. */
 export function isFileValue(v: unknown): v is FileValue {
@@ -211,6 +236,7 @@ const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 /** The initial value for one field: an optional param pre-fills its `default`
  * (an optional param must have a default); a required param starts empty. */
 export function paramInitialValue(spec: ParamSpec): FieldValue {
+  if (spec.secret) return "";
   if (spec.type === "file") return { kind: "none" };
   if (spec.type === "boolean") {
     return spec.required ? false : (booleanOf(spec.default) ?? false);
@@ -231,6 +257,11 @@ export function initialValues(specs: ParamSpec[]): Record<string, FieldValue> {
  * Never evaluates `validate:` (server-only). */
 export function validateField(spec: ParamSpec, value: FieldValue): string | null {
   if (spec.type === "boolean") return null; // a checkbox always has a value
+  if (spec.secret && spec.type === "file") {
+    if (!isSecretFile(value)) return "choose a file";
+    if (value.size === 0) return "this file is empty";
+    return value.size > SECRET_MAX_BYTES ? "larger than the 32 KiB a secret input takes" : null;
+  }
   if (spec.type === "file") {
     const f = isFileValue(value) ? value : { kind: "none" as const };
     if (f.kind === "none") return "choose a file";
@@ -245,15 +276,15 @@ export function validateField(spec: ParamSpec, value: FieldValue): string | null
   }
   const s = typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
   // Spaces may be a secret, and are no other value.
-  const empty = spec.type === "secret" ? s === "" : s.trim() === "";
+  const empty = spec.secret ? s === "" : s.trim() === "";
   if (empty && spec.required) return "required";
   // An emptied string is sent empty, which is no JSON.
-  if (spec.format === "json" && (spec.type === "string" || spec.type === "secret")) {
+  if (spec.format === "json" && spec.type === "string") {
     const why = jsonProblem(s);
     if (why) return why;
   }
   if (empty) return null;
-  if (spec.type === "secret" && new TextEncoder().encode(s).length > SECRET_MAX_BYTES) {
+  if (spec.secret && new TextEncoder().encode(s).length > SECRET_MAX_BYTES) {
     return "longer than the 32 KiB a secret input takes";
   }
   if (spec.type === "number" && !DECIMAL.test(s.trim())) {
@@ -281,8 +312,8 @@ export function validateForm(
 
 /** Map the validated form to a dispatch `params` body: a boolean as a JSON
  * boolean, an uploaded file as `{upload: id}`, a reused file as
- * `{from_run, param}` (the input's own name), a secret as `{secret: text}`,
- * everything else as the string typed. The server parses a number
+ * `{from_run, param}` (the input's own name), a secret as `{secret: text}`
+ * and a secret file as `{secret_base64: bytes}`, everything else as the string typed. The server parses a number
  * from its string, so a large integer keeps its digits and `1.0` stays a
  * float. A string is sent even when empty: the server keeps `""` apart from
  * an absent input. An empty number or choice is omitted, so the server
@@ -295,6 +326,11 @@ export function toRequestParams(
   const out: Record<string, unknown> = {};
   for (const spec of specs) {
     const v = values[spec.name];
+    if (spec.secret) {
+      if (isSecretFile(v)) out[spec.name] = { secret_base64: v.base64 };
+      else if (typeof v === "string" && v !== "") out[spec.name] = { secret: v };
+      continue;
+    }
     if (spec.type === "file") {
       if (!isFileValue(v)) continue;
       if (v.kind === "uploaded") out[spec.name] = { upload: v.id };
@@ -308,10 +344,6 @@ export function toRequestParams(
     const s = typeof v === "string" ? v : typeof v === "boolean" ? String(v) : "";
     if (spec.type === "string") {
       out[spec.name] = s;
-      continue;
-    }
-    if (spec.type === "secret") {
-      if (s !== "") out[spec.name] = { secret: s };
       continue;
     }
     if (s.trim() === "") continue;
@@ -382,6 +414,12 @@ export function reconcilePrefill(
       continue;
     }
     const raw = prior[spec.name];
+    if (spec.secret) {
+      const typed = (raw as { secret?: unknown } | null)?.secret;
+      const file = spec.type === "file";
+      values[spec.name] = file && isSecretFile(raw) ? raw : !file && typeof typed === "string" ? typed : "";
+      continue;
+    }
     if (spec.type === "file") {
       const file = from?.files.find((f) => f.name === spec.name);
       if (isFileValue(raw) && (raw.kind === "uploaded" || raw.kind === "reuse")) {
@@ -392,11 +430,6 @@ export function reconcilePrefill(
         values[spec.name] = paramInitialValue(spec);
         notCarried.push(spec.name);
       }
-      continue;
-    }
-    if (spec.type === "secret") {
-      const typed = (raw as { secret?: unknown } | null)?.secret;
-      values[spec.name] = typeof typed === "string" ? typed : "";
       continue;
     }
     const carried: FieldValue | null =
@@ -420,7 +453,7 @@ export function reconcilePrefill(
 }
 
 /** The inputs to read a form again with: the request params, with each file
- * input's chosen file kept as it is, so an uploaded or reused file is not
+ * input's or secret file input's chosen file kept as it is, so an uploaded or reused file is not
  * lost when the form is read at another commit. */
 export function formValuesToKeep(
   specs: ParamSpec[],
@@ -430,6 +463,7 @@ export function formValuesToKeep(
   for (const spec of specs) {
     const v = values[spec.name];
     if (spec.type === "file" && isFileValue(v) && (v.kind === "uploaded" || v.kind === "reuse")) out[spec.name] = v;
+    if (isSecretFile(v)) out[spec.name] = v;
   }
   return out;
 }
@@ -441,7 +475,7 @@ export function fileFooterNote(
   specs: ParamSpec[],
   values: Record<string, FieldValue>,
 ): { kind: "waiting"; filename: string } | { kind: "upload"; names: string[] } | null {
-  const files = specs.filter((s) => s.type === "file");
+  const files = specs.filter(isUploaded);
   for (const s of files) {
     const v = values[s.name];
     if (isFileValue(v) && v.kind === "uploading") return { kind: "waiting", filename: v.filename };
