@@ -1148,6 +1148,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_sealer(pg_secrets.clone())
         // Cloud identities (ADR-0090): their admin API.
         .with_cloud_identities(pg.clone())
+        .with_repository_settings(pg.clone())
         // Open step credential exchanges (ADR-0090), which the broker's sign
         // and passthrough routes read.
         .with_step_credential_exchanges(pg.clone())

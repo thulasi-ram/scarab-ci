@@ -15,7 +15,7 @@ test("an admin lands on their org's settings", async ({ page }) => {
 // lists its own sections and none of the other's.
 for (const [start, heading, count] of [
   ["/settings/profile", "Account settings", 5],
-  ["/orgs/acme/settings/connections", "Organization settings", 13],
+  ["/orgs/acme/settings/connections", "Organization settings", 14],
 ] as const) {
   test(`${heading} lists only its own sections, each at its own URL`, async ({ page }) => {
     const errors = collectErrors(page);

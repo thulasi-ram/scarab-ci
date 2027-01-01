@@ -113,6 +113,12 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("GET", "/v1/removed-people", "access.read", "READ", "NO"),
     ("GET", "/v1/access-review", "access_review.read", "READ", "OWN"),
+    (
+        "GET",
+        "/v1/orgs/{org}/repository-differences",
+        "repository_differences.read",
+        "READ", "OWN",
+    ),
     ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (

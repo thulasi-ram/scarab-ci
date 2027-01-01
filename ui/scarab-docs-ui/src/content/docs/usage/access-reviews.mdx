@@ -117,6 +117,9 @@ check this and fail. A CSV may take 10 minutes to read. Each server makes two re
 - The CSV puts a `'` before a cell that starts with `=`, `+`, `-` or `@`, since a spreadsheet would run it as a formula.
 - Times are UTC in the CSV, and milliseconds since 1970 in the JSON.
 
+For what repositories set differently from the org, such as a secret or a Policy they are excepted from, see
+[Repository differences](/scarab-ci/usage/repository-differences/).
+
 ## Limit how long tokens and sessions last
 
 ```yaml

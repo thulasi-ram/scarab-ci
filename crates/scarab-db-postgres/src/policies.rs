@@ -64,7 +64,8 @@ pub(crate) const POLICY_COLUMNS: &str = "id, org, project, name, version, body, 
 
 /// [`POLICY_COLUMNS`] without the YAML source, for the Policies an
 /// evaluation reads: it never shows the text, which can be 64 KiB each.
-const EVALUATED_POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
+pub(crate) const EVALUATED_POLICY_COLUMNS: &str =
+    "id, org, project, name, version, body, content_hash, \
      NULL::text AS source, deleted, created_at, updated_at";
 
 /// A `policies` row back into the domain. A body this binary cannot read is

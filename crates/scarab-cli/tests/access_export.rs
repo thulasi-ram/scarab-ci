@@ -1,4 +1,4 @@
-//! `scarab access export`: the real binary against a stub that answers as the
+//! `scarab access export` and `scarab config differences`: the real binary against a stub that answers as the
 //! server does. What the review holds is in scarab-server's `leavers::review`.
 
 mod stub;
@@ -63,6 +63,50 @@ async fn it_prints_the_file_of_the_server_or_fails() {
             token.clone(),
         ),
         ("/v1/access-review?format=json".to_string(), token),
+    ];
+    assert_eq!(*asked.lock().unwrap(), wanted);
+    task.abort();
+}
+
+/// Kills: a list of another org or repository than was typed, one that was cut
+/// off taken for all there is, and an org the server does not have that ends as
+/// if nothing differed.
+#[tokio::test]
+async fn the_differences_are_printed_whole_or_not_at_all() {
+    const FILE: &str = "\"kind\",\"name\"\r\n\"end_of_differences\",\"0\"\r\n";
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let (url, task) = stub::serve(move |request| {
+        seen.lock().unwrap().push(request.path.clone());
+        if request.path.contains("/nowhere/") {
+            return Reply::new(404, "text/plain", "this server has no org `nowhere`");
+        }
+        let whole = request.path.contains("repository=");
+        let file = if whole { FILE } else { "\"kind\",\"name\"\r\n" };
+        Reply::new(200, "text/csv", file)
+    })
+    .await;
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scarab"));
+        command.args(["config", "differences"]).args(args);
+        command.args(["--server", &url, "--token", "t"]);
+        tokio::task::spawn_blocking(move || command.output().unwrap())
+    };
+    let done = run(&["a&b", "--repository", "w&b"]).await.unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(String::from_utf8(done.stdout).unwrap(), FILE);
+    let cut = run(&["acme"]).await.unwrap();
+    assert_eq!(cut.status.code(), Some(1));
+    assert!(cut.stdout.is_empty(), "{cut:?}");
+    let unknown = run(&["nowhere"]).await.unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty(), "{unknown:?}");
+    let said = String::from_utf8(unknown.stderr).unwrap();
+    assert!(said.contains("no org `nowhere`"), "{said}");
+    let wanted = [
+        "/v1/orgs/a%26b/repository-differences?format=csv&repository=w%26b",
+        "/v1/orgs/acme/repository-differences?format=csv",
+        "/v1/orgs/nowhere/repository-differences?format=csv",
     ];
     assert_eq!(*asked.lock().unwrap(), wanted);
     task.abort();

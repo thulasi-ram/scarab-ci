@@ -1,7 +1,7 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
 import { pipelinesRoute } from "./pipelines";
-import { policyRoute } from "./policies";
+import { policyRoute, repositoryDifferencesRoute } from "./policies";
 import { failedGatesRoute, waitingGatesRoute } from "./gates";
 import { type OrgEnvironmentDto, json, min, now, mockStepId, withStepKeys } from "./base";
 import {
@@ -130,6 +130,7 @@ import {
   orgSecretMatrix,
   orphanedSecretsList,
   orgSecretNames,
+  orgSecretReposWithOwn,
   orgSecretScopes,
   secretMatrix,
   secretNames,
@@ -294,6 +295,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   const personAccess = personAccessRoute(method, p, search);
   if (personAccess) return personAccess;
+  const differences = repositoryDifferencesRoute(p, search);
+  if (differences) return differences;
   const serviceAccounts = serviceAccountsRoute(method, p, search, body);
   if (serviceAccounts) return serviceAccounts;
   const groups = groupsRoute(method, p, body, orgEnvironments, overlays);
@@ -345,8 +348,8 @@ export function route(pathname: string, search: string, method: string, body = "
     });
   }
   // /v1/repos/{org}/{repo}/secrets/matrix
-  if ((m = p.match(/^\/v1\/repos\/([^/]+)\/[^/]+\/secrets\/matrix$/))) {
-    return adminOnlyRead(decodeURIComponent(m[1]!)) ?? json(secretMatrix);
+  if ((m = p.match(/^\/v1\/repos\/([^/]+)\/([^/]+)\/secrets\/matrix$/))) {
+    return adminOnlyRead(decodeURIComponent(m[1]!), decodeURIComponent(m[2]!)) ?? json(secretMatrix);
   }
   // /v1/repos/{org}/{repo}/schedules
   if ((m = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/schedules$/))) {
@@ -941,6 +944,8 @@ export function route(pathname: string, search: string, method: string, body = "
         const scopes = orgSecretScopes.get(req.name) ?? new Set<string>();
         scopes.add(req.environment ?? "");
         orgSecretScopes.set(req.name, scopes);
+        const own = orgSecretReposWithOwn[req.name]?.[req.environment ?? ""];
+        if (own) return json({ repositories_with_own: own });
       }
       return new Response(null, { status: 204 });
     }

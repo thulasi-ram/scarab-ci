@@ -280,6 +280,11 @@ in the values; it has no effect on an item the chart owns.
 
 ### To 0.37
 
+Scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in this order. They are in
+`crates/scarab-db-postgres/rollback/`. With one of them left out, 0.37 does not start.
+
+On 0.37 an admin of a repository can again replace the org's secret for an Environment.
+
 Take every `self_approval` out of the values before you go back to 0.37. That version does not know the key and does not start with it: the
 new Pods stop with an error that names it. `helm rollback` to a release made with 0.37 brings back its values, which do not have it.
 

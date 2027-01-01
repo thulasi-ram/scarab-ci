@@ -1,7 +1,7 @@
 // Who is signed in: the session, issued API tokens, sign-in identities,
 // members and their roles.
 import type { components } from "./schema";
-import { api, csrfToken, errorText, RefusedError, send, setUnauthenticated } from "./http";
+import { api, csrfToken, csvFile, type CsvFile, errorText, RefusedError, send, setUnauthenticated } from "./http";
 
 /** The authenticated principal (`GET /v1/me`) — the identity menu. */
 export type Me = components["schemas"]["MeResponse"];
@@ -314,21 +314,8 @@ export function accessReviewPath(org: string | null, format: "csv" | "json"): st
 
 /** Who has access to `org`, or to the whole server with `null`, as the CSV
  * file the server names (`GET /v1/access-review`). */
-export async function accessReviewCsv(org: string | null): Promise<{ name: string; file: Blob }> {
-  const res = await send(accessReviewPath(org, "csv"), "GET");
-  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
-  const file = await res.blob();
-  if (!isWholeReview(await file.slice(-500).text())) {
-    throw new Error("The download was cut off, so the list is not whole. Try again.");
-  }
-  return { name: name ?? "scarab-access.csv", file };
-}
-
-/** Whether a review's CSV ends with the row the server writes last, when it
- * has written all the others. `end`: the end of the file. */
-export function isWholeReview(end: string): boolean {
-  return /(^|\r\n)"end_of_review",[^\r\n]*\r\n$/.test(end);
-}
+export const accessReviewCsv = (org: string | null): Promise<CsvFile> =>
+  csvFile(accessReviewPath(org, "csv"), "end_of_review", "scarab-access.csv");
 
 /** One row of an org's Members list (`GET /v1/orgs/{org}/members`): a
  * person who holds a role in the org, or whom the forge listed as a member

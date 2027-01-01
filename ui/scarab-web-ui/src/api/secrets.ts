@@ -17,15 +17,17 @@ export async function listSecrets(scope: SecretScope): Promise<string[]> {
   return data.names;
 }
 
-/** Define/overwrite a secret (`POST /v1/secrets`). */
-export async function putSecret(req: SecretScope & { name: string; value: string }): Promise<void> {
-  const { error, response } = await api.POST("/v1/secrets", { body: req });
+/** Define/overwrite a secret (`POST /v1/secrets`). Answers the repositories
+ *  that have a value of their own in front of it: only for an org's value. */
+export async function putSecret(req: SecretScope & { name: string; value: string }): Promise<string[]> {
+  const { data, error, response } = await api.POST("/v1/secrets", { body: req });
   // A refusal with no body (a proxy's 502) carries no `error`.
   if (error !== undefined || !response.ok) {
     // The server's own text: "environment `prod` does not exist in `acme`:
     // create it before setting its secrets" is what the admin needs.
     throw new Error(errorText(error) || `could not save the secret (${response.status})`);
   }
+  return data?.repositories_with_own ?? [];
 }
 
 /** Delete a secret (`DELETE /v1/secrets`). */

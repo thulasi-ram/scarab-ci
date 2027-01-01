@@ -91,6 +91,20 @@ export function setOrgRoleScene(scene: string | null) {
   give("j.lee", "scarab", "owner");
 }
 
+/** The repositories of acme the caller is an admin of without an org role. */
+export const repoAdminOf = new Set<string>();
+
+/** `?repo_admin=scarab` (a comma-separated list): the caller administers those
+ *  repositories of acme and no org. */
+export function setRepoAdminScene(scene: string | null) {
+  if (!scene) return;
+  me.roles = [];
+  me.global_admin = false;
+  me.can_administer = true;
+  me.admin_orgs = [];
+  for (const repo of scene.split(",")) repoAdminOf.add(repo);
+}
+
 /** `?maintains=acme/production` (a comma-separated list): the caller
  *  administers no org and maintains those environments. */
 export function setMaintainsScene(scene: string | null) {

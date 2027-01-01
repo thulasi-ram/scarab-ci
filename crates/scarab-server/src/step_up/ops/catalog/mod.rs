@@ -1696,7 +1696,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 157] = [
+pub static ALL: [&Op; 158] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1707,6 +1707,7 @@ pub static ALL: [&Op; 157] = [
     &RUN_FILES_READ,
     &ACCESS_READ,
     &ACCESS_REVIEW_READ,
+    &REPOSITORY_DIFFERENCES_READ,
     &SECURITY_READ,
     &SECRET_NAMES_READ,
     &SETTINGS_READ,

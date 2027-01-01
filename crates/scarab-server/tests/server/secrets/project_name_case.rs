@@ -404,7 +404,12 @@ async fn the_org_list_names_the_repository_as_it_is_spelled() {
         Some(serde_json::json!({ "org": "acme", "name": "TOKEN", "value": "org" })),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{msg}");
+    assert_eq!(status, StatusCode::OK, "{msg}");
+    let stored: serde_json::Value = serde_json::from_str(&msg).unwrap();
+    assert_eq!(
+        stored,
+        serde_json::json!({ "repositories_with_own": ["Web-API"] })
+    );
     let (status, body) = send(&s.app, "GET", "/v1/orgs/acme/secrets/matrix", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();

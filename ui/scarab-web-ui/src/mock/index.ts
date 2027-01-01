@@ -24,7 +24,8 @@
 import { route } from "./router";
 import { mockUpload, uploadScene } from "./runs";
 import { mockLogEvents } from "./rich-runs";
-import { me, setMaintainsScene, setOrgRoleScene } from "./identity";
+import { me, setMaintainsScene, setOrgRoleScene, setRepoAdminScene } from "./identity";
+import { setDifferencesScene } from "./policies";
 import { setEnvironmentsScene } from "./environments";
 import { setGateScene } from "./gates";
 import { setConnectionScene } from "./plugins";
@@ -97,6 +98,10 @@ export function installMock() {
   setOrgRoleScene(new URLSearchParams(window.location.search).get("org_role"));
   // Someone who only maintains environments: `?maintains=acme/production`.
   setMaintainsScene(new URLSearchParams(window.location.search).get("maintains"));
+  // Someone who is an admin of repositories of acme alone: `?repo_admin=scarab`.
+  setRepoAdminScene(new URLSearchParams(window.location.search).get("repo_admin"));
+  // Repository differences: `?differences=none|error|failed-part|refused`.
+  setDifferencesScene(new URLSearchParams(window.location.search).get("differences"));
   // The org's Environments: `?environments=none` or `own-run`.
   setEnvironmentsScene(new URLSearchParams(window.location.search).get("environments"));
   // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut|few`.

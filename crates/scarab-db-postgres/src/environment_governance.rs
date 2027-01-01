@@ -70,9 +70,9 @@ fn wait_timer_column(rules: &EnvironmentProtectionRules) -> Result<i32, OrgEnvir
 /// a row stored as `web-api` is `Web-API`'s, and a write for `Web-API`
 /// replaces it and stores the name as written. Migration 0126 keeps one row
 /// per key.
-struct ProjectTable {
+pub(crate) struct ProjectTable {
     /// The key and value columns, for a `SELECT`.
-    columns: String,
+    pub(crate) columns: String,
     /// Insert, or match nothing when the Project already has a row.
     insert_if_absent: String,
     /// Update when every value column still holds the expected value.
@@ -133,7 +133,7 @@ type PgQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgu
 
 /// `environment_project_overlays`: an overlay's rules, minus the approval
 /// gate settings, which only a baseline stores.
-static OVERLAYS: LazyLock<ProjectTable> = LazyLock::new(|| {
+pub(crate) static OVERLAYS: LazyLock<ProjectTable> = LazyLock::new(|| {
     ProjectTable::new(
         "environment_project_overlays",
         &[
@@ -175,7 +175,7 @@ fn overlay_write<'q>(
         .bind(updated_by)
 }
 
-fn overlay_from_row(
+pub(crate) fn overlay_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<EnvironmentProjectOverlay, OrgEnvironmentError> {
     let org: String = row.get("org");
@@ -192,7 +192,7 @@ fn overlay_from_row(
 }
 
 /// `environment_project_privilege_grants`.
-static GRANTS: LazyLock<ProjectTable> = LazyLock::new(|| {
+pub(crate) static GRANTS: LazyLock<ProjectTable> = LazyLock::new(|| {
     ProjectTable::new(
         "environment_project_privilege_grants",
         &["privileged_images", "permit_k8s_overlay"],
@@ -227,7 +227,7 @@ fn grant_write<'q>(
         .bind(updated_by)
 }
 
-fn grant_from_row(
+pub(crate) fn grant_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<EnvironmentProjectPrivilegeGrant, OrgEnvironmentError> {
     let org: String = row.get("org");
@@ -256,7 +256,7 @@ fn grant_from_row(
 /// so a governance read racing an admin's eligibility-then-overlay edit could
 /// pair the old eligibility with the new overlay — a decision neither state
 /// would make. REPEATABLE READ makes the several reads one read.
-async fn snapshot(
+pub(crate) async fn snapshot(
     pool: &sqlx::PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, OrgEnvironmentError> {
     let mut tx = pool.begin().await.map_err(org_environment_store_err)?;

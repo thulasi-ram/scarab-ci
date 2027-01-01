@@ -567,6 +567,22 @@ async fn the_token_s_scope_and_ceiling_narrow_the_replay() {
         "no request for it: {b}"
     );
 
+    // A value in place of the org's own for prod is the org admin's to write.
+    let prod = SecretScope::of_scope_key("orgenv:acme/prod", "acme").unwrap();
+    let (key, value) = ("DB_PASSWORD".to_string(), b"orgs".to_vec());
+    let put = secrets.inner.put(&prod, Secret { key, value });
+    put.await.unwrap();
+    let query = "?org=acme&repo=web&environment=prod&name=DB_PASSWORD";
+    let mut shadow = secret("v");
+    shadow["repo"] = json!("web");
+    shadow["environment"] = json!("prod");
+    for (method, query, body) in [("POST", "", Some(shadow)), ("DELETE", query, None)] {
+        let path = format!("/v1/secrets{query}");
+        let (_, b) = h.bearer(method, &path, body, &project).await;
+        assert_eq!(b["code"], "outside_token_scope", "{method}: {b}");
+        assert!(h.mem_step_up().requests().is_empty(), "no request for it");
+    }
+
     let own = json!({"org": "acme", "repo": "web", "name": "DB_PASSWORD", "value": "v"});
     let (st, b) = h.bearer("POST", "/v1/secrets", Some(own), &project).await;
     assert_step_up(st, &b, "window");

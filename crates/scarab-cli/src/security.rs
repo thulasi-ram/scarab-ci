@@ -632,6 +632,34 @@ fn print_org(org: &str, s: &Value) {
     }
 }
 
+/// Print the file at `path`. `last` is the kind of the row that a CSV ends
+/// with; one without it is not printed.
+pub(crate) async fn print_server_file(conn: &Conn, path: &str, last: Option<&str>) -> i32 {
+    let api = Api::new(&conn.server, &conn.token);
+    match api.get_file(path).await {
+        Ok(text) if last.is_some_and(|kind| !is_whole(&text, kind)) => {
+            eprintln!(
+                "error: the file was cut off before its last row, so it is not whole; run the \
+                 command again"
+            );
+            1
+        }
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(code) => code,
+    }
+}
+
+/// Does the CSV have the row that the server writes last, when it has written
+/// all the others? No cell can look like it: a quote in one is doubled.
+fn is_whole(csv: &str, last_kind: &str) -> bool {
+    csv.strip_suffix("\r\n")
+        .and_then(|rows| rows.rsplit("\r\n").next())
+        .is_some_and(|last| last.starts_with(&format!("\"{last_kind}\",")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

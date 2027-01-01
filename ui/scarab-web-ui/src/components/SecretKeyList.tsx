@@ -3,7 +3,8 @@
 // Repository default (the repo scope every Environment falls back to), then
 // each Environment. Without a repo it is the org's list (Org settings ›
 // Secrets): the Org default, then the org's value for each Environment, each
-// line saying which repositories set their own in front of it. Inherited and
+// line saying which repositories set their own in front of it, and a value
+// saved there naming them once more: their Runs do not get it. Inherited and
 // unset Environments fold behind a "N more" line, so the list stays readable
 // with many Environments.
 //
@@ -16,6 +17,9 @@
 // Reading the list needs Administer on the repository, or on the org for the
 // org's: anyone else reads who can, and gets no New secret.
 //
+// Where the org has its own value of a key for an Environment, only an org
+// admin sets the repository's in its place, changes it or clears it.
+//
 // Values are write-only: nothing here can display one. A line shows only which
 // scope a value lives at, and an opened key ends with what the marks mean:
 //
@@ -24,6 +28,7 @@
 //   –  unset             resolves to nothing
 //   ⊘  unset on purpose  a marker for a gap that is meant to be there; advisory
 import { createResource, createSignal, createUniqueId, For, Show } from "solid-js";
+import { A } from "@solidjs/router";
 import {
   fetchOrgSecretMatrix,
   fetchSecretMatrix,
@@ -41,9 +46,12 @@ import {
   envSummary,
   foldLabel,
   isOrgKey,
+  isOrgs,
   keySummary,
   matrixFromNames,
   namesSetAt,
+  orgKeysAt,
+  ownText,
   scopeColumns,
   scopeLabel,
   scopeLines,
@@ -52,6 +60,9 @@ import {
   statusAt,
   type SecretKeyRow,
 } from "../secret-keys";
+import { differencesHref } from "../repository-differences";
+import { me } from "../session";
+import { administers } from "../settings-nav";
 import BusyButton, { useBusy } from "./BusyButton";
 import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
@@ -148,6 +159,12 @@ export default function SecretKeyList(props: {
   const [checking, setChecking] = createSignal(false);
   const [silenceFor, setSilenceFor] = createSignal<string | null>(null);
   const silence = useWrite(() => refetch());
+  /** The last value saved for the org that repositories have their own of. */
+  const [behind, setBehind] = createSignal<{ name: string; own: string[] } | null>(null);
+  const saved = (name: string, own: string[]) => {
+    setBehind(own.length > 0 ? { name, own } : null);
+    void refetch();
+  };
 
   const toggleSilenced = (cell: Cell, on: boolean) => {
     setSilenceFor(cell.key);
@@ -177,6 +194,7 @@ export default function SecretKeyList(props: {
     const s = () => statusAt(p.row, p.column);
     const cell = () => ({ key: p.row.key, column: p.column });
     const at = () => `${p.row.key} in ${where(p.column)}`;
+    const locked = () => !isOrg() && isOrgs(p.row, p.column) && !administers(me(), props.org);
     return (
       <li class="skey-line">
         <span class={`skey-g skey-g-${s()}`} aria-hidden="true">{GLYPH[s()]}</span>
@@ -185,10 +203,22 @@ export default function SecretKeyList(props: {
         </span>
         <span class="skey-state">{stateText(p.row, p.column, isOrg())}</span>
         <span class="skey-acts">
-          <RowAction aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`} onClick={() => setEditing(cell())}>
-            {s() === "set" ? "Edit" : "Set"}
-          </RowAction>
-          <Show when={s() === "set"}>
+          <Show
+            when={!locked()}
+            fallback={
+              <span
+                class="subtle"
+                title={`${props.org} has its own value of ${p.row.key} for ${p.column}. Only an org admin sets, changes or clears this repository's in its place.`}
+              >
+                Org admins only
+              </span>
+            }
+          >
+            <RowAction aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`} onClick={() => setEditing(cell())}>
+              {s() === "set" ? "Edit" : "Set"}
+            </RowAction>
+          </Show>
+          <Show when={s() === "set" && !locked()}>
             <RowAction aria-label={`Clear ${at()}`} onClick={() => setClearing(cell())}>
               Clear
             </RowAction>
@@ -350,6 +380,15 @@ export default function SecretKeyList(props: {
           />
         </div>
       </Show>
+      <Show when={behind()}>
+        {(b) => (
+          <p class="skey-partial" role="status">
+            <code class="mono">{b().name}</code> is saved. {ownText(b().own)}, so{" "}
+            {b().own.length === 1 ? "its" : "their"} Runs do not get this one. See{" "}
+            <A href={differencesHref(props.org, "secret")}>Repository differences</A>.
+          </p>
+        )}
+      </Show>
       <Show when={data.latest?.partial}>
         <p class="skey-partial">
           Only the {scopeLabel(REPO_DEFAULT_COLUMN, isOrg())}: the values per Environment could not
@@ -392,10 +431,13 @@ export default function SecretKeyList(props: {
           scope={props.repo ? { org: props.org, repo: props.repo } : { org: props.org }}
           defaultLabel={scopeLabel(REPO_DEFAULT_COLUMN, isOrg())}
           existing={(env) => (matrix() ? namesSetAt(matrix()!, env) : [])}
+          orgAdminsOnly={(env) =>
+            isOrg() || administers(me(), props.org) || !matrix() ? [] : orgKeysAt(matrix()!, env)
+          }
           environments={envs()}
           environment={picked()}
           onClose={() => setCreating(false)}
-          onSaved={() => refetch()}
+          onSaved={saved}
         />
       </Show>
       <Show when={checking() && isOrg()}>
@@ -414,7 +456,7 @@ export default function SecretKeyList(props: {
             cell={cell()}
             row={rowOf(cell().key)}
             onClose={() => setEditing(null)}
-            onSaved={() => refetch()}
+            onSaved={saved}
           />
         )}
       </Show>
@@ -425,7 +467,7 @@ export default function SecretKeyList(props: {
             repo={props.repo}
             cell={cell()}
             onClose={() => setClearing(null)}
-            onSaved={() => refetch()}
+            onSaved={() => saved(cell().key, [])}
           />
         )}
       </Show>
@@ -458,11 +500,12 @@ function CellEditor(props: {
   cell: Cell;
   row: SecretKeyRow | undefined;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (name: string, own: string[]) => void;
 }) {
   const [value, setValue] = createSignal("");
+  let own: string[] = [];
   const write = useWrite(() => {
-    props.onSaved();
+    props.onSaved(props.cell.key, own);
     props.onClose();
   });
   const status = () => (props.row ? statusAt(props.row, props.cell.column) : "unset");
@@ -470,7 +513,9 @@ function CellEditor(props: {
   const scope = () => columnScope(props.org, props.repo, props.cell.column);
 
   const save = () =>
-    write.run("save", () => putSecret({ ...scope(), name: props.cell.key, value: value() }));
+    write.run("save", async () => {
+      own = await putSecret({ ...scope(), name: props.cell.key, value: value() });
+    });
   const clear = () => write.run("clear", () => deleteSecret(scope(), props.cell.key));
   const toggleSilenced = () => {
     const repo = props.repo;

@@ -126,6 +126,7 @@ export default defineConfig({
             { label: 'Connected apps', slug: 'usage/connected-apps' },
             { label: 'Service accounts', slug: 'usage/service-accounts' },
             { label: 'Access reviews and leavers', slug: 'usage/access-reviews' },
+            { label: 'Repository differences', slug: 'usage/repository-differences' },
             { label: 'Runs', slug: 'usage/runs' },
             { label: 'File parameters', slug: 'usage/file-parameters' },
             { label: 'Run logs', slug: 'usage/run-logs' },

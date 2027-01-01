@@ -12,7 +12,8 @@ const COLUMN: i64 = 153;
 const BACKFILL: i64 = 154;
 
 /// In the order they are run, 0155's first: it was added after these two.
-const REVERTS: [&str; 39] = [
+const REVERTS: [&str; 40] = [
+    include_str!("../../../../rollback/0192_revert.sql"),
     include_str!("../../../../rollback/0191_revert.sql"),
     include_str!("../../../../rollback/0190_revert.sql"),
     include_str!("../../../../rollback/0189_revert.sql"),

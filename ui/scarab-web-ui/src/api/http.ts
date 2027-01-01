@@ -204,3 +204,29 @@ export function errorText(error: unknown): string {
     return String(error);
   }
 }
+
+// --- A list answered as a CSV file. Its last row says that it is the last, so a
+// download that was cut off is told from a whole one. ---
+
+export interface CsvFile {
+  name: string;
+  file: Blob;
+}
+
+/** Read `path` as a CSV whose last row is of the kind `last`. `name`: what the
+ *  file is called when the server does not say. */
+export async function csvFile(path: string, last: string, name: string): Promise<CsvFile> {
+  const res = await send(path, "GET");
+  const given = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
+  const file = await res.blob();
+  if (!isWholeCsv(await file.slice(-500).text(), last)) {
+    throw new Error("The download was cut off, so the list is not whole. Try again.");
+  }
+  return { name: given ?? name, file };
+}
+
+/** Whether a CSV ends with the row `last`, which the server writes when it has
+ *  written all the others. `end`: the end of the file. */
+export function isWholeCsv(end: string, last: string): boolean {
+  return new RegExp(`(^|\\r\\n)"${last}",[^\\r\\n]*\\r\\n$`).test(end);
+}

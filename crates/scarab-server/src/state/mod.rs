@@ -287,6 +287,8 @@ pub struct AppState {
     /// Removes a person from the whole install and lets them back in
     /// (ADR-0111 §3). `None` without login, and then the routes answer 404.
     pub(crate) person_access: Option<Arc<oauth::PersonAccess>>,
+    /// What an org's repositories set for themselves, read at once.
+    pub(crate) repository_settings: Option<Arc<scarab_db_postgres::PostgresDb>>,
     /// How long a new token and a new session last at most (ADR-0111 §6).
     pub(crate) credential_limits: crate::base::config::CredentialLimits,
     /// Scarab's public base URL — where the outside world reaches this server.
@@ -503,6 +505,7 @@ impl AppState {
             oauth_providers: Vec::new(),
             sign_in_reads: crate::base::config::SignInReads::default(),
             person_access: None,
+            repository_settings: None,
             credential_limits: crate::base::config::CredentialLimits::default(),
             public_url: "http://localhost:8080".into(),
             ui_url: None,
@@ -1408,6 +1411,12 @@ impl AppState {
     /// Remove people from the whole install, and restore them (ADR-0111 §3).
     pub fn with_person_access(mut self, access: Arc<oauth::PersonAccess>) -> Self {
         self.person_access = Some(access);
+        self
+    }
+
+    /// What repositories set differently from their org is read from `db`.
+    pub fn with_repository_settings(mut self, db: Arc<scarab_db_postgres::PostgresDb>) -> Self {
+        self.repository_settings = Some(db);
         self
     }
 

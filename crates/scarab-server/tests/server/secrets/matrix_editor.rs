@@ -420,7 +420,8 @@ async fn the_org_value_for_an_environment_sits_between_the_repo_and_its_environm
     send(
         &app,
         org_write("ROLE", None, "org-default"),
-        StatusCode::NO_CONTENT,
+        // Stored, and the repository's own default is in front of it.
+        StatusCode::OK,
     )
     .await;
     // An Environment the org does not have takes no values.

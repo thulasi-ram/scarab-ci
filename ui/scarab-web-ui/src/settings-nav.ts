@@ -16,7 +16,8 @@
 //
 // Someone who only maintains an environment of an org sees that org's
 // settings with one section, Environments, and there only the environments
-// they maintain.
+// they maintain. A Reader of an org opens one section, Repository differences,
+// from the org's page.
 //
 // Pure functions over what `GET /v1/me` says of the caller, so the
 // no-DOM vitest tier covers the table, the gating, the org dropdown, the user
@@ -68,6 +69,7 @@ export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "secrets", label: "Secrets", sub: "org-wide secrets", group: "Deploys" },
   { id: "cloud-identities", label: "Cloud identities", sub: "roles in outside clouds a Step can ask for", group: "Deploys" },
   { id: "policies", label: "Policies", sub: "CEL policies", group: "Guardrails" },
+  { id: "differences", label: "Repository differences", sub: "where a repository's settings differ from the org's", group: "Guardrails" },
   { id: "security", label: "Security", sub: "step-up settings and the security event log", group: "Guardrails" },
 ];
 
@@ -77,6 +79,9 @@ export const FIRST_ORG_SECTION = ORG_SECTIONS[0]!.id;
 
 /** The one section someone who only maintains environments can open. */
 const MAINTAINED_SECTION = "environments";
+
+/** The section for whoever may read the org. */
+const READERS_SECTION = "differences";
 
 /**
  * The New organization page: a new org's first forge connection, for global
@@ -178,6 +183,11 @@ export function environmentAccess(
   if (administers(who, org)) return "all";
   return maintains(who, org, env) ? "rules" : "none";
 }
+
+/** The one section the org's Readers open too. `GET /v1/me` does not say whose
+ *  org somebody reads, so the section itself asks the server and says so when
+ *  they do not; it is offered where the org is known to be read, on its page. */
+export const isReadersSection = (section: string | undefined) => section === READERS_SECTION;
 
 /** May `who` open `section` of `org`'s settings, or the page of its `env`? */
 export function opensOrgSection(

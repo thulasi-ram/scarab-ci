@@ -36,7 +36,18 @@ release.yml uses that version's section as the GitHub Release text. See
   who is no longer in the org loses the roles a re-sync gave them there, their API tokens for the org and their places on approver lists
   and in groups. Roles an admin gave stay. Nothing gives these back by itself. The org's security events list each one.
   [Who is a member](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#who-is-a-member).
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **Replacing the org's secret for an Environment needs an admin of the org.** Where the org has its own value of a key for an
+  Environment, an admin of a repository can no longer set, change or delete the repository's value in its place. They get a 403, and so does
+  an API token limited to the repository. Cloud identities already had this rule.
+  - Values that are there keep working. The repository default, and keys the org has no value of for that Environment, are still the repository
+    admin's.
+  - If a repository's own value leaks, its admin revokes it at its source, then asks an org admin to change or clear it.
+  - To see which repositories have one, open **Organization settings › Repository differences** and pick **Secret**.
+  - What to do: have an org admin make these changes, or give the person Admin on the org. If a script rotates such a secret, give it a token of an org
+    admin.
+
+  [Who sets a value in place of the org's](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#who-sets-a-value-in-place-of-the-orgs).
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` out of the Helm values first: 0.37 does not know the key and does not start with it. An Environment's `refuse` does nothing
@@ -56,6 +67,10 @@ release.yml uses that version's section as the GitHub Release text. See
   know needs two different approvers. It is off until you set it. Turn it on after every server is upgraded: an older server beside a new one
   still counts such an approval.
   [Keep people from approving their own Runs](https://thulasi-ram.github.io/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs).
+- **See what repositories set differently from the org.** **Organization settings › Repository differences** lists every Environment rule,
+  privilege grant, Policy exception, Policy, cloud identity and secret of a repository that is not the org's, the weakest first, with who changed it
+  last. An org admin who saves a secret that repositories have their own of is told which. Names of secrets and cloud identities are for org admins. An admin can download it all as CSV, or run `scarab config differences <org>`.
+  [Repository differences](https://thulasi-ram.github.io/scarab-ci/usage/repository-differences/).
 - **List who has access.** **Download access review** on the Members page, or `scarab access export`, gives one row for each role,
   approver, group member, token, connected app and service account of an org, or of the whole server, as CSV or JSON.
   [List who has access](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#list-who-has-access).

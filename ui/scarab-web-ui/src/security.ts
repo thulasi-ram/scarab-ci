@@ -108,6 +108,7 @@ export const EVENT_KINDS: readonly string[] = [
   "person.removed",
   "person.restored",
   "access_review.read",
+  "repository_differences.read",
   "repair.applied",
   "repair.refused",
 ];
@@ -163,6 +164,7 @@ const KIND_LABELS: Record<string, string> = {
   "person.removed": "Person removed from every org",
   "person.restored": "Person allowed to sign in again",
   "access_review.read": "List of who has access read",
+  "repository_differences.read": "List of repository differences read",
   "repair.applied": "Repair applied",
   "repair.refused": "Repair refused",
 };

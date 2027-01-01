@@ -54,6 +54,33 @@ pub fn matches(m: &Match, ctx: &MatchContext) -> bool {
         && (m.trigger_kinds.is_empty() || m.trigger_kinds.contains(&ctx.trigger_kind))
 }
 
+/// How a Policy's match leaves a project out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Its `projects` names others.
+    NotSelected,
+    /// Its `except_projects` names the project.
+    Excepted,
+}
+
+/// Whether `m` leaves `project` out, and how: `None` when the Policy holds for
+/// it. Its Environments and trigger kinds are not asked.
+pub fn leaves_out(m: &Match, project: &str) -> Option<LeftOut> {
+    let project = project_name_key(project);
+    let any = |globs: &[String]| {
+        globs
+            .iter()
+            .any(|g| glob_matches(&project_name_key(g), &project))
+    };
+    if !m.projects.is_empty() && !any(&m.projects) {
+        Some(LeftOut::NotSelected)
+    } else if any(&m.except_projects) {
+        Some(LeftOut::Excepted)
+    } else {
+        None
+    }
+}
+
 /// The PolicySetDigest: SHA-256 over the sorted lines
 /// `policy_id@version:content_hash` of every Policy at `checkpoint`, matched
 /// or not, across layers.

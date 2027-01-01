@@ -79,11 +79,16 @@ mod org_environments;
 mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
+/// What repositories set differently from their org, and who changed a secret or
+/// a cloud identity last.
 mod schedules;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::{run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
+pub use forge::repository_settings::{
+    Change, ChangeOf, RepositorySettings, Stamped, StoredRepository, Unscoped,
+};
 pub use identity::access::review::{
     AccessGrant, AccessReview, AccessReviewOf, OwnerCandidate, ReviewedPerson,
 };
@@ -197,6 +202,13 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY runs_started_by_hand_idx \
          ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), origin_actor, created_at DESC, id DESC) \
          WHERE origin_trigger_kind = 'manual'",
+    ),
+    (
+        "org_security_events_last_change_idx",
+        "CREATE INDEX CONCURRENTLY org_security_events_last_change_idx \
+         ON org_security_events (org, lower(target COLLATE \"C\"), seq DESC) \
+         WHERE kind = 'op.completed' AND octet_length(target) <= 2000 \
+           AND op IN ('secret.put', 'cloud_identity.update', 'environment.delete')",
     ),
 ];
 

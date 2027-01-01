@@ -10639,6 +10639,137 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repository-differences": {
+      "get": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "What repositories set differently from the org",
+        "operationId": "repository_differences",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verdict",
+            "in": "query",
+            "description": "only `weaker`, `different`, `stricter` or `own`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "only one kind of setting",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "only this repository; also with `format=csv`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_own",
+            "in": "query",
+            "description": "also settings that replace or change nothing of the org's",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`enabled` (the default), or `left`: the repositories that are not enabled",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "rows of a page, at most 1000 (200 by default); 0 gives the counts only",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the page before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json` (the default) or `csv`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "as `text/csv` with `format=csv`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryDifferencesDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "an unknown parameter or value, or a filter that CSV does not take"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "no Read on the org"
+          },
+          "404": {
+            "description": "the server has no such org, or is not configured for this"
+          },
+          "413": {
+            "description": "a CSV of more than 50,000 rows (`repository_differences_too_large`, JSON): name a repository"
+          },
+          "503": {
+            "description": "a CSV: a part of the list could not be read, or the security event log is unavailable"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/secrets/match": {
       "post": {
         "tags": [
@@ -15698,8 +15829,8 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "Define (or overwrite) a secret at a scope. The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability.",
-        "description": "`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.",
+        "summary": "Define (or overwrite) a secret at a scope. The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability. A repository's value for an\nEnvironment that the org has its own value of that name for needs it on the\nOrg.",
+        "description": "`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.\n\nA value of the org that some repositories have their own in front of is\nstored, and answered with their names (200), since their Runs do not get it.",
         "operationId": "put_secret",
         "requestBody": {
           "content": {
@@ -15712,11 +15843,21 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "the org's secret stored; the repositories named have a value of their own in front of it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgSecretStored"
+                }
+              }
+            }
+          },
           "204": {
             "description": "secret stored"
           },
           "403": {
-            "description": "`step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient.",
+            "description": "no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15748,7 +15889,7 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "Delete a secret at a scope. Idempotent.",
+        "summary": "Delete a secret at a scope. Idempotent. A repository's value that stands in\nfront of the org's own for the Environment needs Administer on the Org.",
         "operationId": "delete_secret",
         "parameters": [
           {
@@ -15793,7 +15934,7 @@
             "description": "deleted (idempotent)"
           },
           "403": {
-            "description": "`step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient.",
+            "description": "no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18844,6 +18985,134 @@
           }
         }
       },
+      "DifferenceDto": {
+        "type": "object",
+        "description": "One setting of one repository that is not the org's.",
+        "required": [
+          "repository",
+          "repository_state",
+          "kind",
+          "name",
+          "verdict",
+          "org",
+          "here",
+          "explanation"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms. Absent: not recorded."
+          },
+          "changed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The handle of who changed it last. Absent: not recorded."
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "explanation": {
+            "type": "string",
+            "description": "What the difference means."
+          },
+          "here": {
+            "type": "string",
+            "description": "What the repository has, in words. Never a secret's value."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Policy's or cloud identity's id."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`environment_rules` | `privilege_grant` | `policy_exception` | `policy` |\n`cloud_identity` | `secret`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the secret, cloud identity, Policy or Environment."
+          },
+          "org": {
+            "type": "string",
+            "description": "What the org has, in words. Never a secret's value."
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repository_state": {
+            "type": "string",
+            "description": "`enabled`, `unreachable` (the forge no longer lets Scarab reach it) or\n`left` (not enabled: what it set applies again if it is)."
+          },
+          "verdict": {
+            "type": "string",
+            "description": "`weaker` | `different` | `stricter` | `own`."
+          }
+        }
+      },
+      "DifferencesSummaryDto": {
+        "type": "object",
+        "description": "Counts over the enabled repositories, whatever the filters.",
+        "required": [
+          "repositories",
+          "differing",
+          "weaker",
+          "different",
+          "stricter",
+          "own",
+          "by_kind"
+        ],
+        "properties": {
+          "by_kind": {
+            "type": "object",
+            "description": "Rows that are not `own`, by kind.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "different": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "differing": {
+            "type": "integer",
+            "description": "How many of them have a row that is not `own`.",
+            "minimum": 0
+          },
+          "own": {
+            "type": "integer",
+            "description": "Settings of a repository that replace or change nothing of the org's.",
+            "minimum": 0
+          },
+          "repositories": {
+            "type": "integer",
+            "description": "How many repositories the org has enabled.",
+            "minimum": 0
+          },
+          "stricter": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "weaker": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "DispatchKind": {
         "type": "string",
         "description": "Which trigger a dispatch opts into: a human [`Manual`](DispatchKind::Manual)\ndispatch (the default) or its programmatic [`Api`](DispatchKind::Api) sibling.\nThe named pipeline must declare the matching `on:` trigger to\nbe dispatchable.",
@@ -21244,6 +21513,23 @@
         },
         "additionalProperties": false
       },
+      "LeftRepositoryDto": {
+        "type": "object",
+        "description": "A repository that is not enabled and has settings.",
+        "required": [
+          "repository",
+          "settings"
+        ],
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "settings": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "LibraryCloudIdentityDto": {
         "type": "object",
         "description": "The cloud identity an org chose for one entry of a library's\n`permissions.cloud_identities`.",
@@ -23140,6 +23426,22 @@
           }
         }
       },
+      "OrgSecretStored": {
+        "type": "object",
+        "description": "`POST /v1/secrets` body when a value of the org was stored that some\nrepositories do not use.",
+        "required": [
+          "repositories_with_own"
+        ],
+        "properties": {
+          "repositories_with_own": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The enabled repositories with a value of their own in front of it, by\nname: their Runs go on getting that one."
+          }
+        }
+      },
       "OrgSecuritySummary": {
         "type": "object",
         "description": "`GET /v1/orgs/{org}/security/summary`.",
@@ -23344,6 +23646,16 @@
             "description": "The full ref name, such as `refs/heads/main`."
           }
         }
+      },
+      "PartState": {
+        "type": "string",
+        "description": "Whether a part of the list was read.",
+        "enum": [
+          "read",
+          "admin_only",
+          "not_configured",
+          "failed"
+        ]
       },
       "PasskeyDto": {
         "type": "object",
@@ -26714,6 +27026,67 @@
           "shared",
           "missing"
         ]
+      },
+      "RepositoryDifferencesDto": {
+        "type": "object",
+        "description": "What an org's repositories set differently from it.",
+        "required": [
+          "read_at",
+          "summary",
+          "repositories",
+          "secrets",
+          "cloud_identities",
+          "rows",
+          "left",
+          "left_total"
+        ],
+        "properties": {
+          "cloud_identities": {
+            "$ref": "#/components/schemas/PartState"
+          },
+          "left": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeftRepositoryDto"
+            },
+            "description": "Repositories that are not enabled and have settings, by name; at most\n200."
+          },
+          "left_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ask for the next page with it. Absent: this is the last."
+          },
+          "read_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The enabled repositories that have a row that is not `own`, by name; at\nmost 1000. None with `limit=0`."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DifferenceDto"
+            }
+          },
+          "secrets": {
+            "$ref": "#/components/schemas/PartState"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DifferencesSummaryDto"
+          }
+        }
       },
       "RequestRuleDto": {
         "type": "object",

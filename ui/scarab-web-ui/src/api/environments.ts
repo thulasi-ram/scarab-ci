@@ -2,7 +2,7 @@
 // deploys land in.
 import type { components } from "./schema";
 import { isDeleteBlockers, type EnvironmentWrite } from "../org-environments";
-import { api, errorText, send, setUnauthenticated } from "./http";
+import { api, csvFile, errorText, RefusedError, send, setUnauthenticated, type CsvFile } from "./http";
 
 // --- A repository's Environments. Since the migration an
 // Environment is org-level; a repository sees the ones its Project may deploy
@@ -410,3 +410,41 @@ export async function addForgeGroup(org: string, team: ForgeTeam): Promise<Forge
   const body = { connection: team.connection, team_id: team.team_id };
   return (await (await send(forgeGroupsPath(org), "POST", body)).json()) as ForgeGroup;
 }
+
+// --- What the repositories of an org set differently from it
+// (`GET /v1/orgs/{org}/repository-differences`). ---
+
+export type RepositoryDifferences = components["schemas"]["RepositoryDifferencesDto"];
+export type Difference = components["schemas"]["DifferenceDto"];
+
+/** Which rows: the enabled repositories' unless `left`. */
+export interface DifferencesAsk {
+  verdict?: string;
+  kind?: string;
+  repository?: string;
+  left?: boolean;
+  cursor?: string;
+  /** 0 asks for the counts alone. */
+  limit?: number;
+}
+
+/** A page of the differences, the weakest first. A refusal keeps its status
+ *  (`isForbidden`). */
+export async function repositoryDifferences(org: string, ask: DifferencesAsk = {}): Promise<RepositoryDifferences> {
+  const { left, ...query } = ask;
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/repository-differences", {
+    params: { path: { org }, query: left ? { ...query, state: "left" } : query },
+  });
+  if (error !== undefined || !data) {
+    throw new RefusedError(errorText(error) || `the server answered ${response.status}`, response.status);
+  }
+  return data;
+}
+
+/** Every difference of `org`, as the CSV file the server names. */
+export const repositoryDifferencesCsv = (org: string): Promise<CsvFile> =>
+  csvFile(
+    `/v1/orgs/${encodeURIComponent(org)}/repository-differences?format=csv`,
+    "end_of_differences",
+    "scarab-differences.csv",
+  );

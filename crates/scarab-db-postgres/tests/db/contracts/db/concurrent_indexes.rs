@@ -194,6 +194,32 @@ async fn migrate_builds_the_run_pipeline_page_indexes_again_when_invalid() {
     }
 }
 
+/// 0192's `org_security_events_last_change_idx`, who changed a secret last.
+#[tokio::test]
+async fn migrate_builds_the_last_change_index_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "org_security_events_last_change_idx",
+        "org_security_events",
+        "kind",
+        192,
+        |db| {
+            Box::pin(async move {
+                for id in ["e1", "e2"] {
+                    sqlx::query(
+                        "INSERT INTO org_security_events (id, org, at, kind, subject, caller, detail)
+                         VALUES ($1, 'acme', 7, 'op.completed', 'amy', 'cookie', '{}')",
+                    )
+                    .bind(id)
+                    .execute(db.pool_for_tests())
+                    .await
+                    .unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
 /// 0172's `runs_origin_sha_idx`, the Runs of one commit.
 #[tokio::test]
 async fn migrate_builds_runs_origin_sha_idx_again_when_it_is_invalid() {

@@ -32,6 +32,7 @@ import {
   NEW_ORG_CHOICE,
   NEW_ORG_LABEL,
   newOrgEntryLabel,
+  isReadersSection,
   opensOrgSection,
   orgPickHref,
   resolveSection,
@@ -60,6 +61,8 @@ import { MyApiTokens, OrgApiTokens } from "../components/ApiTokens";
 import { ConnectedApps } from "../components/ConnectedApps";
 import OrgSecurity from "../components/OrgSecurity";
 import OrgPolicies from "../components/OrgPolicies";
+import RepositoryDifferences from "../components/RepositoryDifferences";
+import DifferencesLine from "../components/DifferencesLine";
 import Repairs from "../components/Repairs";
 import PolicyLists from "../components/PolicyLists";
 import {
@@ -169,7 +172,8 @@ function SettingsShell(props: { kind: SettingsGroupKind; org?: string; section?:
  * stays in view and marks the section the page belongs to.
  *
  * On an org page the main column shows `children` only to an admin of that
- * org, or in Environments to someone who maintains `env`, and on the New organization page (`kind` org, no `org`) only to a
+ * org, in Environments to someone who maintains `env`, or in Repository
+ * differences to whoever reads the org, and on the New organization page (`kind` org, no `org`) only to a
  * global admin; everyone else sees why not.
  */
 export function SettingsFrame(props: {
@@ -213,7 +217,7 @@ export function SettingsFrame(props: {
               <Match when={props.kind === "org" && props.org === undefined && !me()?.global_admin}>
                 <NotGlobalAdmin />
               </Match>
-              <Match when={props.kind === "org" && props.org !== undefined && !opensOrgSection(me(), props.org, props.section, props.env)}>
+              <Match when={props.kind === "org" && props.org !== undefined && !isReadersSection(props.section) && !opensOrgSection(me(), props.org, props.section, props.env)}>
                 <NotYours org={props.org!} />
               </Match>
             </Switch>
@@ -379,7 +383,12 @@ function orgBody(id: string, org: string): JSX.Element {
     case "service-accounts":
       return <ServiceAccounts org={org} />;
     case "environments":
-      return <OrgEnvironments org={org} />;
+      return (
+        <>
+          <OrgEnvironments org={org} />
+          <DifferencesLine org={org} kinds={["environment_rules", "privilege_grant"]} />
+        </>
+      );
     case "plugins":
       return (
         <>
@@ -407,18 +416,24 @@ function orgBody(id: string, org: string): JSX.Element {
         </>
       );
     case "secrets":
-      return (
-<OrgSecrets org={org} />
-      );
+      return <OrgSecrets org={org} />;
     case "cloud-identities":
       return (
         <>
           <CloudIdentities org={org} />
+          <DifferencesLine org={org} kinds={["cloud_identity"]} />
           <TrustMaterial />
         </>
       );
     case "policies":
-      return <OrgPolicies org={org} />;
+      return (
+        <>
+          <OrgPolicies org={org} />
+          <DifferencesLine org={org} kinds={["policy_exception", "policy"]} />
+        </>
+      );
+    case "differences":
+      return <RepositoryDifferences org={org} />;
     case "repairs":
       return <Repairs org={org} />;
     case "tokens":
@@ -445,6 +460,7 @@ function OrgSecrets(props: { org: string }) {
         environment={env()}
         onEnvironment={(e) => setSearch({ secret_env: e || undefined }, { replace: true })}
       />
+      <DifferencesLine org={props.org} kinds={["secret"]} />
       <OrphanedSecrets org={props.org} />
     </>
   );

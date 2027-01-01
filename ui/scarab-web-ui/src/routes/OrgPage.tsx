@@ -129,6 +129,12 @@ export default function OrgPage() {
             <Icon icon="settings" size={14} /> Organization settings
           </A>
         </Show>
+        {/* An admin has it among the settings. */}
+        <Show when={!administers() && !repos.error && repos()}>
+          <A href={orgHref(org(), "differences")} class="btn btn-ghost">
+            Repository differences
+          </A>
+        </Show>
       </div>
 
       <Show when={!refused()} fallback={<NoAccess refused={{ kind: "org", org: org() }} />}>

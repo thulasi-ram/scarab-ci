@@ -40,6 +40,18 @@ export const isOrgKey = (row: SecretKeyRow) =>
     Object.values(row.inherited_from).includes("org_environment"));
 
 /**
+ * The org has its own value of the key for this Environment: the repository
+ * gets it, or has one in its place. Only an org admin sets, changes or clears
+ * the repository's there.
+ */
+export const isOrgs = (row: SecretKeyRow, column: string) =>
+  row.inherited_from[column] === "org_environment" || row.overrides?.[column] === "org_environment";
+
+/** The keys the org has its own value of for the Environment `column`. */
+export const orgKeysAt = (matrix: SecretMatrix, column: string): string[] =>
+  matrix.keys.filter((r) => isOrgs(r, column)).map((r) => r.key);
+
+/**
  * The org's list: who sets their own value in front of one line —
  * "web sets its own", "web and api set their own", "3 repositories set their own".
  */
