@@ -33,6 +33,20 @@ test('the manifest upserts the line, sorts newest first, and keeps latest on an 
   });
 });
 
+test('main publishes the beta and never takes the root', () => {
+  assert.deepEqual(plan('main', TAGS), { publish: true, version: 'beta', latest: false });
+});
+
+test('the beta stays listed when a release is published, and is no release line', () => {
+  let m = updateManifest(null, 'v0.2.0', true);
+  m = updateManifest(m, 'main', false);
+  assert.deepEqual(m, { latest: 'v0.2', versions: [{ version: 'v0.2', tag: 'v0.2.0' }], beta: true });
+  m = updateManifest(m, 'v0.3.0', true);
+  assert.equal(m.beta, true);
+  assert.equal(m.latest, 'v0.3');
+  assert.deepEqual(m.versions.map((v) => v.version), ['v0.3', 'v0.2']);
+});
+
 test('hand-written root links move to the build base; generated ones are left alone', () => {
   const html =
     '<a href="/scarab-ci/usage/secrets/">x</a> <a href="/scarab-ci/">home</a> ' +

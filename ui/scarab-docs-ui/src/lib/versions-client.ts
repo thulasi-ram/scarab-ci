@@ -1,9 +1,25 @@
 // Browser side of docs versioning: the site-wide manifest (see
 // scripts/docs-version.mjs) and how to move between lines.
 
+/** The folder of the build of main; `BETA` in docs-env.mjs, which reads the
+ *  build's environment and so cannot be imported here. */
+const BETA = 'beta';
+
 export interface Manifest {
+  /** The highest release line, which the root serves. */
   latest: string;
   versions: { version: string; tag: string }[];
+  /** Whether the docs of main are published. */
+  beta?: boolean;
+}
+
+/** What the version menu lists: the beta, then each release line, newest first. */
+export function places(manifest: Manifest): { version: string; label: string }[] {
+  const lines = manifest.versions.map(({ version }) => ({
+    version,
+    label: version === manifest.latest ? `${version} (stable)` : version,
+  }));
+  return manifest.beta ? [{ version: BETA, label: 'latest (beta)' }, ...lines] : lines;
 }
 
 let pending: Promise<Manifest | null> | undefined;
@@ -16,7 +32,8 @@ export function loadManifest(root: string): Promise<Manifest | null> {
   return pending;
 }
 
-/** The latest line is served from the root; every other line from its folder. */
+/** The latest line is served from the root; every other line, and the beta,
+ *  from its folder. */
 export function baseOf(root: string, manifest: Manifest, version: string): string {
   return version === manifest.latest ? root : `${root}${version}/`;
 }

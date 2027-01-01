@@ -1,9 +1,9 @@
 ---
-// Banner override: Starlight's own banner, plus a notice on pages from a line
-// that is no longer the latest. Decided at page load from versions.json, for
+// Banner override: Starlight's own banner, plus a notice on pages of the beta
+// and of a line that is no longer the latest. Decided at page load from versions.json, for
 // the same reason as the dropdown: this build cannot know what ships after it.
 import DefaultBanner from '@astrojs/starlight/components/Banner.astro';
-import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
+import { BETA, DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
 ---
 
 <DefaultBanner />
@@ -16,7 +16,15 @@ import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
       data-pagefind-ignore
       hidden
     >
-      You are reading the docs for <strong>{DOCS_VERSION}</strong>.{' '}
+      {DOCS_VERSION === BETA ? (
+        <>
+          These docs are a <strong>beta</strong>: they describe the main branch, which may have changes that are not released yet.
+        </>
+      ) : (
+        <>
+          You are reading the docs for <strong>{DOCS_VERSION}</strong>.
+        </>
+      )}{' '}
       <a href={DOCS_ROOT}>
         The latest release is <span data-latest /> →
       </a>

@@ -1,6 +1,6 @@
 ---
 // The docs version menu: a button naming this build's line, opening a list of
-// links, one per line. Versions are places, so they are links, not a form
+// links: the beta (main), then one per line. Versions are places, so they are links, not a form
 // control. The list comes from /scarab-ci/versions.json at page load, not from
 // the build: old lines are never rebuilt, yet must still list every newer one.
 // Hidden until the manifest loads and names this build's line, so a local
@@ -9,7 +9,7 @@
 // Keyboard: Enter, Space or ArrowDown on the button opens the list and moves
 // to this line's link; ArrowUp/ArrowDown/Home/End move between links; Escape
 // closes it and puts the focus back on the button; Tab out closes it.
-import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
+import { DOCS_BASE, DOCS_LABEL, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
 ---
 
 {
@@ -25,9 +25,9 @@ import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
         class="vs-button"
         aria-expanded="false"
         aria-controls="vs-list"
-        aria-label={`Documentation version: ${DOCS_VERSION}`}
+        aria-label={`Documentation version: ${DOCS_LABEL}`}
       >
-        <span class="vs-current">{DOCS_VERSION}</span>
+        <span class="vs-current">{DOCS_LABEL}</span>
         <svg class="vs-caret" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -38,7 +38,7 @@ import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
 }
 
 <script>
-  import { baseOf, loadManifest, switchTo } from '../lib/versions-client';
+  import { baseOf, loadManifest, places, switchTo } from '../lib/versions-client';
 
   customElements.define(
     'scarab-version-select',
@@ -48,14 +48,16 @@ import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
         const button = this.querySelector('button');
         const list = this.querySelector('ul');
         const manifest = await loadManifest(root);
-        if (!button || !list || !manifest?.versions.some((v) => v.version === version)) return;
+        if (!button || !list || !manifest) return;
+        const all = places(manifest);
+        if (!all.some((p) => p.version === version)) return;
 
         // The same page in each line; a click checks it exists there first.
         const rest = location.pathname.startsWith(base) ? location.pathname.slice(base.length) : '';
-        for (const { version: v } of manifest.versions) {
+        for (const { version: v, label } of all) {
           const a = document.createElement('a');
           a.href = baseOf(root, manifest, v) + rest;
-          a.textContent = v === manifest.latest ? `${v} (latest)` : v;
+          a.textContent = label;
           if (v === version) a.setAttribute('aria-current', 'page');
           a.addEventListener('click', (e) => {
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
@@ -89,16 +91,16 @@ import { DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from '../lib/docs-env.mjs';
           }
         });
         list.addEventListener('keydown', (e) => {
-          const all = links();
-          const i = all.indexOf(document.activeElement as HTMLAnchorElement);
+          const items = links();
+          const i = items.indexOf(document.activeElement as HTMLAnchorElement);
           const to = (n: number) => {
             e.preventDefault();
-            all[(n + all.length) % all.length]?.focus();
+            items[(n + items.length) % items.length]?.focus();
           };
           if (e.key === 'ArrowDown') to(i + 1);
           else if (e.key === 'ArrowUp') to(i - 1);
           else if (e.key === 'Home') to(0);
-          else if (e.key === 'End') to(all.length - 1);
+          else if (e.key === 'End') to(items.length - 1);
           else if (e.key === 'Escape') {
             e.preventDefault();
             close(true);
