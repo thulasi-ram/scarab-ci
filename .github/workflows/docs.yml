@@ -2,7 +2,8 @@
 #
 # Release-gated and VERSIONED: a stable v* tag publishes its release line
 # (vX.Y) into /scarab-ci/vX.Y/ and, when it is the highest stable tag, also
-# rebuilds the root /scarab-ci/ as "latest". Never on a push to main, so
+# rebuilds the root /scarab-ci/ as "latest". A push to main that changes what
+# the docs are built from publishes /scarab-ci/beta/ and nothing else, so
 # unreleased docs cannot replace released ones. The rules for which tag
 # publishes what live in ui/scarab-docs-ui/scripts/docs-version.mjs (tested).
 #
@@ -14,27 +15,39 @@
 # must allow `v*` tags, not just main; it was main-only until 2026-10-28, which
 # rejected every tag deploy.
 #
-# The build checks out the whole repo at the TAG, so it sources ../../docs
+# The build checks out the whole repo at the TAG (or main, for the beta), so it sources ../../docs
 # (ADRs, CONTEXT) and ../../openapi.json as they were at that release.
 name: docs
 
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    # What the docs are built from, for the beta; GitHub reads no path filter
+    # for a tag.
+    paths:
+      - 'ui/scarab-docs-ui/**'
+      - 'ui/brand/ascii/generated/**'
+      - 'docs/adr/**'
+      - 'CONTEXT.md'
+      - 'openapi.json'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to (re)publish, e.g. v0.2.0. Only stable tags publish.
+        description: Release tag to (re)publish, e.g. v0.2.0, or main for the beta. Only stable tags publish.
         required: true
 
 # No token permissions by default; each job asks for what it uses.
 permissions: {}
 
 # One in-flight publish at a time — runs push to the same gh-pages branch —
-# and never cancel one midway.
+# and never cancel one midway. `queue: max` also keeps every run that waits:
+# by default a newer one cancels it, and a push to main would drop a release's.
 concurrency:
   group: pages
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -100,7 +113,7 @@ jobs:
             git -C "$SITE" rm -rfq .
           fi
 
-      - name: Build the release line (and latest)
+      - name: Build the release line (and latest), or the beta
         if: steps.plan.outputs.publish == 'true'
         working-directory: ui/scarab-docs-ui
         env:
@@ -112,9 +125,9 @@ jobs:
           cp -R dist "$SITE/$VERSION"
           if [ "$LATEST" = true ]; then
             SCARAB_DOCS_BASE=/scarab-ci/ SCARAB_DOCS_VERSION="$VERSION" npm run build
-            # Replace the root build, keeping every line's folder + the manifest.
+            # Replace the root build, keeping every line's folder, the beta + the manifest.
             find "$SITE" -mindepth 1 -maxdepth 1 -regextype posix-extended \
-              ! -name .git ! -name versions.json ! -regex '.*/v[0-9]+\.[0-9]+' \
+              ! -name .git ! -name versions.json ! -name beta ! -regex '.*/v[0-9]+\.[0-9]+' \
               -exec rm -rf {} +
             cp -R dist/. "$SITE/"
           fi

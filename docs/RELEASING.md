@@ -124,7 +124,8 @@ The tag starts three workflows:
   requests. It fails when the section is missing. The clone and build
   libraries are released from github.com/scarab-ci/source and
   github.com/scarab-ci/image.
-- `docs.yml` publishes the docs for the `X.Y` line.
+- `docs.yml` publishes the docs for the `X.Y` line. Between releases it publishes the docs of main as **latest (beta)**
+  (`/scarab-ci/beta/`) when a merge changes them; the site opens on the highest release.
 
 To change the Release text afterwards, edit CHANGELOG.md on main and edit the
 Release by hand; a re-run of release.yml leaves an existing Release's text as

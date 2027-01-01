@@ -6,7 +6,8 @@
 //
 //   /scarab-ci/            the latest stable line (rebuilt at base /scarab-ci/)
 //   /scarab-ci/v0.2/       every line, latest included, at its own base
-//   /scarab-ci/versions.json   { latest, versions: [{ version, tag }] }
+//   /scarab-ci/beta/       main, with what no release has yet
+//   /scarab-ci/versions.json   { latest, versions: [{ version, tag }], beta }
 //
 // A patch tag replaces its line's folder; it only touches the root when it is
 // the highest stable tag overall, so a fix to an old line (or an rc) can never
@@ -14,10 +15,15 @@
 // old lines are never rebuilt but must still list newer ones.
 //
 // CLI (used by docs.yml; both print KEY=VALUE lines for $GITHUB_OUTPUT):
+//   <tag> is a release tag, or `main` for the beta.
 //   node scripts/docs-version.mjs plan <tag>        (all tags on stdin, one per line)
 //   node scripts/docs-version.mjs manifest <file> <tag> <latest:true|false>
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { BETA } from '../src/lib/docs-env.mjs';
+
+/** The branch whose docs are the beta. */
+const BETA_BRANCH = 'main';
 
 const STABLE = /^v(\d+)\.(\d+)\.(\d+)$/;
 
@@ -40,8 +46,10 @@ function cmp(a, b) {
  *   is not the newest in its line — re-running an old patch must not roll the
  *   line's folder back.
  * - `latest: true` only for the highest stable tag overall.
+ * - `main` publishes the beta, which is never `latest`.
  */
 export function plan(tag, allTags) {
+  if (tag === BETA_BRANCH) return { publish: true, version: BETA, latest: false };
   const v = parseStable(tag);
   if (!v) return { publish: false, reason: `${tag} is not a stable vX.Y.Z tag` };
   const stable = allTags.map(parseStable).filter(Boolean);
@@ -54,15 +62,18 @@ export function plan(tag, allTags) {
   return { publish: true, version, latest };
 }
 
-/** The manifest after publishing `tag`: its line upserted, sorted newest first. */
+/** The manifest after publishing `tag`: its line upserted, sorted newest first.
+ *  The beta is a flag beside the lines and not one of them, so an older tag's
+ *  copy of this script, which sorts the lines by tag, still reads the file. */
 export function updateManifest(manifest, tag, latest) {
+  if (tag === BETA_BRANCH) return { latest: '', versions: [], ...manifest, beta: true };
   const v = parseStable(tag);
   if (!v) throw new Error(`not a stable tag: ${tag}`);
   const version = `v${v[0]}.${v[1]}`;
   const versions = (manifest?.versions ?? []).filter((e) => e.version !== version);
   versions.push({ version, tag });
   versions.sort((a, b) => cmp(parseStable(b.tag), parseStable(a.tag)));
-  return { latest: latest ? version : (manifest?.latest ?? version), versions };
+  return { ...manifest, latest: latest ? version : manifest?.latest || version, versions };
 }
 
 /** The manifest at `file`, or null when there is none yet. Reads once rather

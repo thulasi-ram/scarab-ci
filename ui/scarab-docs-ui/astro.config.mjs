@@ -4,7 +4,7 @@ import starlight from '@astrojs/starlight';
 import starlightOpenAPI from 'starlight-openapi';
 import lucode from 'lucode-starlight';
 import { baseLinks } from './scripts/base-links.mjs';
-import { DOCS_BASE, DOCS_ROOT } from './src/lib/docs-env.mjs';
+import { BETA, DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from './src/lib/docs-env.mjs';
 
 // Scarab documentation site — ADR-0040.
 // - Operator-primary IA, published honestly (stubs are explicit).
@@ -13,7 +13,7 @@ import { DOCS_BASE, DOCS_ROOT } from './src/lib/docs-env.mjs';
 //   ../../docs by scripts/sync-content.mjs (a gitignored prebuild step — the
 //   canonical source stays in docs/; nothing is committed twice).
 // - GitHub Pages project subpath: base '/scarab-ci/' — or, for a release line's
-//   own copy, '/scarab-ci/vX.Y/' (SCARAB_DOCS_BASE; see scripts/docs-version.mjs
+//   own copy, '/scarab-ci/vX.Y/', and for main '/scarab-ci/beta/' (SCARAB_DOCS_BASE; see scripts/docs-version.mjs
 //   for how the versioned site is laid out).
 export default defineConfig({
   site: 'https://thulasi-ram.github.io',
@@ -46,6 +46,10 @@ export default defineConfig({
       head: [
         { tag: 'link', attrs: { rel: 'icon', href: `${DOCS_BASE}favicon.ico`, sizes: '32x32' } },
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: `${DOCS_BASE}apple-touch-icon.png` } },
+        // Search engines list the released docs, not the beta.
+        ...(DOCS_VERSION === BETA
+          ? [{ tag: /** @type {const} */ ('meta'), attrs: { name: 'robots', content: 'noindex' } }]
+          : []),
       ],
       // Docs versioning: the version dropdown rides in the header, the
       // "not the latest" notice in the banner (see the components for why

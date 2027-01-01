@@ -9,8 +9,14 @@ export const DOCS_ROOT = '/scarab-ci/';
 /** `/scarab-ci/` for the latest line, `/scarab-ci/v0.2/` for a line's own copy. */
 export const DOCS_BASE = process.env.SCARAB_DOCS_BASE || DOCS_ROOT;
 
-/** The release line this build documents (`v0.2`), or '' for a local build. */
+/** The name, and the folder, of the build of main. */
+export const BETA = 'beta';
+
+/** The release line this build documents (`v0.2`), `beta`, or '' for a local build. */
 export const DOCS_VERSION = process.env.SCARAB_DOCS_VERSION || '';
+
+/** What the version menu calls this build. */
+export const DOCS_LABEL = DOCS_VERSION === BETA ? 'latest (beta)' : DOCS_VERSION;
 
 if (!DOCS_BASE.startsWith(DOCS_ROOT) || !DOCS_BASE.endsWith('/')) {
   throw new Error(`SCARAB_DOCS_BASE=${DOCS_BASE} must be ${DOCS_ROOT} or a /-terminated path under it`);
