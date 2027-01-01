@@ -18,6 +18,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **A pipeline can name its category.** A top-level `display_category: Deploys` sets the heading it is listed under on the Run
+  pipeline page, and changes nothing else. Scarab 0.36 refuses a file that has the key, so upgrade every server before you add it.
+  [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#the-model-in-brief).
+
 ## [0.36.0] - 2027-01-01
 
 ### Breaking changes

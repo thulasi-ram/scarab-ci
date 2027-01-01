@@ -75,6 +75,19 @@ A top-level `retention_profile:` names one of the operator's
 [retention profiles](/scarab-ci/get-started/deploy-helm/#retention-profiles), which say how long the logs, artifacts
 and step outputs of the pipeline's runs are kept.
 
+A top-level `display_category:` names the heading the pipeline is listed under on the
+[Run pipeline page](/scarab-ci/usage/runs/#starting-a-run-by-hand):
+
+```yaml
+display_category: Deploys
+on:
+  manual: {}
+```
+
+It is 1 to 40 characters on one line. Pipelines with the same category are listed together, and one without a category is under
+"Other". It is for display only: who may run the pipeline, its gates and the policies that apply stay the same. Only a pipeline
+can set it; a library that does is refused.
+
 The rest of this page goes through each part: triggers and inputs, the step shape, wiring and
 reuse, deploys, and the operational settings.
 

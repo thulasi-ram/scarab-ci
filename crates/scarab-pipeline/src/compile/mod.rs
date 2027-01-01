@@ -24,8 +24,8 @@ use crate::compile::matrix::{
 };
 use crate::diagnostic::PipelineError;
 use crate::ir::{
-    requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
-    IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_IDENTITY_TARGETS,
+    checked_display_category, requires_refusal, upstream_follows, PipelineIr, PipelineKind,
+    Triggers, IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_IDENTITY_TARGETS,
     IR_VERSION_INSTANCES, IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS,
     IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED, IR_VERSION_SECRET_INPUTS,
     IR_VERSION_SECRET_MODIFIER, IR_VERSION_SKIP_WHEN,
@@ -368,6 +368,15 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .map_err(PipelineError::Validation)?;
 
     let mut diagnostics = Vec::new();
+    // Checked here and then left out of the compiled IR: it is no fact of a
+    // Run, and a server that predates it can still read the Run.
+    if let Some(Err(why)) = authored
+        .display_category
+        .as_deref()
+        .map(checked_display_category)
+    {
+        diagnostics.push(why);
+    }
     let mut expanded: Vec<StepSpec> = Vec::new();
     // authored step id -> the concrete instance ids it expanded into.
     let mut instances: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -523,6 +532,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         requires: None,
         permissions: None,
         name: authored.name,
+        display_category: None,
         triggers: authored.triggers,
         concurrency: authored.concurrency,
         environment: authored.environment,
@@ -1144,22 +1154,41 @@ pub fn check_installed_library(
     }
 }
 
-/// A lightweight, `on:`-only read of an authored pipeline (ADR-0043 catalog).
-/// Parses **just the trigger block** — no `invoke:` pre-fetch, no matrix
-/// expansion, no full compile — so the manual-dispatch catalog can list what a
-/// ref exposes cheaply, deferring the (lib-prefetch + compile) cost to the
-/// on-selection [`compile_yaml_with_libs`] interface read. The pipeline→trigger
-/// mapping is thus knowable from a single file read: a catalog entry reports
-/// `manual`/`api` from `triggers.0.contains_key(..)`. A malformed file surfaces
-/// as [`PipelineError::Parse`], which the caller marks per-file rather than
+/// What a list of a repository's pipelines needs of one file ([`catalog_of`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CatalogFacts {
+    pub triggers: Triggers,
+    /// Its `name:`, if it sets one.
+    pub name: Option<String>,
+    /// Its `display_category:`, if it sets one the compile accepts.
+    pub display_category: Option<String>,
+}
+
+/// A lightweight read of an authored pipeline (ADR-0043 catalog). Parses
+/// **just the trigger block and the two names a list shows** — no `invoke:`
+/// pre-fetch, no matrix expansion, no full compile — so the manual-dispatch
+/// catalog can list what a ref exposes cheaply, deferring the (lib-prefetch +
+/// compile) cost to the on-selection [`compile_yaml_with_libs`] interface
+/// read. The pipeline→trigger mapping is thus knowable from a single file
+/// read: a catalog entry reports `manual`/`api` from
+/// `triggers.0.contains_key(..)`. A malformed file surfaces as
+/// [`PipelineError::Parse`], which the caller marks per-file rather than
 /// failing the whole listing.
-pub fn triggers_of(yaml: &str) -> Result<Triggers, PipelineError> {
-    /// Only the `on:` block; every other field (`steps`, `interface`, …) is
-    /// ignored, so this never needs the libraries a full compile would.
+///
+/// A `name:` or `display_category:` that cannot be used is left out, not an
+/// error: the compile reports it, and until then the pipeline stays in the
+/// list.
+pub fn catalog_of(yaml: &str) -> Result<CatalogFacts, PipelineError> {
+    /// Every other field (`steps`, `interface`, …) is ignored, so this never
+    /// needs the libraries a full compile would.
     #[derive(Deserialize)]
-    struct ShallowOn {
+    struct Shallow {
         #[serde(default, rename = "on")]
         on: Triggers,
+        #[serde(default)]
+        name: Option<serde_json::Value>,
+        #[serde(default)]
+        display_category: Option<serde_json::Value>,
     }
     if yaml.len() > MAX_SOURCE_BYTES {
         return Err(PipelineError::Validation(vec![source_too_large(
@@ -1167,7 +1196,25 @@ pub fn triggers_of(yaml: &str) -> Result<Triggers, PipelineError> {
             yaml.len(),
         )]));
     }
-    scarab_yaml::from_str::<ShallowOn>(yaml)
-        .map(|s| s.on)
-        .map_err(|e| PipelineError::Parse(e.to_string()))
+    let read =
+        scarab_yaml::from_str::<Shallow>(yaml).map_err(|e| PipelineError::Parse(e.to_string()))?;
+    Ok(CatalogFacts {
+        triggers: read.on,
+        name: read
+            .name
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        display_category: read
+            .display_category
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .and_then(|c| checked_display_category(c).ok())
+            .map(str::to_string),
+    })
+}
+
+/// The `on:` block of an authored pipeline, read as [`catalog_of`] reads it.
+pub fn triggers_of(yaml: &str) -> Result<Triggers, PipelineError> {
+    catalog_of(yaml).map(|c| c.triggers)
 }

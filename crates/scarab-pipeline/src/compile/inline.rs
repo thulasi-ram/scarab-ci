@@ -635,6 +635,7 @@ fn inline_level(
             ("services", !lib.services.is_empty()),
             ("budget", lib.budget.is_some()),
             ("retention_profile", lib.retention_profile.is_some()),
+            ("display_category", lib.display_category.is_some()),
         ] {
             if set {
                 diagnostics.push(format!(

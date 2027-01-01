@@ -66,10 +66,10 @@ pub use compile::permissions::{
 };
 pub use compile::secret_inputs::old_secret_declarations;
 pub use compile::{
-    check_installed_library, compile_with_libraries, compile_yaml, compile_yaml_with_libs,
-    cron_schedules_of, invoke_refs, is_library, triggers_of, unresolved_library_stubs,
-    unresolved_plugin_gate_stubs, upstream_pipeline_of, InstalledLibrary, Libraries,
-    MAX_LIBRARY_SOURCE_BYTES,
+    catalog_of, check_installed_library, compile_with_libraries, compile_yaml,
+    compile_yaml_with_libs, cron_schedules_of, invoke_refs, is_library, triggers_of,
+    unresolved_library_stubs, unresolved_plugin_gate_stubs, upstream_pipeline_of, CatalogFacts,
+    InstalledLibrary, Libraries, MAX_LIBRARY_SOURCE_BYTES,
 };
 pub use diagnostic::PipelineError;
 pub use ir::{

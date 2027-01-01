@@ -1,7 +1,7 @@
 //! Triggers: event kinds, predicates, cron schedules and upstream pipelines.
 
 use super::{compile, errors, guarded_off};
-use crate::compile::{cron_schedules_of, triggers_of, upstream_pipeline_of};
+use crate::compile::{catalog_of, cron_schedules_of, triggers_of, upstream_pipeline_of};
 use crate::ir::{cron_schedules, PipelineIr};
 use crate::when::{changed_paths_unapplied, matches_trigger, reads_changed_paths};
 use serde_json::json;
@@ -106,6 +106,30 @@ fn the_catalog_marks_an_empty_or_comment_only_file_unreadable() {
         }
     }
     assert!(triggers_of("on: { push: {} }\n").is_ok());
+}
+
+/// The list of pipelines reads a file without compiling it. Kills: an
+/// unusable `display_category` or `name` taking the pipeline, or its
+/// triggers, out of the list; and showing an unchecked category.
+#[test]
+fn the_catalog_reads_the_category_and_leaves_out_one_it_cannot_use() {
+    let read =
+        catalog_of("name: Ship it\ndisplay_category: \" Deploys \"\non: { manual: {} }\n").unwrap();
+    assert_eq!(read.name.as_deref(), Some("Ship it"));
+    assert_eq!(read.display_category.as_deref(), Some("Deploys"));
+    for bad in [
+        "[a, b]".to_string(),
+        "3".into(),
+        "\"\"".into(),
+        "x".repeat(41),
+    ] {
+        let read = catalog_of(&format!(
+            "display_category: {bad}\non: {{ manual: {{}} }}\n"
+        ))
+        .unwrap_or_else(|e| panic!("{bad}: {e}"));
+        assert_eq!(read.display_category, None, "{bad}");
+        assert!(read.triggers.0.contains_key("manual"), "{bad}");
+    }
 }
 
 #[test]
