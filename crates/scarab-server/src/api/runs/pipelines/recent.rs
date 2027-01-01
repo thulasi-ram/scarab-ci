@@ -202,7 +202,7 @@ mod tests {
     /// counted; and a duration "usual" from two Runs.
     #[test]
     fn the_usual_duration_is_the_median_of_three_or_more_that_succeeded() {
-        let run = |status, took| PipelineRecentRun {
+        let run = |status, took: i64| PipelineRecentRun {
             run: RunId("r".into()),
             run_number: None,
             status,
