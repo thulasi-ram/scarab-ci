@@ -22,7 +22,7 @@ so a released chart's default `image.tag` (its `appVersion`) always exists:
 
 ```sh
 helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
-  --version 0.36.0 --namespace scarab --create-namespace -f values.yaml
+  --version 0.37.0 --namespace scarab --create-namespace -f values.yaml
 ```
 
 The images and the chart are signed by that workflow. The installation docs

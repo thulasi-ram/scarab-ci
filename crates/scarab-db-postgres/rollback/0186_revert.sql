@@ -12,7 +12,8 @@
 --
 -- What is lost: every service account with its roles. Their tokens are
 -- revoked, as are the API tokens people made for an agent: an older server
--- refuses both kinds. The Principals stay, so no name is given out again.
+-- refuses both kinds. The Principals stay, so no name is given out again; a
+-- later upgrade takes them for people, though nobody can sign in as one.
 --
 -- To go back further, run 0185_revert.sql next, then the scripts it names.
 
