@@ -286,6 +286,12 @@ mod tests {
         assert_eq!(bound_role_in(&bound, &project("acme", "api")), None);
         assert_eq!(bound_role_in(&bound, &project("globex", "web")), None);
         assert_eq!(bound_role_in(&bound, &Scope::Org("acme".into())), None);
+
+        let whole_org = account(&[(None, Role::Viewer)]).bound_roles();
+        for reached in [project("acme", "api"), Scope::Org("acme".into())] {
+            assert_eq!(bound_role_in(&whole_org, &reached), Some(Role::Viewer));
+        }
+        assert_eq!(bound_role_in(&whole_org, &project("globex", "web")), None);
     }
 
     #[test]
