@@ -38,6 +38,7 @@ mod forge;
 mod identity;
 mod object_store;
 mod pg_cut;
+mod rbac;
 mod secrets;
 
 pub use clock::FakeClock;
@@ -45,9 +46,9 @@ pub use db::{seed_log_row, DbHook, InMemoryDb};
 pub use executor::{FakeExecutor, LaunchHook};
 pub use forge::{fake_commit_sha, FakeForge, ForgeGate, HeldStatus, RegisteredHook, TeamAnswer};
 pub use identity::{
-    FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemoryRbac,
-    InMemorySessions, SeedRoles,
+    FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemorySessions,
 };
 pub use object_store::InMemoryObjectStore;
 pub use pg_cut::PgCut;
+pub use rbac::{InMemoryRbac, SeedRoles};
 pub use secrets::FakeSecrets;

@@ -1,5 +1,3 @@
-mod all_orgs_roles;
-mod binding_project_case;
 mod identity_links;
 mod left_org;
 mod login;
@@ -8,7 +6,7 @@ mod org_members;
 mod org_visitors;
 mod rbac;
 mod redteam_open_bugs;
-mod sign_in_reads;
+mod roles;
 mod sign_ins;
 mod step_up;
 mod tokens;

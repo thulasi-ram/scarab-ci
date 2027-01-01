@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::step_up::routes::concrete;
+use crate::auth::step_up::routes::concrete;
 use crate::step_up_harness::*;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, Timestamp};

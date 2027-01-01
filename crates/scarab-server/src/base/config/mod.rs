@@ -127,7 +127,6 @@ mod oauth;
 mod plugins;
 mod report;
 mod sandbox_notice;
-mod sign_in_reads;
 mod stores;
 
 pub use cli::{
@@ -147,10 +146,9 @@ pub use error::ConfigError;
 pub use event_webhook::{EventWebhook, SigningKey};
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
-pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
+pub use oauth::{OAuthConfig, OAuthServerConfig, SignInReads, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
-pub use sign_in_reads::SignInReads;
 pub use stores::{
     BlobAuthzMode, DepotExpiry, ResultsEgressConfig, RunExpiry, S3Config, StoreConfig,
     WorkspaceServiceConfig, DEFAULT_RUN_RETENTION_DAYS, DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
