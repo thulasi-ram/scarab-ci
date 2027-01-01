@@ -724,6 +724,15 @@ impl ChartItemStore for PostgresDb {
                 approver.name
             )));
         }
+        crate::identity::access::refuse_removed(&mut tx, &[principal])
+            .await
+            .map_err(|e| match e {
+                scarab_identity::IdentityError::AccessRemoved => ChartItemError::Conflict(format!(
+                    "access to this Scarab was removed for `{}`; an owner can restore it",
+                    approver.name
+                )),
+                e => ChartItemError::Store(e.to_string()),
+            })?;
         let people: Vec<String> = record
             .approvers
             .iter()

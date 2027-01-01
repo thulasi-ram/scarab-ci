@@ -14,6 +14,7 @@
 //! org and was kept on the Environment's approver list does not count; one
 //! given again after that is judged by the Write rule alone, at the
 //! approval and at the timer release (pre-release verification 0.14.0 F4).
+//! An approval of a person whose access was removed never counts.
 
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub(crate) enum Uncounted {
     /// The approver left the org after approving, and stays on the
     /// approver list only so the list is not emptied or lowered.
     LeftOrg,
+    /// An install-wide Owner removed the approver's access.
+    Removed,
 }
 
 /// The stores an approver's standing is read from.
@@ -126,6 +129,9 @@ impl UncountedApproval {
                 "the approval of `{handle}` does not count: `{handle}` left the org `{org}` after \
                  approving"
             ),
+            Uncounted::Removed => format!(
+                "the approval of `{handle}` does not count: their access to this Scarab was removed"
+            ),
         }
     }
 }
@@ -148,6 +154,7 @@ impl ApproverStanding<'_> {
             current.iter().map(String::as_str),
         )
         .await;
+        let removed = self.removed(&current).await?;
         let mut out: Vec<UncountedApproval> = Vec::new();
         for by in &current {
             let approver = people.id(by);
@@ -168,7 +175,11 @@ impl ApproverStanding<'_> {
                     _ => None,
                 })
                 .unwrap_or(i64::MIN);
-            let why = if self
+            // Before the rule on owners entries, one of which passes anybody
+            // when it names an email.
+            let why = if removed.contains(&approver) {
+                Some(Uncounted::Removed)
+            } else if self
                 .left_org_after(org, environment, &approver, approved_at)
                 .await?
             {
@@ -183,6 +194,22 @@ impl ApproverStanding<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The ids among `approvers` of people whose access was removed.
+    async fn removed(&self, approvers: &[String]) -> Result<Vec<String>, String> {
+        let Some(store) = self.identities.filter(|_| !approvers.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let people = store
+            .lookup_many(approvers)
+            .await
+            .map_err(|e| format!("identities: {e}"))?;
+        Ok(people
+            .into_iter()
+            .filter(|p| p.removed_at.is_some())
+            .map(|p| p.id)
+            .collect())
     }
 
     /// Whether `approver` holds Write or higher on `org/project` now.

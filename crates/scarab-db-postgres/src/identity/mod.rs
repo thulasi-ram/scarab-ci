@@ -4,6 +4,8 @@
 
 /// Ending a person's access to the whole install, and giving it back.
 pub(crate) mod access;
+/// Who has access to what, for an access review.
+pub(crate) mod access_review;
 /// Deletes the sessions and the API tokens that ended, and old mint keys.
 mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
@@ -281,7 +283,8 @@ fn api_token_from_row(r: &sqlx::postgres::PgRow) -> Option<scarab_identity::ApiT
 const MAX_PRINCIPAL_SUFFIX: u32 = 10_000;
 
 /// The columns [`principal_from_row`] reads.
-const PRINCIPAL_COLS: &str = "id, handle, display_name, created_at, claimed_at, merged_into, kind, \
+const PRINCIPAL_COLS: &str =
+    "id, handle, display_name, created_at, claimed_at, merged_into, kind, \
                               removed_at";
 
 fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRecord {
@@ -952,7 +955,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
                         from_handle,
                     });
                 }
-                let removed_passkeys = 
+                let removed_passkeys =
                     merge_principal(&mut tx, &from, principal, &orgs, now_ms).await?;
                 // The DELETE removed a passkey the check did not see (enrolled
                 // in between): the decision above was made without it, so

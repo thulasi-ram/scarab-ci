@@ -58,6 +58,8 @@ pub(crate) struct PluginState {
     /// What a gate release checks: the Environment and library yanks.
     pub(crate) environment_governance: Option<Arc<dyn EnvironmentGovernanceStore>>,
     pub(crate) libraries: Option<Arc<dyn LibraryStore>>,
+    /// The longest a connected app lasts, as an API token does.
+    pub(crate) credential_limits: crate::base::config::CredentialLimits,
     /// Scarab's public base URL.
     pub(crate) public_url: String,
     /// The UI's base URL without a trailing slash.

@@ -1,5 +1,6 @@
 //! Sign-in, identities, roles and API tokens.
 
+pub mod access_review;
 pub mod all_orgs;
 pub mod end_sessions;
 pub mod identities;
@@ -7,6 +8,7 @@ pub mod login;
 pub mod me;
 pub mod members;
 pub(crate) mod org_people;
+pub mod person_access;
 pub mod rbac;
 pub mod service_accounts;
 pub mod session;

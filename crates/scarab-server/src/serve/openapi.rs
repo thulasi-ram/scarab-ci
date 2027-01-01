@@ -184,6 +184,8 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("bindings")
         || path.starts_with("/v1/all-orgs-roles")
         || path.contains("/principals")
+        || path == "/v1/removed-people"
+        || path == "/v1/access-review"
         || path.contains("/members/")
         || path.ends_with("/members")
         || path.ends_with("/visitors")
@@ -707,6 +709,11 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::end_sessions::end_my_other_sessions,
         api::auth::all_orgs::put_all_orgs_role,
         api::auth::all_orgs::delete_all_orgs_role,
+        api::auth::access_review::access_review,
+        api::auth::person_access::person_access,
+        api::auth::person_access::remove_person,
+        api::auth::person_access::restore_person,
+        api::auth::person_access::removed_people,
         api::step_up::events::org_security_events,
         api::step_up::events::org_security_summary,
         api::step_up::admin::reset_member_passkeys
@@ -1050,6 +1057,13 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::sign_ins::SignInsResponse,
         api::auth::end_sessions::SessionsEndedDto,
         api::auth::all_orgs::PutAllOrgsRoleRequest,
+        api::auth::access_review::AccessReviewDto,
+        api::auth::access_review::AccessReviewRow,
+        api::auth::person_access::PersonAccessDto,
+        api::auth::person_access::HeldRoleDto,
+        api::auth::person_access::NamedInDto,
+        api::auth::person_access::AccessRemovedDto,
+        api::auth::person_access::RemovedPersonDto,
         api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto
     ))

@@ -45,6 +45,8 @@ pub struct AboutDto {
     /// client that lost the answer to a start may send the same request
     /// again. Always `true`; a server from before it has no such field.
     pub idempotent_starts: bool,
+    /// The most days a new API token may last.
+    pub max_token_days: u32,
 }
 
 /// **This server's version and how it runs**: the web UI's About page. Any
@@ -78,6 +80,7 @@ pub(crate) async fn about(
         github_app,
         plugins: st.plugins.is_some(),
         idempotent_starts: true,
+        max_token_days: st.credential_limits.token_days,
     }))
 }
 

@@ -2,6 +2,7 @@
 
 mod all_orgs;
 mod libraries;
+mod person_access;
 mod policies;
 mod reads;
 mod repairs;
@@ -9,6 +10,7 @@ mod sessions;
 
 pub use all_orgs::*;
 pub use libraries::*;
+pub use person_access::*;
 pub use policies::*;
 pub use reads::*;
 pub use repairs::*;
@@ -1694,7 +1696,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 154] = [
+pub static ALL: [&Op; 157] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1704,6 +1706,7 @@ pub static ALL: [&Op; 154] = [
     &RUN_ARTIFACTS_READ,
     &RUN_FILES_READ,
     &ACCESS_READ,
+    &ACCESS_REVIEW_READ,
     &SECURITY_READ,
     &SECRET_NAMES_READ,
     &SETTINGS_READ,
@@ -1732,6 +1735,8 @@ pub static ALL: [&Op; 154] = [
     &SESSIONS_END_OWN,
     &ALL_ORGS_ROLE_GRANT,
     &ALL_ORGS_ROLE_REVOKE,
+    &PERSON_REMOVE,
+    &PERSON_RESTORE,
     &RUN_CANCEL,
     &GATE_REJECT,
     &PRIVILEGE_GRANT_DELETE,

@@ -248,6 +248,9 @@ pub async fn wire_login(
     // seeded there, their place on its Environments' approver lists and
     // their API tokens scoped to it (flow audit 0.14.0 M9).
     let left_org = Arc::new(crate::oauth::LeftOrg::new(pg.clone()));
+    // An install-wide Owner removes a person, and the owners list brings one
+    // back (ADR-0111 §3).
+    let person_access = Arc::new(crate::oauth::PersonAccess::new(pg.clone()));
     // Every sign-in is pinned to a Principal by the provider's immutable id
     // (ADR-0069), so a recycled login can never inherit someone's grants.
     let providers: Vec<_> = config
@@ -261,13 +264,14 @@ pub async fn wire_login(
                     // A forge's sign-in records the orgs the person
                     // belongs to there (git-bug 205c39b).
                     .with_forge_org_memberships(pg.clone(), registry_forge.clone())
-                    .with_left_org(left_org.clone()),
+                    .with_left_org(left_org.clone())
+                    .with_person_access(person_access.clone()),
             )
         })
         .collect();
-    // A forge host with more than 5 GitHub org connections has its orgs'
-    // members listed in the background instead of asked at each sign-in
-    // (git-bug 14e1dd0): one replica, under its own lease.
+    // The orgs on every forge host reached through a GitHub App have their
+    // members listed in the background, which finds who left (git-bug
+    // 14e1dd0, ADR-0111 §4): one replica, under its own lease.
     if config.role.runs_driver() {
         crate::oauth::OrgMemberListing::new(
             pg.clone(),
@@ -353,7 +357,17 @@ pub async fn wire_login(
         "login: what a person who signs in can read without a role (everyone: every org; \
          roles: nothing; scarab.oauth.signInReads)"
     );
-    state = state.with_sign_in_reads(config.sign_in_reads);
+    tracing::info!(
+        token_days = config.credential_limits.token_days,
+        session_hours = config.credential_limits.session_hours,
+        "login: the longest a new token and a new session last (scarab.tokens.maxDays, \
+         scarab.sessions.maxHours)"
+    );
+    person_access.warn_still_named().await;
+    state = state
+        .with_sign_in_reads(config.sign_in_reads)
+        .with_person_access(person_access)
+        .with_credential_limits(config.credential_limits);
     state = state
         // Scoped RBAC (ADR-0049 C2): per-request role-in-Org/Project from
         // the native bindings in Postgres.

@@ -27,7 +27,9 @@ async fn insert(tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Resul
 
 /// [`insert`], in a transaction whose lock timeout is set.
 pub(super) async fn append(
-    tx: &mut Transaction<'_, Postgres>, row: &SignInRecord) -> Result<(), sqlx::Error> {
+    tx: &mut Transaction<'_, Postgres>,
+    row: &SignInRecord,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sign_ins
              (at, kind, principal_id, provider, login_kind, reason, count, session_hash,

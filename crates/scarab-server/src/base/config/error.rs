@@ -150,6 +150,18 @@ pub enum ConfigError {
     InvalidSignInReads(String),
 
     #[error(
+        "{env}=`{got}` is not a value (chart `{chart}`): want a whole number of {unit} from 1 \
+         to {max}."
+    )]
+    InvalidCredentialLimit {
+        env: &'static str,
+        chart: &'static str,
+        unit: &'static str,
+        max: u32,
+        got: String,
+    },
+
+    #[error(
         "step-up is enforced (ADR-0073) but the UI URL `{0}` (SCARAB_UI_URL, default \
          SCARAB_PUBLIC_URL) cannot be a WebAuthn relying party: passkeys need an https \
          origin (plain http only on localhost / 127.0.0.1 / ::1). Set SCARAB_UI_URL, or \

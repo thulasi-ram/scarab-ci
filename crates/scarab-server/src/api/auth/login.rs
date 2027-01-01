@@ -77,8 +77,50 @@ async fn refused_exchange(
     login_kind: LoginKind,
 ) -> ApiError {
     record_refused(st, SignInRefusal::of(error), provider, login_kind).await;
+    match error {
+        IdentityError::AccessRemoved => ApiError::Denied(ACCESS_REMOVED.into()),
+        _ => ApiError::Unauthorized,
+    }
+}
+
+/// What a person whose access was removed is told. They proved who they are, so
+/// it tells nobody else anything.
+const ACCESS_REMOVED: &str = "Your access to this Scarab was removed. Ask an Owner.";
+
+/// The answer when the session of somebody who got through the exchange was not
+/// stored: their access was removed in between, or the store failed.
+async fn not_started(
+    st: &AppState,
+    error: IdentityError,
+    provider: Option<&str>,
+    login_kind: LoginKind,
+) -> ApiError {
+    if matches!(error, IdentityError::AccessRemoved) {
+        return refused_exchange(st, &error, provider, login_kind).await;
+    }
+    tracing::warn!(%error, "sign-in: could not store the new session");
     ApiError::Unauthorized
 }
+
+/// `refused` for a browser on its way back from the provider: whoever was
+/// removed lands on the sign-in page, which says so.
+fn refused_in_browser(refused: ApiError) -> Result<Response, ApiError> {
+    if !matches!(&refused, ApiError::Denied(said) if said == ACCESS_REMOVED) {
+        return Err(refused);
+    }
+    Ok((
+        StatusCode::FOUND,
+        [
+            (axum::http::header::LOCATION, "/?sign_in=access_removed"),
+            (axum::http::header::SET_COOKIE, SPENT_STATE_COOKIE),
+        ],
+    )
+        .into_response())
+}
+
+/// Clears the one-shot state cookie of a login.
+const SPENT_STATE_COOKIE: &str =
+    "scarab_oauth_state=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0";
 
 /// The provider `named` signs people in through ([`AppState::sign_in_provider`]).
 /// Naming a link-only one is a refused sign-in.
@@ -98,7 +140,7 @@ async fn provider_to_sign_in_with<'s>(
 /// Exchange an OAuth/OIDC credential for a Scarab session (ADR-0010, 0032):
 /// authenticate to a forge-agnostic [`Principal`], mint a server-side
 /// [`Session`], and return its id (also set as an httpOnly cookie).
-#[utoipa::path(post, path = "/v1/auth/login", summary = "Exchange an OAuth credential for a session (API/CLI)", responses((status = 200, body = LoginResponse), (status = 401, description = "bad credential"), (status = 404, description = "login not configured")))]
+#[utoipa::path(post, path = "/v1/auth/login", summary = "Exchange an OAuth credential for a session (API/CLI)", responses((status = 200, body = LoginResponse), (status = 401, description = "bad credential"), (status = 403, description = "the person's access to this Scarab was removed"), (status = 404, description = "login not configured")))]
 pub(crate) async fn login(
     State(st): State<AppState>,
     Json(req): Json<LoginRequest>,
@@ -139,11 +181,15 @@ pub(crate) async fn login(
     let now = st.clock.now().await.0;
     // An API/CLI exchange: never a fresh browser login (ADR-0073 §2), even
     // though it also sets the browser cookies.
-    let (session, csrf) = mint_session(principal.clone(), now, LoginKind::Api);
-    sessions
-        .put(&session, provider)
-        .await
-        .map_err(|_| ApiError::Unauthorized)?;
+    let (session, csrf) = mint_session(
+        principal.clone(),
+        now,
+        LoginKind::Api,
+        st.credential_limits.session_ms(),
+    );
+    if let Err(e) = sessions.put(&session, provider).await {
+        return Err(not_started(&st, e, provider, LoginKind::Api).await);
+    }
 
     let mut resp = (
         StatusCode::OK,
@@ -214,7 +260,7 @@ pub(crate) async fn oauth_login_redirect(
 /// `GET /v1/auth/callback?code&state` (ADR-0049): finish the browser OAuth
 /// flow — verify the `state` echo against the cookie, exchange the code for a
 /// [`Principal`], mint the PG session + CSRF token, and land on `/`.
-#[utoipa::path(get, path = "/v1/auth/callback", summary = "Finish the browser OAuth flow", responses((status = 302, description = "session + CSRF cookies set; redirect to the login's `next`, else /"), (status = 401, description = "state mismatch or bad code")))]
+#[utoipa::path(get, path = "/v1/auth/callback", summary = "Finish the browser OAuth flow", responses((status = 302, description = "session + CSRF cookies set; redirect to the login's `next`, else /. A person whose access was removed gets no session and is sent to `/?sign_in=access_removed`"), (status = 401, description = "state mismatch or bad code")))]
 pub(crate) async fn oauth_callback(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -276,16 +322,22 @@ pub(crate) async fn oauth_callback(
         Ok(principal) => principal,
         Err(e) => {
             tracing::warn!(provider = %flow.provider, error = %e, "OAuth callback: code exchange failed");
-            return Err(refused_exchange(&st, &e, provider, LoginKind::Browser).await);
+            let refused = refused_exchange(&st, &e, provider, LoginKind::Browser).await;
+            return refused_in_browser(refused);
         }
     };
     let principal = signed_in(&st, principal);
     let now = st.clock.now().await.0;
-    let (session, csrf) = mint_session(principal, now, LoginKind::Browser);
-    sessions.put(&session, provider).await.map_err(|e| {
-        tracing::warn!(error = %e, "OAuth callback: could not store the new session");
-        ApiError::Unauthorized
-    })?;
+    let (session, csrf) = mint_session(
+        principal,
+        now,
+        LoginKind::Browser,
+        st.credential_limits.session_ms(),
+    );
+    if let Err(e) = sessions.put(&session, provider).await {
+        let refused = not_started(&st, e, provider, LoginKind::Browser).await;
+        return refused_in_browser(refused);
+    }
 
     // Land where the login was started for (`?next=` on `GET
     // /v1/auth/login`, validated twice: when set and here), else `/`.
@@ -301,11 +353,10 @@ pub(crate) async fn oauth_callback(
     }
     set_session_cookies(resp.headers_mut(), &session, &csrf);
     // The one-shot state cookie is spent.
-    if let Ok(v) = axum::http::HeaderValue::from_str(
-        "scarab_oauth_state=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0",
-    ) {
-        resp.headers_mut().append(axum::http::header::SET_COOKIE, v);
-    }
+    resp.headers_mut().append(
+        axum::http::header::SET_COOKIE,
+        axum::http::HeaderValue::from_static(SPENT_STATE_COOKIE),
+    );
     Ok(resp)
 }
 

@@ -35,7 +35,7 @@ const NAMES: &str = "WITH RECURSIVE folded(id) AS (
 /// Refuse with [`IdentityError::AccessRemoved`] when any of `principals` was
 /// removed, and hold off a removal of each until the transaction ends. An id
 /// with no record is nobody's that could have been removed.
-pub(super) async fn refuse_removed(
+pub(crate) async fn refuse_removed(
     conn: &mut PgConnection,
     principals: &[&str],
 ) -> Result<(), IdentityError> {
@@ -482,12 +482,13 @@ async fn end_everything(
         ended.tokens += 1;
         ended.orgs.entry(org).or_default().tokens += 1;
     }
-    ended.all_orgs_role =
-        sqlx::query_scalar("DELETE FROM all_orgs_roles WHERE principal_id = ANY($1) RETURNING role")
-            .bind(names)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(identity_err)?;
+    ended.all_orgs_role = sqlx::query_scalar(
+        "DELETE FROM all_orgs_roles WHERE principal_id = ANY($1) RETURNING role",
+    )
+    .bind(names)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(identity_err)?;
     let roles: Vec<String> = sqlx::query_scalar(
         "DELETE FROM rbac_bindings WHERE subject = ANY($1) AND role IS NOT NULL RETURNING org",
     )

@@ -174,6 +174,12 @@ impl From<scarab_identity::IdentityError> for ApiError {
             scarab_identity::IdentityError::Issuance(_) => {
                 ApiError::Db(DbError::Other(e.to_string()))
             }
+            // The store saw a removal that came after the handler looked.
+            scarab_identity::IdentityError::AccessRemoved => ApiError::Conflict(
+                "the access of the person this names was removed from this Scarab; an owner can \
+                 restore it"
+                    .into(),
+            ),
             refused => ApiError::BadRequest(refused.to_string()),
         }
     }
