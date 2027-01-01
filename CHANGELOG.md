@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.36.0] - 2027-01-01
+
 ### Breaking changes
 
 - **`type: secret` is now `secret: true`.** A Pipeline file with `type: secret` no longer compiles; the message has the line to
@@ -38,10 +40,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A secret input can be a file or a number.** Put `secret: true` on an input of `type: file` or `type: number`. A certificate
   is given as a file with any bytes, only to the Steps that name it, and nobody can download it.
-  [A secret typed when a Run starts](/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts).
+  [A secret typed when a Run starts](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts).
 - **Libraries and plugin gates take secret inputs.** They declare one with `secret: true`, and the Pipeline passes its own in `with:`.
   The Run form says which library or plugin gets the value.
-  [In a library or a plugin gate](/scarab-ci/usage/secrets/#in-a-library-or-a-plugin-gate).
+  [In a library or a plugin gate](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#in-a-library-or-a-plugin-gate).
 
 ## [0.35.0] - 2026-12-31
 
@@ -6521,7 +6523,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.1...v0.33.0
