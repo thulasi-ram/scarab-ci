@@ -346,7 +346,7 @@ export const apiTokens: components["schemas"]["ApiTokenDto"][] = [
     last_used_at: ago(52 * min),
     use_count: 9_870,
     revoked_at: null,
-    kind: "issued",
+    kind: "agent",
   },
   {
     id: "7d5b0e13-9c44-4a27-8e61-0f3d2c8a55b7",
@@ -366,7 +366,7 @@ export const apiTokens: components["schemas"]["ApiTokenDto"][] = [
   },
 ];
 
-type MockToken = components["schemas"]["ApiTokenDto"];
+export type MockToken = components["schemas"]["ApiTokenDto"];
 let mintedTokens = 0;
 
 // The `Idempotency-Key` of each mint is in `window.__scarabMockMintKeys`, and
@@ -389,6 +389,7 @@ export function mintMockToken(body: string, key: string, pathOrg?: string): Resp
     project?: string;
     role?: string;
     expires_in_days?: number;
+    used_by?: "me" | "agent";
     operations?: string[] | null;
   };
   mintedTokens += 1;
@@ -406,7 +407,7 @@ export function mintMockToken(body: string, key: string, pathOrg?: string): Resp
     last_used_at: null,
     use_count: 0,
     revoked_at: null,
-    kind: "issued",
+    kind: req.used_by === "agent" ? "agent" : "issued",
     operations: req.operations ?? null,
   };
   apiTokens.unshift(record);

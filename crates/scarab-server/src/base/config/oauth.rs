@@ -477,6 +477,14 @@ pub(super) fn oauth_providers(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
+    // Only a person owns an install, and no provider can have this id.
+    let service = format!("{}:", scarab_identity::SERVICE_ACCOUNT_HANDLE_PROVIDER);
+    if let Some(o) = owners.iter().find(|o| o.starts_with(&service)) {
+        return Err(bad(format!(
+            "SCARAB_OAUTH_OWNERS entry `{o}` names a service account; only a person can be an \
+             owner"
+        )));
+    }
     // An email entry matches only at sign-in, which a link-only provider
     // never does: such an entry would quietly grant nothing. An entry naming
     // a Principal handle (`github:alice`) still means that person. An OIDC

@@ -133,8 +133,8 @@ so an org that wants no service account near `prod` can refuse it there. A Rerun
 Scarab can tell a connected app from a person. It cannot tell who holds an API token, so an agent with Alice's token can give secret inputs as
 Alice. Creating an API token now asks **who uses it**: "Me", or "An agent or a service, for me". The second has the limits of §5: it is still Alice's
 and has at most her access. Runs and changes made with it record the choice, and Fork Run approval counts such a Run as started by an agent. The choice
-cannot be changed later. Tokens that exist stay as they are. A request that does not answer the question is refused, so a script or an older CLI that
-creates tokens has to be changed.
+cannot be changed later. Tokens that exist stay as they are. A request that does not answer the question is refused, so a script that
+creates tokens through the API has to be changed.
 
 ## Not decided here
 
@@ -153,8 +153,9 @@ and what a wrong claim would let in.
 - A channel agent with access to the forge can push a commit and start a Run that way. This ADR does not change that; the Run then names the forge
   account that pushed.
 - All requests of one service account count as one caller's at a plugin endpoint (60 a minute), so a busy channel can reach that limit.
-- A server of 0.36 does not know the kind `service` and refuses such a token. An API token marked as an agent's has to be stored so that 0.36
-  refuses it too, the way tokens with an operation list already are; otherwise a rolling upgrade would take it for a person's.
+- A server of 0.36 does not know the kind `service` and refuses such a token. An API token marked as an agent's is a kind of its own, `agent`, so that 0.36
+  refuses it too. Storing it the way tokens with an operation list are stored would not do: 0.36 accepts one that has both the mark and a list,
+  and takes it for the person's own.
 - The name "service account" is in our docs twice already, for the GCP one a Step can act as and the Kubernetes one a Pod runs as. Where they could
   be mixed up, the docs say "Scarab service account".
 - When this is accepted, CONTEXT.md gets the term and the kinds of Principal.

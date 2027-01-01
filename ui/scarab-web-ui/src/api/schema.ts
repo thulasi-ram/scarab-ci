@@ -2743,6 +2743,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/service-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An org's service accounts */
+        get: operations["list_service_accounts"];
+        put?: never;
+        /** Create a service account (step-up) */
+        post: operations["create_service_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a service account */
+        delete: operations["delete_service_account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}/contact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change a service account's contact */
+        put: operations["put_service_account_contact"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable a service account */
+        post: operations["disable_service_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enable a service account (step-up) */
+        post: operations["enable_service_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Give a service account a role (step-up) */
+        put: operations["give_service_account_role"];
+        post?: never;
+        /** Remove a service account's role */
+        delete: operations["remove_service_account_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/service-accounts/{id}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a service account token - the plaintext is returned ONCE (step-up) */
+        post: operations["mint_service_account_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/tokens": {
         parameters: {
             query?: never;
@@ -4149,7 +4270,10 @@ export interface components {
              */
             expires_at: number;
             id: string;
-            /** @description `issued`: a token a person minted (an API token). */
+            /**
+             * @description `issued`: an API token its owner uses; `agent`: one they made for an
+             *     agent or a service; `service`: a service account's.
+             */
             kind: string;
             /**
              * Format: int64
@@ -5283,6 +5407,16 @@ export interface components {
              *     Run and the caller's token or Plugin may not read Runs (`run.read`).
              */
             status?: string | null;
+        };
+        /** @description `POST /v1/orgs/{org}/service-accounts` body. */
+        CreateServiceAccountRequest: {
+            /** @description Whom to ask about it: a person's handle or id, or a group's id. */
+            contact: string;
+            /**
+             * @description 1 to 64 lowercase letters, digits and `-`. It never changes, and it is
+             *     not given out again after the service account is deleted.
+             */
+            name: string;
         };
         /**
          * @description `POST /v1/connections` response: the created connection's id and the
@@ -7297,6 +7431,8 @@ export interface components {
              *     than the caller holds in this scope.
              */
             role: string;
+            /** @description Who uses it. See [`MintTokenRequest::used_by`]. */
+            used_by: components["schemas"]["TokenUser"];
         };
         /** @description `POST /v1/runs/{id}/plugin-frames`. */
         MintPluginFrameRequest: {
@@ -7349,6 +7485,22 @@ export interface components {
              */
             token: string;
         };
+        /** @description `POST /v1/orgs/{org}/service-accounts/{id}/tokens` body. */
+        MintServiceAccountTokenRequest: {
+            /**
+             * Format: int32
+             * @description Lifetime in days, `1..=365`.
+             */
+            expires_in_days: number;
+            /** @description What tells this token from the others in the list. */
+            name: string;
+            /**
+             * @description The ApiOperations it may use, at least one of `account.read`,
+             *     `repo.read`, `run.read`, `run.artifacts.read`, `step.logs.read` and
+             *     `step.workspace.read`.
+             */
+            operations: string[];
+        };
         /**
          * @description `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
          *     credential with no verb and no expiry is the shape this repo already learned
@@ -7384,6 +7536,11 @@ export interface components {
              *     the owner holds *then*.
              */
             role: string;
+            /**
+             * @description Who uses it: `me`, or `agent` for an agent or a service that acts for
+             *     you. It cannot be changed later. A request without it is refused.
+             */
+            used_by: components["schemas"]["TokenUser"];
         };
         /** @description The mint response — the **only** place the plaintext ever appears. */
         MintedTokenDto: {
@@ -10200,7 +10357,8 @@ export interface components {
             at: number;
             /**
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
-             *     `operator:break-glass`, `operator:grant`,
+             *     `agent_token:<id>` (an API token made for an agent),
+             *     `service_account_token:<id>`, `operator:break-glass`, `operator:grant`,
              *     `server:forge_membership` (the forge said the person left the org),
              *     `server:identity_link` (two accounts became one) or `server:chart` (the
              *     Helm chart's values, at a server's start).
@@ -10257,6 +10415,67 @@ export interface components {
             next_before?: number | null;
             /** @description Pass as `cursor` for the next page; absent on the last. */
             next_cursor?: string | null;
+        };
+        /** @description Whom to ask about a service account. */
+        ServiceAccountContactDto: components["schemas"]["ApproverDto"] & {
+            /**
+             * @description `false` when the person holds no role in the org any more, or the
+             *     group is gone or empty: name someone else.
+             */
+            has_access: boolean;
+        };
+        /** @description `PUT /v1/orgs/{org}/service-accounts/{id}/contact` body. */
+        ServiceAccountContactRequest: {
+            /** @description A person's handle or id, or a group's id. */
+            contact: string;
+        };
+        /** @description A service account of an org. */
+        ServiceAccountDto: {
+            contact: components["schemas"]["ServiceAccountContactDto"];
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            created_at: number;
+            /** @description The handle of the admin who created it. */
+            created_by: string;
+            /**
+             * Format: int64
+             * @description Unix ms since when its tokens are refused; absent while it works.
+             */
+            disabled_at?: number | null;
+            /** @description `service:<org>/<name>`: how Scarab shows it wherever it acts. */
+            handle: string;
+            id: string;
+            /**
+             * Format: int64
+             * @description Unix ms of the last request with any of `tokens`.
+             */
+            last_used_at?: number | null;
+            name: string;
+            roles: components["schemas"]["ServiceAccountRoleDto"][];
+            /** @description Its tokens, newest first: the records, never a value. */
+            tokens: components["schemas"]["ApiTokenDto"][];
+        };
+        /** @description A role a service account holds. */
+        ServiceAccountRoleDto: {
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            given_at: number;
+            /** @description The handle of the admin who gave it. */
+            given_by: string;
+            /** @description The repository; absent for the whole org. */
+            project?: string | null;
+            role: string;
+        };
+        /** @description `PUT /v1/orgs/{org}/service-accounts/{id}/roles` body. */
+        ServiceAccountRoleRequest: {
+            /** @description The repository the role is on; absent for the whole org. */
+            project?: string | null;
+            /** @description `viewer`: a service account can only read. */
+            role: string;
         };
         /**
          * @description A **shared service** instance of a run — the evidence a shared
@@ -10878,6 +11097,11 @@ export interface components {
          * @enum {string}
          */
         TokenSort: "last_used" | "use_count" | "created";
+        /**
+         * @description Who uses a new API token.
+         * @enum {string}
+         */
+        TokenUser: "me" | "agent";
         /**
          * @description What an org's trust in a library source grants. Each is trusted on its
          *     own.
@@ -12983,7 +13207,7 @@ export interface operations {
                     "application/json": components["schemas"]["MintedTokenDto"];
                 };
             };
-            /** @description bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
+            /** @description bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19810,6 +20034,453 @@ export interface operations {
             };
         };
     };
+    list_service_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description service accounts cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_service_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceAccountRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"];
+                };
+            };
+            /** @description a name that is empty, too long or has a character it may not have, a contact who is not a person or a group with access to the org, or a reserved org */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, `browser_session_required`, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description service accounts cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the name was given out before */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_service_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_service_account_contact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceAccountContactRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"];
+                };
+            };
+            /** @description a contact who is not a person or a group with access to the org */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    disable_service_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    enable_service_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"];
+                };
+            };
+            /** @description not an org admin, `browser_session_required`, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    give_service_account_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceAccountRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDto"];
+                };
+            };
+            /** @description a role a service account cannot have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, `browser_session_required`, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the org has no such repository */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_service_account_role: {
+        parameters: {
+            query?: {
+                /** @description The repository the role is on; absent for the role on the org. */
+                project?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such service account in the org, or it has no role there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    mint_service_account_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the service account's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MintServiceAccountTokenRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MintedTokenDto"];
+                };
+            };
+            /** @description a bad name or lifetime, no operation, or one a service account cannot use */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, `browser_session_required`, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such service account in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_api_tokens: {
         parameters: {
             query?: {
@@ -19895,7 +20566,7 @@ export interface operations {
                     "application/json": components["schemas"]["MintedTokenDto"];
                 };
             };
-            /** @description bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
+            /** @description bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
             400: {
                 headers: {
                     [name: string]: unknown;

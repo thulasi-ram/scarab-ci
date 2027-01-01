@@ -143,12 +143,17 @@ pub(crate) async fn approve_gate(
     let token_approval = match caller.grant.as_ref().map(|t| t.kind) {
         None => false,
         Some(scarab_identity::PrincipalTokenKind::Issued) => true,
-        Some(scarab_identity::PrincipalTokenKind::Oauth) => {
+        Some(
+            scarab_identity::PrincipalTokenKind::Oauth
+            | scarab_identity::PrincipalTokenKind::Agent
+            | scarab_identity::PrincipalTokenKind::Service,
+        ) => {
             return Err(ApiError::Coded {
                 status: StatusCode::FORBIDDEN,
                 code: "token_never_approves",
-                message: "a token granted to an app never approves a gate; approve it in a \
-                          browser, or with an API token whose owner confirms the approval"
+                message: "a token of an app, an agent or a service account never approves a \
+                          gate; approve it in a browser, or with an API token that you use \
+                          yourself, where you confirm the approval"
                     .into(),
             })
         }

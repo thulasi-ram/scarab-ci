@@ -894,7 +894,8 @@ pub struct SecurityEvent {
     pub kind: String,
     /// The human/principal the event is about.
     pub subject: String,
-    /// `session:cookie`, `session:bearer`, `api_token:<id>` or
+    /// `session:cookie`, `session:bearer`, `api_token:<id>`,
+    /// `agent_token:<id>`, `service_account_token:<id>` or
     /// `operator:break-glass`.
     pub caller: String,
     pub op: Option<String>,

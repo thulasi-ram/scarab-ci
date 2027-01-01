@@ -92,7 +92,7 @@ pub enum ChartApplied {
 async fn person_named(ex: &mut PgConnection, name: &str) -> Result<Option<String>, sqlx::Error> {
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT id, handle, merged_into FROM principals
-          WHERE id = $1 OR lower(handle) = lower($1) ORDER BY handle",
+          WHERE kind = 'person' AND (id = $1 OR lower(handle) = lower($1)) ORDER BY handle",
     )
     .bind(name)
     .fetch_all(&mut *ex)

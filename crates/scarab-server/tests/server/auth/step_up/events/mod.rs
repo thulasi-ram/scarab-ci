@@ -293,7 +293,7 @@ async fn a_confirmation_stays_in_its_own_org(backend: Backend) {
     let tom = h.browser_session(scoped("tom")).await;
 
     let uri = "/v1/orgs/big/tokens";
-    let mint = json!({"name": "ci-bot", "role": "member", "expires_in_days": 7});
+    let mint = json!({"name": "ci-bot", "role": "member", "expires_in_days": 7, "used_by": "me"});
     let (st, b) = h.cookie("POST", uri, Some(mint.clone()), &amy).await;
     assert_step_up(st, &b, "action");
     let (st, conf) = h.answer(&amy, &mut soft, &b["challenge"]).await;

@@ -105,7 +105,8 @@ pub struct SecurityEventDto {
     /// The handle of the human/principal it is about.
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
-    /// `operator:break-glass`, `operator:grant`,
+    /// `agent_token:<id>` (an API token made for an agent),
+    /// `service_account_token:<id>`, `operator:break-glass`, `operator:grant`,
     /// `server:forge_membership` (the forge said the person left the org),
     /// `server:identity_link` (two accounts became one) or `server:chart` (the
     /// Helm chart's values, at a server's start).

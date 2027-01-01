@@ -363,7 +363,7 @@ fn a_list_never_admits_an_unknown_operation() {
 /// every mint that ticks it fail with 400.
 #[test]
 fn the_mint_dialog_offers_only_mintable_operations() {
-    const UI: &str = include_str!("../../../../../ui/scarab-web-ui/src/api-tokens.ts");
+    const UI: &str = include_str!("../../../../../../ui/scarab-web-ui/src/api-tokens.ts");
     let offered: Vec<&str> = UI
         .lines()
         .filter_map(|l| l.trim().strip_prefix("{ op: \""))

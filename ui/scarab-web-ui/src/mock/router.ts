@@ -101,7 +101,8 @@ import {
   projectEnvironments,
   servedEnvironment,
 } from "./environments";
-import { groupsRoute } from "./groups";
+import { groupsRoute } from "./people/groups";
+import { serviceAccountsRoute } from "./people/service-accounts";
 import {
   ARGOCD_SOURCE_PATH,
   brokerJournal,
@@ -278,6 +279,8 @@ export function route(pathname: string, search: string, method: string, body = "
       ),
     );
   }
+  const serviceAccounts = serviceAccountsRoute(method, p, search, body);
+  if (serviceAccounts) return serviceAccounts;
   const groups = groupsRoute(method, p, body, orgEnvironments, overlays);
   if (groups) return groups;
   const imported = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/bindings\/import$/);

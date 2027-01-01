@@ -1,8 +1,8 @@
 // Member groups and forge teams in the mock: two groups and one named team in
 // acme, their routes, and the `approver_details` the server puts beside an
 // approver list. Changes last for the page load.
-import { type ApproverDto, type ForgeGroupDto, type MemberGroupDto, type OrgEnvironmentDto, type OverlayDto, ago, json, min, now, pid } from "./base";
-import { principals } from "./identity";
+import { type ApproverDto, type ForgeGroupDto, type MemberGroupDto, type OrgEnvironmentDto, type OverlayDto, ago, json, min, now, pid } from "../base";
+import { principals } from "../identity";
 
 const day = 24 * 60 * min;
 

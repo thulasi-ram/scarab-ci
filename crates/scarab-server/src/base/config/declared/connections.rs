@@ -455,9 +455,11 @@ pub(crate) fn forge_base_url(raw: &str) -> Result<String, String> {
 /// A login provider id (ADR-0069): `[a-z0-9-]+`, and never `plugin`: a
 /// provider mints Principal ids `<provider>:<login>`, and `plugin:<name>` is
 /// a PluginPrincipal's (ADR-0072 §3) — a provider by that id could mint a
-/// human id indistinguishable from an installation's.
+/// human id indistinguishable from an installation's. Nor `service`, the
+/// provider part of a service account's handle (ADR-0110 §2).
 pub(in crate::base::config) fn is_provider_id(id: &str) -> bool {
     id != "plugin"
+        && id != scarab_identity::SERVICE_ACCOUNT_HANDLE_PROVIDER
         && !id.is_empty()
         && id
             .chars()

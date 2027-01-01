@@ -413,7 +413,7 @@ async fn a_foreign_admin_cannot_plant_a_confirmation_in_another_orgs_log() {
     let mint = json!({
         "name": "approved-by-acme-security-team",
         "role": "member",
-        "expires_in_days": 7
+        "expires_in_days": 7, "used_by": "me"
     });
     let (st, refusal) = h
         .cookie("POST", "/v1/orgs/acme/tokens", Some(mint), &mallory)

@@ -223,7 +223,7 @@ async fn a_minted_token_authenticates_as_a_bearer_credential() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -254,14 +254,14 @@ async fn a_revoked_or_expired_token_no_longer_authenticates() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "doomed", "role": "viewer", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "doomed", "role": "viewer", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
     let (expiring, _) = mint(
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "short", "role": "viewer", "expires_in_days": 1 }),
+        serde_json::json!({ "name": "short", "role": "viewer", "expires_in_days": 1, "used_by": "me" }),
     )
     .await;
 
@@ -357,7 +357,7 @@ async fn a_token_cannot_exceed_its_minters_authority_at_mint_time() {
                     "name": format!("as-{role}"),
                     "project": "app",
                     "role": role,
-                    "expires_in_days": 7
+                    "expires_in_days": 7, "used_by": "me"
                 }),
             ))
             .await
@@ -376,7 +376,7 @@ async fn a_token_cannot_exceed_its_minters_authority_at_mint_time() {
                 "name": "escalate",
                 "project": "app",
                 "role": "owner",
-                "expires_in_days": 7
+                "expires_in_days": 7, "used_by": "me"
             }),
         ))
         .await
@@ -388,8 +388,8 @@ async fn a_token_cannot_exceed_its_minters_authority_at_mint_time() {
     // And she cannot mint into a scope where she holds no role AT ALL — the
     // org above her project included (ADR-0049: Org inherits down, never up).
     for body in [
-        serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 7 }),
-        serde_json::json!({ "name": "x", "project": "other", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
+        serde_json::json!({ "name": "x", "project": "other", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     ] {
         let resp = h
             .app
@@ -432,7 +432,7 @@ async fn a_project_scoped_token_cannot_read_another_projects_runs() {
             "name": "app only",
             "project": "app",
             "role": "viewer",
-            "expires_in_days": 7
+            "expires_in_days": 7, "used_by": "me"
         }),
     )
     .await;
@@ -490,7 +490,7 @@ async fn a_token_loses_power_the_moment_its_owner_does() {
         &h,
         &amy,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -550,7 +550,7 @@ async fn a_token_may_not_mint_another_token() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "powerful", "role": "owner", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "powerful", "role": "owner", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -570,7 +570,7 @@ async fn a_token_may_not_mint_another_token() {
         .oneshot(mint_req(
             &token,
             "acme",
-            serde_json::json!({ "name": "successor", "role": "owner", "expires_in_days": 30 }),
+            serde_json::json!({ "name": "successor", "role": "owner", "expires_in_days": 30, "used_by": "me" }),
         ))
         .await
         .unwrap();
@@ -587,7 +587,7 @@ async fn the_plaintext_appears_once_and_is_never_stored() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "member", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "member", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -633,7 +633,7 @@ async fn a_token_needs_no_csrf_header_but_is_refused_from_a_cookie() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -678,7 +678,7 @@ async fn a_tokens_last_use_is_recorded() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -722,19 +722,19 @@ async fn a_token_needs_a_name_and_a_bounded_expiry() {
     for (label, body) in [
         (
             "no lifetime",
-            serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 0 }),
+            serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 0, "used_by": "me" }),
         ),
         (
             "past the ceiling",
-            serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 366 }),
+            serde_json::json!({ "name": "x", "role": "viewer", "expires_in_days": 366, "used_by": "me" }),
         ),
         (
             "blank name",
-            serde_json::json!({ "name": "   ", "role": "viewer", "expires_in_days": 7 }),
+            serde_json::json!({ "name": "   ", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
         ),
         (
             "unknown role",
-            serde_json::json!({ "name": "x", "role": "superuser", "expires_in_days": 7 }),
+            serde_json::json!({ "name": "x", "role": "superuser", "expires_in_days": 7, "used_by": "me" }),
         ),
     ] {
         let resp = h
@@ -757,7 +757,7 @@ async fn a_token_can_only_be_revoked_from_the_org_that_issued_it() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "viewer", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
 
@@ -860,7 +860,7 @@ async fn a_member_mints_her_own_token_up_to_her_role_and_no_higher() {
         let (token, _) = mint_own(
             &h,
             &amy,
-            serde_json::json!({ "org": "acme", "name": role, "role": role, "expires_in_days": 7 }),
+            serde_json::json!({ "org": "acme", "name": role, "role": role, "expires_in_days": 7, "used_by": "me" }),
         )
         .await;
         assert!(token.starts_with("scarab_pat_"));
@@ -871,7 +871,7 @@ async fn a_member_mints_her_own_token_up_to_her_role_and_no_higher() {
             "POST",
             "/v1/me/tokens",
             &amy,
-            Some(serde_json::json!({ "org": "acme", "name": "up", "role": "admin", "expires_in_days": 7 })),
+            Some(serde_json::json!({ "org": "acme", "name": "up", "role": "admin", "expires_in_days": 7, "used_by": "me" })),
         ),
     )
     .await;
@@ -884,7 +884,7 @@ async fn a_member_mints_her_own_token_up_to_her_role_and_no_higher() {
         mint_req(
             &amy,
             "acme",
-            serde_json::json!({ "name": "up", "role": "admin", "expires_in_days": 7 }),
+            serde_json::json!({ "name": "up", "role": "admin", "expires_in_days": 7, "used_by": "me" }),
         ),
     )
     .await;
@@ -897,7 +897,7 @@ async fn a_member_mints_her_own_token_up_to_her_role_and_no_higher() {
             "POST",
             "/v1/me/tokens",
             &amy,
-            Some(serde_json::json!({ "org": "evil", "name": "x", "role": "viewer", "expires_in_days": 7 })),
+            Some(serde_json::json!({ "org": "evil", "name": "x", "role": "viewer", "expires_in_days": 7, "used_by": "me" })),
         ),
     )
     .await;
@@ -928,13 +928,13 @@ async fn my_tokens_are_only_mine() {
     let (_, roots) = mint_own(
         &h,
         &root,
-        serde_json::json!({ "org": "acme", "name": "root-ci", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "org": "acme", "name": "root-ci", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     )
     .await;
     let (_, amys) = mint_own(
         &h,
         &amy,
-        serde_json::json!({ "org": "acme", "name": "amy-laptop", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "org": "acme", "name": "amy-laptop", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     )
     .await;
 
@@ -985,7 +985,7 @@ async fn a_tokens_calls_are_counted() {
     let (token, id) = mint_own(
         &h,
         &root,
-        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     )
     .await;
     let stored = |h: &Harness| {
@@ -1022,8 +1022,7 @@ async fn a_tokens_calls_are_counted() {
 async fn a_first_use_the_store_did_not_take_is_written_later() {
     let h = harness();
     let root = root_owning(&h, "acme").await;
-    let body =
-        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7 });
+    let body = serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7, "used_by": "me" });
     let (token, id) = mint_own(&h, &root, body).await;
 
     h.tokens.fail_touches(true);
@@ -1051,7 +1050,7 @@ async fn the_org_list_sorts_by_last_use_calls_or_creation() {
     grant(&h, "amy", Scope::Org("acme".into()), Role::Member).await;
     let amy = login(&h.app, "amy-code").await;
 
-    let body = |name: &str| serde_json::json!({ "org": "acme", "name": name, "role": "viewer", "expires_in_days": 7 });
+    let body = |name: &str| serde_json::json!({ "org": "acme", "name": name, "role": "viewer", "expires_in_days": 7, "used_by": "me" });
     let (a, _) = mint_own(&h, &root, body("a")).await;
     h.clock.advance(1_000);
     let (b, _) = mint_own(&h, &amy, body("b")).await;
@@ -1061,7 +1060,7 @@ async fn the_org_list_sorts_by_last_use_calls_or_creation() {
     mint_own(
         &h,
         &root,
-        serde_json::json!({ "org": "evil", "name": "elsewhere", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "org": "evil", "name": "elsewhere", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     )
     .await;
 
@@ -1116,8 +1115,7 @@ async fn a_token_lists_within_its_scope_and_may_not_mint_or_revoke() {
     grant(&h, "amy", Scope::Org("globex".into()), Role::Member).await;
     let amy = login(&h.app, "amy-code").await;
     let body = |org: &str, name: &str, role: &str, project: Option<&str>| {
-        let mut b =
-            serde_json::json!({ "org": org, "name": name, "role": role, "expires_in_days": 7 });
+        let mut b = serde_json::json!({ "org": org, "name": name, "role": role, "expires_in_days": 7, "used_by": "me" });
         if let Some(p) = project {
             b["project"] = serde_json::json!(p);
         }
@@ -1196,7 +1194,7 @@ async fn a_viewer_mints_a_viewer_token_and_nothing_higher() {
     let (token, _) = mint_own(
         &h,
         &eve,
-        serde_json::json!({ "org": "acme", "name": "status", "role": "viewer", "expires_in_days": 7 }),
+        serde_json::json!({ "org": "acme", "name": "status", "role": "viewer", "expires_in_days": 7, "used_by": "me" }),
     )
     .await;
     assert!(token.starts_with("scarab_pat_"));
@@ -1206,7 +1204,7 @@ async fn a_viewer_mints_a_viewer_token_and_nothing_higher() {
             "POST",
             "/v1/me/tokens",
             &eve,
-            Some(serde_json::json!({ "org": "acme", "name": "up", "role": "member", "expires_in_days": 7 })),
+            Some(serde_json::json!({ "org": "acme", "name": "up", "role": "member", "expires_in_days": 7, "used_by": "me" })),
         ),
     )
     .await;
@@ -1241,7 +1239,7 @@ async fn a_project_admin_mints_for_the_project_but_not_the_org() {
             "POST",
             "/v1/me/tokens",
             &amy,
-            Some(serde_json::json!({ "org": "acme", "project": "web", "name": "web-deploy", "role": "admin", "expires_in_days": 7 })),
+            Some(serde_json::json!({ "org": "acme", "project": "web", "name": "web-deploy", "role": "admin", "expires_in_days": 7, "used_by": "me" })),
         ),
     )
     .await;
@@ -1255,7 +1253,7 @@ async fn a_project_admin_mints_for_the_project_but_not_the_org() {
                 "POST",
                 "/v1/me/tokens",
                 &amy,
-                Some(serde_json::json!({ "org": "acme", "name": "org-wide", "role": role, "expires_in_days": 7 })),
+                Some(serde_json::json!({ "org": "acme", "name": "org-wide", "role": role, "expires_in_days": 7, "used_by": "me" })),
             ),
         )
         .await;
@@ -1282,7 +1280,7 @@ async fn a_mint_checks_and_stores_the_operation_list() {
     let h = harness();
     let root = root_owning(&h, "acme").await;
     let body = |name: &str, operations: serde_json::Value| {
-        let mut b = serde_json::json!({ "name": name, "role": "member", "expires_in_days": 7 });
+        let mut b = serde_json::json!({ "name": name, "role": "member", "expires_in_days": 7, "used_by": "me" });
         if !operations.is_null() {
             b["operations"] = operations;
         }
@@ -1340,7 +1338,7 @@ async fn a_mint_checks_and_stores_the_operation_list() {
 async fn a_misnamed_scope_key_mints_nothing() {
     let h = harness();
     let root = root_owning(&h, "acme").await;
-    let base = serde_json::json!({ "name": "ci", "role": "member", "expires_in_days": 30 });
+    let base = serde_json::json!({ "name": "ci", "role": "member", "expires_in_days": 30, "used_by": "me" });
     let with = |key: &str, value: serde_json::Value| {
         let mut b = base.clone();
         b[key] = value;
@@ -1386,7 +1384,7 @@ async fn a_token_grants_no_role_above_its_ceiling() {
         &h,
         &root,
         "acme",
-        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30 }),
+        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30, "used_by": "me" }),
     )
     .await;
     let acme = Scope::Org("acme".into());
@@ -1414,7 +1412,7 @@ async fn a_token_grants_no_role_above_its_ceiling() {
 // A mint sent again with its `Idempotency-Key` (git-bug 5a02e90).
 
 fn laptop() -> serde_json::Value {
-    serde_json::json!({ "org": "acme", "name": "laptop", "role": "viewer", "expires_in_days": 30 })
+    serde_json::json!({ "org": "acme", "name": "laptop", "role": "viewer", "expires_in_days": 30, "used_by": "me" })
 }
 
 fn keyed(bearer: &str, key: &str, body: serde_json::Value) -> Request<Body> {

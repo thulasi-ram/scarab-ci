@@ -45,7 +45,7 @@
       "name": "mint a token",
       "method": "POST",
       "path": "/v1/me/tokens",
-      "body": { "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30 },
+      "body": { "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30, "used_by": "me" },
       "content_type": "application/json",
       "status": 201
     },

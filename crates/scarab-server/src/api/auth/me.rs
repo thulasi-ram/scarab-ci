@@ -9,7 +9,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::api::auth::rbac::PrincipalIdentityDto;
-use crate::auth::tokens::token_owner_roles;
+use crate::auth::roles::token_owner_roles;
 use crate::auth::{authenticate, Caller};
 use crate::base::error::ApiError;
 use crate::state::AppState;

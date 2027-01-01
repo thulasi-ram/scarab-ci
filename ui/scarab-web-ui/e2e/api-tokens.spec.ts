@@ -13,6 +13,7 @@ test("a mint whose answer was lost is sent again with its key and leaves one tok
   await page.getByRole("button", { name: "New token" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: "name" }).fill("lost laptop");
+  await dialog.getByRole("radio", { name: /^Me/ }).check();
   await dialog.getByRole("button", { name: "Mint token" }).click();
   await expect(dialog.getByText(/No answer from the server.*list has one token\.$/)).toBeVisible();
   await dialog.getByRole("button", { name: "Mint token" }).click();
@@ -41,6 +42,9 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   // New token sits beside the page title.
   await page_.locator(".page-head").getByRole("button", { name: "New token" }).click();
   await page.getByRole("textbox", { name: "name" }).fill("e2e laptop");
+  // Who uses it has no default, and nothing is minted without it.
+  await expect(page.getByRole("button", { name: "Mint token" })).toBeDisabled();
+  await page.getByRole("radio", { name: /^An agent or a service/ }).check();
   await page.getByRole("button", { name: "Mint token" }).click();
   await expect(page.getByText(/^scarab_pat_/)).toBeVisible();
   await page.getByRole("button", { name: "I've copied it" }).click();

@@ -211,6 +211,7 @@ fn route_list(routes: Routes) -> Routes {
     use crate::api::auth::rbac::{
         delete_binding, get_member, import_bindings, list_bindings, put_binding, search_principals,
     };
+    use crate::api::auth::service_accounts as service;
     use crate::api::auth::tokens::{
         list_api_tokens, list_own_api_tokens, mint_api_token, mint_own_api_token, revoke_api_token,
         revoke_own_api_token,
@@ -479,6 +480,52 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/orgs/{org}/groups/{id}/members/{principal}",
             &ops::MEMBER_GROUP_MEMBER_REMOVE,
             groups::remove_group_member,
+        )
+        // An org's service accounts (ADR-0110): admins read and change them.
+        .get(
+            "/v1/orgs/{org}/service-accounts",
+            &ops::ACCESS_READ,
+            service::list_service_accounts,
+        )
+        .post(
+            "/v1/orgs/{org}/service-accounts",
+            &ops::SERVICE_ACCOUNT_CREATE,
+            service::create_service_account,
+        )
+        .delete(
+            "/v1/orgs/{org}/service-accounts/{id}",
+            &ops::SERVICE_ACCOUNT_DELETE,
+            service::delete_service_account,
+        )
+        .put(
+            "/v1/orgs/{org}/service-accounts/{id}/contact",
+            &ops::SERVICE_ACCOUNT_CONTACT_PUT,
+            service::put_service_account_contact,
+        )
+        .put(
+            "/v1/orgs/{org}/service-accounts/{id}/roles",
+            &ops::SERVICE_ACCOUNT_ROLE_GIVE,
+            service::give_service_account_role,
+        )
+        .delete(
+            "/v1/orgs/{org}/service-accounts/{id}/roles",
+            &ops::SERVICE_ACCOUNT_ROLE_REMOVE,
+            service::remove_service_account_role,
+        )
+        .post(
+            "/v1/orgs/{org}/service-accounts/{id}/disable",
+            &ops::SERVICE_ACCOUNT_DISABLE,
+            service::disable_service_account,
+        )
+        .post(
+            "/v1/orgs/{org}/service-accounts/{id}/enable",
+            &ops::SERVICE_ACCOUNT_ENABLE,
+            service::enable_service_account,
+        )
+        .post(
+            "/v1/orgs/{org}/service-accounts/{id}/tokens",
+            &ops::SERVICE_ACCOUNT_TOKEN_MINT,
+            service::mint_service_account_token,
         )
         // The forge teams approvers may name.
         .get(

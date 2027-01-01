@@ -715,6 +715,122 @@ pub static FORGE_GROUP_ADD: Op = op(
     &["path:org", "body:/connection", "body:/team_id"],
 );
 
+// Service accounts (ADR-0110 §3). What gives access is conditional only so
+// the handler can name the service account in the confirmation: the request
+// has its id.
+
+pub static SERVICE_ACCOUNT_CREATE: Op = op(
+    "service_account.create",
+    "Create a service account",
+    Class::Conditional {
+        mode: W,
+        rule: "always, once the request is checked",
+    },
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "body:/name"],
+)
+.browser_only();
+
+pub static SERVICE_ACCOUNT_CONTACT_PUT: Op = op(
+    "service_account.contact.put",
+    "Change a service account's contact",
+    Class::NotGoverned("the contact gets no access and gives none"),
+    Recorded::InTransaction,
+    "ADR-0110 §2",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static SERVICE_ACCOUNT_ROLE_GIVE: Op = op(
+    "service_account.role.give",
+    "Give a service account a role",
+    Class::Conditional {
+        mode: W,
+        rule: "always, unless it has the role",
+    },
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+)
+.browser_only();
+
+pub static SERVICE_ACCOUNT_ROLE_REMOVE: Op = op(
+    "service_account.role.remove",
+    "Remove a service account's role",
+    Class::Exempt("takes access away"),
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static SERVICE_ACCOUNT_DISABLE: Op = op(
+    "service_account.disable",
+    "Disable a service account",
+    Class::Exempt("takes access away"),
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static SERVICE_ACCOUNT_ENABLE: Op = op(
+    "service_account.enable",
+    "Enable a service account",
+    Class::Conditional {
+        mode: W,
+        rule: "always, unless it is enabled",
+    },
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+)
+.browser_only();
+
+pub static SERVICE_ACCOUNT_DELETE: Op = op(
+    "service_account.delete",
+    "Delete a service account",
+    Class::Exempt("takes access away"),
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static SERVICE_ACCOUNT_TOKEN_MINT: Op = op(
+    "service_account.token.mint",
+    "Create a service account token",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the request is checked",
+    },
+    Recorded::InTransaction,
+    "ADR-0110 §3",
+    ADMIN,
+    OrgOf::KnownPath("org"),
+    &[],
+    &["path:org", "path:id"],
+)
+.browser_only();
+
 pub static FORK_RUN_APPROVAL_PUT: Op = op(
     "fork_run_approval.put",
     "Change the org's Fork Run approval setting",
@@ -1576,7 +1692,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 144] = [
+pub static ALL: [&Op; 152] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1640,6 +1756,14 @@ pub static ALL: [&Op; 144] = [
     &MEMBER_GROUP_MEMBER_ADD,
     &MEMBER_GROUP_MEMBER_REMOVE,
     &FORGE_GROUP_ADD,
+    &SERVICE_ACCOUNT_CREATE,
+    &SERVICE_ACCOUNT_CONTACT_PUT,
+    &SERVICE_ACCOUNT_ROLE_GIVE,
+    &SERVICE_ACCOUNT_ROLE_REMOVE,
+    &SERVICE_ACCOUNT_DISABLE,
+    &SERVICE_ACCOUNT_ENABLE,
+    &SERVICE_ACCOUNT_DELETE,
+    &SERVICE_ACCOUNT_TOKEN_MINT,
     &DIAGNOSIS_REPAIR,
     &DIAGNOSIS_MOVE_CHECK,
     &DIAGNOSIS_MOVES_REPAIR,

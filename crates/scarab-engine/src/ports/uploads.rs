@@ -33,6 +33,11 @@ pub enum SignedInVia {
     Oauth,
     /// A Plugin acting for its caller. Nothing stores one yet.
     Plugin,
+    /// An API token its owner made for an agent or a service. Nothing stores
+    /// one: the endpoint refuses it, as an app.
+    AgentToken,
+    /// A service account's token. Nothing stores one, for the same reason.
+    ServiceAccount,
     /// The synthetic Owner of a server started with `SCARAB_DEV_INSECURE`
     /// and no login: nobody signed in.
     DevInsecure,
@@ -47,6 +52,8 @@ impl SignedInVia {
             Self::ApiToken => "api_token",
             Self::Oauth => "oauth",
             Self::Plugin => "plugin",
+            Self::AgentToken => "agent_token",
+            Self::ServiceAccount => "service_account",
             Self::DevInsecure => "dev_insecure",
         }
     }
@@ -60,6 +67,8 @@ impl SignedInVia {
             "api_token" => Some(Self::ApiToken),
             "oauth" => Some(Self::Oauth),
             "plugin" => Some(Self::Plugin),
+            "agent_token" => Some(Self::AgentToken),
+            "service_account" => Some(Self::ServiceAccount),
             "dev_insecure" => Some(Self::DevInsecure),
             _ => None,
         }

@@ -12,7 +12,7 @@ use scarab_identity::{Role, Scope};
 use crate::step_up_harness::*;
 
 fn mint(role: &str) -> Value {
-    json!({"name": "ci-bot", "role": role, "expires_in_days": 7})
+    json!({"name": "ci-bot", "role": role, "expires_in_days": 7, "used_by": "me"})
 }
 
 async fn signed_in_owner(h: &Harness) -> (Sess, scarab_webauthn::soft::SoftPasskey) {
@@ -50,7 +50,8 @@ async fn token_creation_is_confirmed_per_exact_action_and_only_once() {
     assert_step_up(st, &b, "action");
 
     // …the exact one is, with the keys in another order…
-    let reordered = json!({"expires_in_days": 7, "role": "member", "name": "ci-bot"});
+    let reordered =
+        json!({"expires_in_days": 7, "used_by": "me", "role": "member", "name": "ci-bot"});
     let (st, b) = h.cookie("POST", uri, Some(reordered), &s).await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
     assert!(b["token"].as_str().unwrap().starts_with("scarab_pat_"));
