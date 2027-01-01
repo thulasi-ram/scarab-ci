@@ -1,4 +1,5 @@
-// What the Run dialog sends to start a run (git-bug b60d54e). It used to send
+// What the run form sends to start a run, from the Run pipeline page and from
+// a run's page, where it is a dialog (git-bug b60d54e). It used to send
 // the commit the form was read at as the ref, so an Environment that allows
 // only a branch refused every manual run, and the run was treated as code
 // from a fork and got no secrets. It now sends the branch, and the commit as
@@ -13,48 +14,51 @@ const MOVED_SHA = "89abcdef0123456789abcdef0123456789abcdef";
 const dispatches = (page: Page) =>
   page.evaluate(() => (window as unknown as { __scarabMockDispatches?: unknown[] }).__scarabMockDispatches ?? []);
 
-test("the launcher's Run dialog sends the branch and the commit the form was read at", async ({ page }) => {
+/** Opens the Run pipeline page on `name`. */
+async function pick(page: Page, name: string) {
   await page.goto("/acme/scarab/run");
-  await page.getByRole("button", { name: /^ci$/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run ci" });
-  await expect(dialog).toContainText("This pipeline takes no inputs.");
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog).toHaveCount(0);
+  await page.getByRole("group", { name: "All pipelines" }).getByRole("button", { name, exact: true }).click();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  return page.getByRole("region", { name: "Run", exact: true });
+}
+const RUN_PAGE = /\/acme\/scarab\/runs\/0190f8a2000071fb8c0099887766ccdd/;
+
+test("the Run pipeline page sends the branch and the commit the form was read at", async ({ page }) => {
+  const form = await pick(page, "ci");
+  await expect(form).toContainText("This pipeline takes no inputs.");
+  await form.getByRole("button", { name: "Run ci" }).click();
+  await expect(page).toHaveURL(RUN_PAGE);
   expect(await dispatches(page)).toEqual([
     { ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "ci", params: {}, kind: "manual" },
   ]);
 });
 
 test("a branch that moved since the form was read is refused, and the form can be read again", async ({ page }) => {
-  await page.addInitScript((sha) => {
+  const form = await pick(page, "ci");
+  await expect(form).toContainText(MOCK_PIPELINE_SHA.slice(0, 7));
+  await page.evaluate((sha) => {
     (window as unknown as { __scarabMockDispatchMoved: string }).__scarabMockDispatchMoved = sha;
   }, MOVED_SHA);
-  await page.goto("/acme/scarab/run");
-  await page.getByRole("button", { name: /^ci$/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run ci" });
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("`main` moved to 89abcde since the form was read at 7c2e91d");
-  await dialog.getByRole("button", { name: "Read the form again" }).click();
-  await expect(dialog).toContainText("89abcde");
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog).toHaveCount(0);
+  await form.getByRole("button", { name: "Run ci" }).click();
+  await expect(form.getByRole("alert")).toContainText("`main` moved to 89abcde since the form was read at 7c2e91d");
+  await form.getByRole("button", { name: "Read the form again" }).click();
+  await expect(form).toContainText("89abcde");
+  await form.getByRole("button", { name: "Run ci" }).click();
+  await expect(page).toHaveURL(RUN_PAGE);
   expect((await dispatches(page)).map((b) => (b as { sha: string }).sha)).toEqual([MOCK_PIPELINE_SHA, MOVED_SHA]);
 });
 
-// The answer to the first request is lost: the dialog says that Run can be
+// The answer to the first request is lost: the form says that Run can be
 // pressed again, the second request has the same key, and the run opens.
 test("after a lost answer, Run sends the same request again and opens the run", async ({ page }) => {
   await page.addInitScript(() => {
     (window as unknown as { __scarabMockDispatchLost: number }).__scarabMockDispatchLost = 1;
   });
-  await page.goto("/acme/scarab/run");
-  await page.getByRole("button", { name: /^ci$/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run ci" });
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("it cannot start a second run");
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page).toHaveURL(/\/acme\/scarab\/runs\/0190f8a2000071fb8c0099887766ccdd/);
+  const form = await pick(page, "ci");
+  await form.getByRole("button", { name: "Run ci" }).click();
+  await expect(form.getByRole("alert")).toContainText("it cannot start a second run");
+  await form.getByRole("button", { name: "Run ci" }).click();
+  await expect(page).toHaveURL(RUN_PAGE);
   const keys = await page.evaluate(
     () => (window as unknown as { __scarabMockDispatchKeys?: string[] }).__scarabMockDispatchKeys ?? [],
   );
@@ -117,21 +121,18 @@ test("a run whose steps get no secrets says so, on the run and on the step", asy
 // warning until Upload is pressed; the run then names the Upload. The mock's
 // upload endpoint answers from src/mock/runs.ts (`mockUpload`).
 test("a file input is picked, confirmed, uploaded, and the run names the upload", async ({ page }) => {
-  await page.goto("/acme/scarab/run");
-  // The catalog row's name ends with its API pill ("release-notes API").
-  await page.getByRole("button", { name: /^release-notes\b/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run release-notes" });
-  await expect(dialog).toContainText("Upload notes to start the run.");
+  const form = await pick(page, "release-notes");
+  await expect(form).toContainText("Upload notes to start the run.");
   const chooser = page.waitForEvent("filechooser");
-  await dialog.getByRole("button", { name: "Choose file" }).click();
+  await form.getByRole("button", { name: "Choose file" }).click();
   await (await chooser).setFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# 0.8.2\n") });
-  await expect(dialog).toContainText("Upload this file?");
-  await expect(dialog).toContainText("Anyone who can view this project's Runs will be able to download notes.md.");
-  await dialog.getByRole("button", { name: "Upload", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Replace" })).toBeVisible();
-  await dialog.getByRole("textbox", { name: "version" }).fill("0.8.2");
-  await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(form).toContainText("Upload this file?");
+  await expect(form).toContainText("Anyone who can view this project's Runs will be able to download notes.md.");
+  await form.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(form.getByRole("button", { name: "Replace" })).toBeVisible();
+  await form.getByRole("textbox", { name: "version" }).fill("0.8.2");
+  await form.getByRole("button", { name: "Run release-notes" }).click();
+  await expect(page).toHaveURL(RUN_PAGE);
   const [body] = (await dispatches(page)) as { pipeline: string; params: Record<string, unknown> }[];
   expect(body).toMatchObject({ pipeline: "release-notes", params: { notes: { upload: "upl_mock1" }, version: "0.8.2" } });
 });

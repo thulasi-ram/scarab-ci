@@ -1,5 +1,5 @@
 // The shared form controls: a labelled Field and the controls that go in it
-// (Input, Select, Textarea, Checkbox). Every control is a 30px hairline box on
+// (Input, Select, Textarea, Checkbox, Switch). Every control is a 30px hairline box on
 // the type scale; focus draws an emerald border and ring (DESIGN.md §6 Forms).
 //
 // A Field owns the label, the required marker, the help line and the error
@@ -32,6 +32,10 @@ import SearchSelect, { type SelectOption } from "./SearchSelect";
 type FieldCtx = { id: string; describedBy: () => string | undefined; invalid: () => boolean };
 const FieldContext = createContext<FieldCtx>();
 
+/** In a form where most inputs are needed: the Fields inside mark the ones
+ *  that are not, with the word "optional", and carry no star. */
+export const MarkOptional = createContext(false);
+
 export function Field(props: {
   label: JSX.Element;
   /** The help line under the control. Hidden while `error` is set. */
@@ -49,6 +53,7 @@ export function Field(props: {
   const id = props.id ?? createUniqueId();
   const helpId = `${id}-help`;
   const errId = `${id}-err`;
+  const markOptional = useContext(MarkOptional);
   const ctx: FieldCtx = {
     id,
     describedBy: () => (props.error ? errId : props.help ? helpId : undefined),
@@ -61,8 +66,13 @@ export function Field(props: {
           {props.label}
         </label>
         <Show when={props.required}>
-          <span class="f-req" aria-hidden="true">*</span>
+          <Show when={!markOptional}>
+            <span class="f-req" aria-hidden="true">*</span>
+          </Show>
           <span class="sr-only">required</span>
+        </Show>
+        <Show when={markOptional && !props.required}>
+          <span class="f-opt">optional</span>
         </Show>
       </div>
       <FieldContext.Provider value={ctx}>{props.children}</FieldContext.Provider>
@@ -273,5 +283,41 @@ export function Checkbox(props: {
         </Show>
       </span>
     </label>
+  );
+}
+
+/** An on/off control that shows its state as a switch, with its label and an
+ *  optional help line beside it. */
+export function Switch(props: {
+  checked: boolean;
+  onChecked: (v: boolean) => void;
+  label: JSX.Element;
+  help?: JSX.Element;
+  disabled?: boolean;
+}) {
+  const id = createUniqueId();
+  return (
+    <button
+      type="button"
+      role="switch"
+      class="f-sw"
+      aria-checked={props.checked}
+      aria-labelledby={`${id}-l`}
+      aria-describedby={props.help ? `${id}-h` : undefined}
+      disabled={props.disabled}
+      onClick={() => props.onChecked(!props.checked)}
+    >
+      <span class="rl-track" aria-hidden="true" />
+      <span class="f-chk-t">
+        <span class="f-sw-l" id={`${id}-l`}>
+          {props.label}
+        </span>
+        <Show when={props.help}>
+          <span class="f-chk-h" id={`${id}-h`}>
+            {props.help}
+          </span>
+        </Show>
+      </span>
+    </button>
   );
 }

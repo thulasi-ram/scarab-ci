@@ -1,9 +1,9 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
+import { pipelinesRoute } from "./pipelines";
 import { policyRoute } from "./policies";
 import { failedGatesRoute, waitingGatesRoute } from "./gates";
-import { mockStepId, withStepKeys } from "./step-keys";
-import { type OrgEnvironmentDto, json, min, now } from "./base";
+import { type OrgEnvironmentDto, json, min, now, mockStepId, withStepKeys } from "./base";
 import {
   ENV_GATE_RUN_ID,
   FILE_RUN_ID,
@@ -19,8 +19,6 @@ import {
   rejectedEventsBody,
   rejectedRunStatus,
   MATRIX_RUN_ID,
-  MOCK_PIPELINE_SHA,
-  MOCK_REFS,
   RETRIES_RUN_ID,
   RICH_RUN_ID,
   RUN_ID,
@@ -29,14 +27,10 @@ import {
   eventsBody,
   gatesEventsBody,
   gatesRunStatus,
-  mockCatalog,
   mockDispatch,
-  mockInputs,
-  mockSecretSteps,
   SECRET_RUN_ID,
   secretExpiredRefusal,
   secretRunStatus,
-  mockMovedSha,
   projects,
   repoRuns,
   runManifests,
@@ -343,41 +337,10 @@ export function route(pathname: string, search: string, method: string, body = "
   if ((m = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/schedules$/))) {
     return json({ schedules: m[1] === "scarab" ? schedules : [] });
   }
-  // /v1/repos/{org}/{repo}/refs  (ref picker — not on the shot screens).
-  // `q` filters by name, as the server does. The RETRIES run's branch
-  // `fix/flaky-checkout` is not here: it was deleted after its Run.
-  if (/^\/v1\/repos\/[^/]+\/[^/]+\/refs$/.test(p)) {
-    const q = (new URLSearchParams(search).get("q") ?? "").toLowerCase();
-    return json({
-      refs: MOCK_REFS.filter((r) => r.name.toLowerCase().includes(q)),
-      default_branch: "main",
-    });
-  }
-  // The Run pipeline launcher: the catalog at a ref, one pipeline's typed
-  // inputs, and a dispatch that opens the rich run.
-  if (/^\/v1\/repos\/[^/]+\/[^/]+\/pipelines$/.test(p)) {
-    return json({ sha: MOCK_PIPELINE_SHA, pipelines: mockCatalog });
-  }
-  if ((m = p.match(/^\/v1\/repos\/[^/]+\/[^/]+\/pipelines\/([^/]+)\/interface$/))) {
-    const name = decodeURIComponent(m[1]!);
-    // A ref the forge does not know (a deleted branch) fails as GitHub's
-    // commits API answers it, wrapped as the server wraps it.
-    // A branch or tag may be named in full, as the Run dialog reads it again.
-    const ref = (new URLSearchParams(search).get("ref") ?? "").replace(/^refs\/(heads|tags)\//, "");
-    if (ref && !/^[0-9a-f]{7,40}$/.test(ref) && ref !== "HEAD" && !MOCK_REFS.some((r) => r.name === ref)) {
-      return new Response(
-        `pipeline failed to compile: forge api error: 422 Unprocessable Entity: {"message":"No commit found for SHA: ${ref}","status":"422"}`,
-        { status: 400 },
-      );
-    }
-    // Named by its bare name or, as "New run with these inputs" names it, by
-    // its file's path, as the server reads it.
-    const bare = name.replace(/^\.scarab\//, "").replace(/\.ya?ml$/, "");
-    const entry = mockCatalog.find((c) => c.name === name || c.name === bare);
-    if (!entry || entry.error) return new Response(`no pipeline "${name}"`, { status: 404 });
-    const sha = (!/^[0-9a-f]{7,40}$/.test(ref) && mockMovedSha()) || MOCK_PIPELINE_SHA;
-    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [], secret_steps: mockSecretSteps[entry.name] });
-  }
+  // The Run pipeline page: branches, the catalog, a pipeline's inputs and
+  // steps, the recent runs; and a dispatch, which opens the rich run.
+  const pipelines = pipelinesRoute(p, search);
+  if (pipelines) return pipelines;
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
     return mockDispatch(body, key);
   }

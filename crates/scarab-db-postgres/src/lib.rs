@@ -179,6 +179,18 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY events_gate_approved_idx ON events (run_id) \
          WHERE payload ? 'GateApproved'",
     ),
+    (
+        "runs_pipeline_recent_idx",
+        "CREATE INDEX CONCURRENTLY runs_pipeline_recent_idx \
+         ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), pipeline, created_at DESC, id DESC) \
+         WHERE length(pipeline) <= 200",
+    ),
+    (
+        "runs_started_by_hand_idx",
+        "CREATE INDEX CONCURRENTLY runs_started_by_hand_idx \
+         ON runs (tenant_org, lower(tenant_project COLLATE \"C\"), origin_actor, created_at DESC, id DESC) \
+         WHERE origin_trigger_kind = 'manual'",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

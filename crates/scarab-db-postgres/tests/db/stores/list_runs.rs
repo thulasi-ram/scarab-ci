@@ -291,3 +291,86 @@ async fn a_project_s_runs_are_listed_under_any_spelling_of_its_name() {
     assert!(db.list_runs_in(&other_org, 50).await.unwrap().is_empty());
     tdb.cleanup().await;
 }
+
+/// What the Run pipeline page reads of a Project: the newest Runs of each
+/// pipeline, and the Runs one person started by hand. Kills: reading the
+/// newest Runs of the Project and sorting them by pipeline, which loses one
+/// that last ran before many others; another Project's Runs, or a push by
+/// the same person, in the answer; and a limit applied to the wrong list.
+#[tokio::test]
+async fn recent_runs_by_pipeline_and_the_runs_a_person_started() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    let mut runs: Vec<(String, i64, &str, &str, &str, &str)> = vec![
+        // The oldest Run of all, and the only one of its pipeline.
+        ("restore".into(), 1, "web", "restore", "manual", "ana"),
+        ("other".into(), 2, "api", "deploy", "manual", "ana"),
+        ("deploy-1".into(), 3, "Web", "deploy", "manual", "ana"),
+        ("deploy-2".into(), 4, "web", "deploy", "manual", "ben"),
+        ("deploy-3".into(), 5, "web", "deploy", "push", "ana"),
+    ];
+    for i in 0..20 {
+        runs.push((format!("ci-{i:02}"), 10 + i, "web", "ci", "push", "ana"));
+    }
+    for (id, at, project, pipeline, kind, actor) in &runs {
+        let run = RunId(id.clone());
+        db.create_run(&run, 1, 1, Timestamp(*at)).await.unwrap();
+        db.set_run_tenant(&run, "acme", project).await.unwrap();
+        db.set_run_pipeline(&run, pipeline).await.unwrap();
+        db.set_run_origin(
+            &run,
+            kind,
+            Some(actor),
+            Some("refs/heads/main"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    let read =
+        |after, pipelines, each| db.recent_runs_by_pipeline("acme", "web", after, pipelines, each);
+    let shown = |got: Vec<scarab_engine::PipelineRecentRuns>| -> Vec<(String, Vec<String>)> {
+        got.into_iter()
+            .map(|p| (p.pipeline, p.runs.into_iter().map(|r| r.run.0).collect()))
+            .collect()
+    };
+    let ids = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shown(read("", 10, 2).await.unwrap()),
+        vec![
+            ("ci".to_string(), ids(&["ci-19", "ci-18"])),
+            ("deploy".to_string(), ids(&["deploy-3", "deploy-2"])),
+            ("restore".to_string(), ids(&["restore"])),
+        ]
+    );
+    assert_eq!(
+        read("", 2, 2).await.unwrap().len(),
+        2,
+        "two pipelines at most"
+    );
+    assert_eq!(
+        shown(read("deploy", 10, 2).await.unwrap()),
+        vec![("restore".to_string(), ids(&["restore"]))]
+    );
+
+    let by_ana = db
+        .runs_started_by_hand("acme", "web", "ana", 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        by_ana.iter().map(|r| r.run.0.as_str()).collect::<Vec<_>>(),
+        vec!["deploy-1", "restore"]
+    );
+    assert_eq!(by_ana[0].git_ref.as_deref(), Some("refs/heads/main"));
+
+    tdb.cleanup().await;
+}

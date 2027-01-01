@@ -101,15 +101,14 @@ const SHOTS = [
     },
   },
   {
-    // usage/file-parameters.mdx: a picked file in the Run dialog, waiting
+    // usage/file-parameters.mdx: a picked file on the Run pipeline page, waiting
     // for Upload, with the download warning.
     name: "file-input-confirm",
     path: "/acme/scarab/run",
-    size: [1485, 812],
+    size: [1485, 980],
     files: ["ui/scarab-docs-ui/src/assets/file-input-confirm.jpg"],
     async act(page) {
-      // The catalog row's name ends with its API pill ("release-notes API").
-      await page.getByRole("button", { name: /^release-notes\b/ }).click();
+      await page.getByRole("button", { name: "release-notes", exact: true }).click();
       const chooser = page.waitForEvent("filechooser");
       await page.getByRole("button", { name: "Choose file" }).click();
       await (await chooser).setFiles({

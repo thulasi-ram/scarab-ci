@@ -5,6 +5,9 @@
 // so short runs stay visible. Fed by GET /v1/repos/{org}/{repo}/runs.
 import { For } from "solid-js";
 import type { RunSummary } from "../api/client";
+
+/** What a bar reads of a run. */
+type Bar = Pick<RunSummary, "status"> & Partial<Pick<RunSummary, "duration_ms" | "allowed_failures">>;
 import { duration } from "../fmt";
 import { allowedFailuresText } from "../run-page";
 
@@ -19,7 +22,7 @@ function tone(status: string): string {
 
 const FLOOR = 18; // %, so the shortest runs still read
 
-export default function RunBars(props: { runs: RunSummary[]; max?: number }) {
+export default function RunBars(props: { runs: Bar[]; max?: number }) {
   // Newest first from the API; render oldest → newest so "now" is on the right.
   const bars = () => props.runs.slice(0, props.max ?? 16).reverse();
   const peak = () => Math.max(1, ...bars().map((r) => r.duration_ms ?? 0));

@@ -1,7 +1,6 @@
 // The RICH, MATRIX and RETRIES runs (the Playwright walkthrough fixtures):
 // their status, events, artifacts, results and services, and the log streams.
-import { mockStepId } from "./step-keys";
-import { type ArtifactDto, type RunStatusDto, type ServiceStatusDto, ago, min } from "./base";
+import { type ArtifactDto, type RunStatusDto, type ServiceStatusDto, ago, min, mockStepId } from "./base";
 import { MATRIX_RUN_ID, RETRIES_RUN_ID, RICH_RUN_ID, sse } from "./runs";
 
 // ── the RICH run (Playwright walkthrough fixture) ───────────────────────────

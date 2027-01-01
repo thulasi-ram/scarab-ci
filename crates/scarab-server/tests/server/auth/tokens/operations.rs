@@ -624,6 +624,44 @@ async fn a_listed_token_is_invisible_to_a_plain_hash_lookup_and_still_authentica
     }
 }
 
+/// Kills: a token that may read a repository and not the org's settings, and
+/// learns from the Run pipeline page's plan whether an Environment exists and
+/// how many people approve there.
+#[tokio::test]
+async fn the_plan_of_a_run_hides_the_environment_from_a_token_without_settings() {
+    let governance = Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
+        "acme",
+        "web",
+        "prod",
+        EnvironmentProtectionRules {
+            approvers: vec!["ben".into()],
+            ..Default::default()
+        },
+    ));
+    let h = harness_with(move |st| {
+        st.with_forge(Arc::new(forge()))
+            .with_environment_governance(governance)
+    });
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let uri = "/v1/repos/acme/web/pipelines/deploy/interface?ref=refs/heads/main";
+    for (id, operations, approvals) in [
+        ("settings", &["repo.read", "settings.read"][..], json!(1)),
+        ("repo", &["repo.read"], Value::Null),
+    ] {
+        let bearer = issued(&h, id, Some(operations)).await;
+        let (st, b) = h.bearer("GET", uri, None, &bearer).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["environment"]["name"], "prod", "{id}: {b}");
+        assert_eq!(b["environment"]["approvals"], approvals, "{id}: {b}");
+        let gate = &b["steps"][1];
+        assert_eq!(
+            gate["environment_approval_gate"],
+            !approvals.is_null(),
+            "{id}: {b}"
+        );
+    }
+}
+
 /// J11: a dispatch made with a token records the token on the Run's start;
 /// a session's dispatch records none.
 /// Kills: a dispatch handler that drops the caller's trail, and an admission

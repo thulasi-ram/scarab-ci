@@ -37,9 +37,6 @@ use crate::api::policies;
 use crate::api::runs::browse::{
     ArtifactDto, ConsumedDto, StepResultDto, WorkspaceEntryDto, WorkspaceListing,
 };
-use crate::api::runs::catalog::{
-    CatalogEntry, PipelineCatalogResponse, PipelineInterfaceResponse, RefDto, RefsResponse,
-};
 use crate::api::runs::create::start::CreateRunResponse;
 use crate::api::runs::create::{CreateRunRequest, DispatchRequest, PipelineDto, StepDto};
 use crate::api::runs::gate_lists::{
@@ -48,6 +45,9 @@ use crate::api::runs::gate_lists::{
 };
 use crate::api::runs::gates::{
     ApproveGateRequest, ExternalGateVerdict, GateApprovalDto, RejectGateRequest,
+};
+use crate::api::runs::pipelines::catalog::{
+    CatalogEntry, PipelineCatalogResponse, PipelineInterfaceResponse, RefDto, RefsResponse,
 };
 use crate::api::runs::read::credentials::{
     GivenCloudIdentityDto, GivenForgeTokenDto, StepCredentialsDto,
@@ -643,14 +643,15 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::create::create_run,
         api::runs::create::dispatch,
         api::runs::uploads::upload,
-        api::runs::catalog::list_refs,
-        api::runs::catalog::list_pipelines,
-        api::runs::catalog::pipeline_interface,
+        api::runs::pipelines::catalog::list_refs,
+        api::runs::pipelines::catalog::list_pipelines,
+        api::runs::pipelines::catalog::pipeline_interface,
         api::runs::read::list_runs,
         api::runs::gate_lists::list_waiting_gates,
         api::runs::gate_lists::list_failed_gates,
         api::forge::repos::list_projects,
         api::runs::read::list_repo_runs,
+        api::runs::pipelines::recent::recent_runs,
         api::runs::read::get_run,
         api::runs::read::get_events,
         api::runs::logs::get_logs,
@@ -716,6 +717,13 @@ impl utoipa::Modify for StepUpResponses {
         RefsResponse,
         RefDto,
         PipelineInterfaceResponse,
+        api::runs::pipelines::steps::PipelineStepDto,
+        api::runs::pipelines::steps::PipelineEnvironmentDto,
+        api::runs::pipelines::recent::PipelineRecentRunsResponse,
+        api::runs::pipelines::recent::PipelineRecentRunsDto,
+        api::runs::pipelines::recent::PipelineRecentRunDto,
+        api::runs::pipelines::recent::OwnPipelineDto,
+        api::runs::pipelines::recent::OwnRefDto,
         PipelineDto,
         StepDto,
         CreateRunResponse,

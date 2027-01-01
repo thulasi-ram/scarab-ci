@@ -11,6 +11,9 @@ pub use crate::executor::{
 mod concurrency;
 pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 
+mod recent_runs;
+pub use recent_runs::{HandStartedRun, PipelineRecentRun, PipelineRecentRuns};
+
 mod retention_periods;
 pub use retention_periods::{DueFiles, RetentionPeriods};
 
@@ -321,6 +324,29 @@ pub trait RunStore: Send + Sync {
         filter: &RunListFilter,
         limit: u32,
     ) -> Result<Vec<RunSummary>, DbError>;
+
+    /// For each pipeline of one tenant `(org, project)` that has Runs, its
+    /// newest `runs` Runs, newest first. At most `pipelines` pipelines, by
+    /// name, from the first one after `after` (empty: from the first); the cost follows those two numbers, not how many Runs the
+    /// Project has, so a pipeline that last ran long ago is still found.
+    async fn recent_runs_by_pipeline(
+        &self,
+        org: &str,
+        project: &str,
+        after: &str,
+        pipelines: u32,
+        runs: u32,
+    ) -> Result<Vec<PipelineRecentRuns>, DbError>;
+
+    /// The newest Runs of one tenant `(org, project)` that `actor` started by
+    /// hand (trigger `manual`, the same handle), newest first.
+    async fn runs_started_by_hand(
+        &self,
+        org: &str,
+        project: &str,
+        actor: &str,
+        limit: u32,
+    ) -> Result<Vec<HandStartedRun>, DbError>;
 
     /// The Projects of `org` whose Runs named `environment` — every Run
     /// carrying that deploy context, whatever its status — sorted.

@@ -173,6 +173,27 @@ async fn migrate_builds_runs_tenant_project_key_idx_again_when_it_is_invalid() {
     .await;
 }
 
+/// 0187's `runs_pipeline_recent_idx` and 0188's `runs_started_by_hand_idx`,
+/// which the Run pipeline page reads.
+#[tokio::test]
+async fn migrate_builds_the_run_pipeline_page_indexes_again_when_invalid() {
+    for (name, version) in [
+        ("runs_pipeline_recent_idx", 187),
+        ("runs_started_by_hand_idx", 188),
+    ] {
+        rebuilds_an_invalid_concurrent_index(name, "runs", "tenant_org", version, |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    let run = RunId(id.into());
+                    db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                    db.set_run_tenant(&run, "acme", "web").await.unwrap();
+                }
+            })
+        })
+        .await;
+    }
+}
+
 /// 0172's `runs_origin_sha_idx`, the Runs of one commit.
 #[tokio::test]
 async fn migrate_builds_runs_origin_sha_idx_again_when_it_is_invalid() {

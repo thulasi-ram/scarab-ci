@@ -8,15 +8,22 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::authorize_scoped;
+use crate::api::runs::pipelines::steps::{
+    planned_run, PipelineEnvironmentDto, PipelineStepDto, PlannedRun,
+};
+use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::forge::logged_words;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
-use crate::launch::dispatch::{read_named_pipeline, resolve_ref_commit, DispatchError};
-use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
+use crate::launch::dispatch::{
+    read_named_pipeline, resolve_dispatch_ref, resolve_ref_commit, runs_fork_code, DispatchError,
+};
+use crate::launch::origin::{bare_pipeline_name, cap_pipeline_name, is_pipeline_file, CONFIG_DIR};
+use crate::launch::persist::DispatchKind;
 use crate::state::AppState;
+use crate::step_up::ops;
 
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit
@@ -55,6 +62,14 @@ pub struct CatalogEntry {
     /// (e.g. `deploy`), or the file's path (`.scarab/deploy.yml`) when a
     /// `.yaml` and a `.yml` share the bare name.
     pub name: String,
+    /// The name its Runs carry (a Run's `pipeline`), when that is not `name`:
+    /// the file's `name:`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_name: Option<String>,
+    /// The file's `display_category:`, the heading to list it under. Display
+    /// only. Absent when it has none, or one that does not compile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_category: Option<String>,
     /// This pipeline declares `on: manual` — it appears in the human catalog.
     pub manual: bool,
     /// This pipeline declares `on: api` — its programmatic dispatch sibling.
@@ -63,6 +78,34 @@ pub struct CatalogEntry {
     /// lists (a broken sibling does not fail the whole listing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl CatalogEntry {
+    /// The entry of the file at `path` that reads as `facts`.
+    fn read(name: String, path: &str, facts: scarab_pipeline::CatalogFacts) -> Self {
+        let run_name = facts.name.as_deref().map(cap_pipeline_name);
+        let run_name = run_name.unwrap_or_else(|| bare_pipeline_name(path));
+        CatalogEntry {
+            run_name: (run_name != name).then_some(run_name),
+            display_category: facts.display_category,
+            manual: facts.triggers.0.contains_key("manual"),
+            api: facts.triggers.0.contains_key("api"),
+            error: None,
+            name,
+        }
+    }
+
+    /// The entry of a file that cannot be read.
+    fn unreadable(name: String, error: String) -> Self {
+        CatalogEntry {
+            name,
+            run_name: None,
+            display_category: None,
+            manual: false,
+            api: false,
+            error: Some(error),
+        }
+    }
 }
 
 /// Query for the ref picker (ADR-0046): an optional case-insensitive substring
@@ -102,8 +145,10 @@ pub struct RefDto {
 }
 
 /// `GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the
-/// compiled, typed launch-parameter schema for ONE selected pipeline. A pure function of the compiled IR — the same compile path dispatch
-/// rides — so the form and the run validate against byte-identical specs.
+/// compiled, typed launch-parameter schema for ONE selected pipeline, and the
+/// Steps its Run would have. The inputs are a pure function of the compiled
+/// IR — the same compile path dispatch rides — so the form and the run
+/// validate against byte-identical specs.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PipelineInterfaceResponse {
     /// The ref resolved to a concrete commit — the interface reflects this exact
@@ -121,6 +166,20 @@ pub struct PipelineInterfaceResponse {
     /// Step gets it. Omitted when the pipeline has none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secret_steps: std::collections::BTreeMap<String, Vec<SecretStepDto>>,
+    /// The Steps and gates a Run started now would have, in the pipeline's
+    /// order, with the approval gate its Environment adds. Read before the
+    /// inputs are known, so a Step that its `when:` leaves out of the Run is
+    /// listed too. A token without `settings.read` gets them as the file has
+    /// them, with no gate added.
+    pub steps: Vec<PipelineStepDto>,
+    /// The Environment it names, if it names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<PipelineEnvironmentDto>,
+    /// Why its Environment would refuse a Run started now from this ref. A
+    /// Run can still be refused for what is known only when it is started:
+    /// its inputs, or a Policy of the org.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// A Step a secret input's value goes to.
@@ -240,38 +299,21 @@ pub(crate) async fn list_pipelines(
             Ok(bytes) => match String::from_utf8(bytes) {
                 // A library is not dispatchable (ADR-0076 §2): leave it out.
                 Ok(yaml) if scarab_pipeline::is_library(&yaml) => continue,
-                // Lightweight: parse only the `on:` block (ADR-0043 §4).
-                Ok(yaml) => match scarab_pipeline::triggers_of(&yaml) {
-                    Ok(triggers) => CatalogEntry {
-                        name,
-                        manual: triggers.0.contains_key("manual"),
-                        api: triggers.0.contains_key("api"),
-                        error: None,
-                    },
-                    Err(e) => CatalogEntry {
-                        name,
-                        manual: false,
-                        api: false,
-                        error: Some(e.to_string()),
-                    },
+                // Lightweight: no compile (ADR-0043 §4).
+                Ok(yaml) => match scarab_pipeline::catalog_of(&yaml) {
+                    Ok(facts) => CatalogEntry::read(name, path, facts),
+                    Err(e) => CatalogEntry::unreadable(name, e.to_string()),
                 },
-                Err(_) => CatalogEntry {
-                    name,
-                    manual: false,
-                    api: false,
-                    error: Some("config is not valid UTF-8".into()),
-                },
+                Err(_) => CatalogEntry::unreadable(name, "config is not valid UTF-8".into()),
             },
             // A file that vanished between list and read → skip it.
             Err(scarab_forge::ForgeError::NotFound(_)) => continue,
             // Any other error is listed against the file, as a parse error
             // is, so the pipeline is not missing from the catalog.
-            Err(e) => CatalogEntry {
+            Err(e) => CatalogEntry::unreadable(
                 name,
-                manual: false,
-                api: false,
-                error: Some(format!("could not read the file: {}", logged_words(&e))),
-            },
+                format!("could not read the file: {}", logged_words(&e)),
+            ),
         };
         pipelines.push(entry);
     }
@@ -367,7 +409,7 @@ pub(crate) async fn list_refs(
 /// commit (echoed back), reads the named pipeline there, and **fully compiles**
 /// it (reusing the shared [`prefetch_libs_and_compile`] — this is where the
 /// lib-prefetch cost is justified), returning `interface.inputs` as typed
-/// [`ParamSpec`](scarab_pipeline::ParamSpec)s. The response is a pure function of
+/// [`ParamSpec`](scarab_pipeline::ParamSpec)s. The inputs are a pure function of
 /// the compiled IR — the same path dispatch rides, no parallel parser — so a
 /// compile error surfaces as a structured 4xx (never a 500), identical to
 /// dispatch. Read capability.
@@ -396,7 +438,7 @@ pub(crate) async fn pipeline_interface(
         org: org.clone(),
         name: repo.clone(),
     };
-    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
     let forge = st
         .forge
         .as_ref()
@@ -414,7 +456,8 @@ pub(crate) async fn pipeline_interface(
     let interface = async {
         // The commit a dispatch of the same ref pins, so the form and the
         // run read the same config.
-        let sha = resolve_ref_commit(forge, &repo, &q.r#ref).await?;
+        let at = resolve_dispatch_ref(forge, &repo, &q.r#ref).await?;
+        let sha = at.sha.clone();
         resolved = Some(sha.clone());
         let (_, yaml) = read_named_pipeline(forge, &repo, &sha, &name).await?;
         let installed =
@@ -422,8 +465,34 @@ pub(crate) async fn pipeline_interface(
                 .await
                 .map_err(DispatchError::Db)?;
         let ir = prefetch_libs_and_compile(forge, &repo, &sha, &yaml, &installed).await?;
+        // What the Environment asks for is read with `settings.read`, like
+        // the Environment itself: a token without it gets the Steps as
+        // written.
+        let planned = if ir.environment.is_some() && caller.admits_operation(ops::SETTINGS_READ.id)
+        {
+            // As in a dispatch, but a forge that cannot answer only makes
+            // the plan the stricter one.
+            let fork = runs_fork_code(forge, &repo, &q.r#ref, &at)
+                .await
+                .unwrap_or(true);
+            let event = DispatchKind::Manual.into_event(
+                caller.principal.handle().to_string(),
+                repo.clone(),
+                at.sym,
+                sha.clone(),
+                None,
+                fork,
+                None,
+            );
+            planned_run(st.db.as_ref(), st.admission_ports(), &event, &repo, &ir).await?
+        } else {
+            PlannedRun::as_written(&ir)
+        };
         Ok::<_, DispatchError>(PipelineInterfaceResponse {
             sha,
+            steps: planned.steps,
+            environment: planned.environment,
+            refused: planned.refused,
             manual: ir.triggers.0.contains_key("manual"),
             api: ir.triggers.0.contains_key("api"),
             secret_steps: secret_steps(&ir),

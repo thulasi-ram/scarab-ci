@@ -23,9 +23,12 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Minting an API token needs `used_by`.** A request to `POST /v1/me/tokens` or `POST /v1/orgs/{org}/tokens` says who uses the
   token: `"used_by": "me"`, or `"agent"` for an agent or a service that acts for you. Without it the answer is 400. Change scripts
   that mint tokens when every server runs this release: 0.36 refuses the field. Tokens that exist keep working as they are.
-- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0186_revert.sql`. It deletes the
-  service accounts, and revokes their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36
-  refuses both kinds of token. Create the first service account when every server runs this release.
+- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0188_revert.sql`,
+  `0187_revert.sql` and `0186_revert.sql` in this order. The last one deletes the service accounts, and revokes
+  their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36 refuses both kinds of token. Create
+  the first service account when every server runs this release.
+- **The first start builds two indexes on the table of Runs.** Runs can be written while that goes on, and a server is not ready
+  before it is done, so it starts later on an install with many Runs.
 - **A login provider with the id `service` stops the server at startup**, as does an entry of `SCARAB_OAUTH_OWNERS` that starts with
   `service:`. Service accounts use that name.
 
@@ -38,6 +41,13 @@ release.yml uses that version's section as the GitHub Release text. See
 - **An API token can be made for an agent.** It is yours and does at most what you may, and it approves no gate, gives no secret
   input, uploads no file and sends you nothing to confirm.
   [A token for an agent](https://thulasi-ram.github.io/scarab-ci/usage/api-tokens/#a-token-for-an-agent).
+- **A pipeline can name its category.** A top-level `display_category: Deploys` sets the heading it is listed under on the Run
+  pipeline page, and changes nothing else. Scarab 0.36 refuses a file that has the key, so upgrade every server before you add it.
+  [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#the-model-in-brief).
+- **A new Run pipeline page.** It lists the pipelines you ran last and the others by category, with their recent Runs, and shows the
+  Steps that will run and the inputs side by side with the list. The branch picker searches branches and tags, starts with the
+  default branch and yours, and takes a pasted commit.
+  [Starting a Run by hand](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-by-hand).
 
 ## [0.36.0] - 2027-01-01
 

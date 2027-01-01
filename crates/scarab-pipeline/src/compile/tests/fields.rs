@@ -584,6 +584,48 @@ fn retention_profile_rides_into_the_ir_and_an_empty_name_is_rejected() {
     assert!(errs.iter().any(|e| e.contains("retention_profile")));
 }
 
+/// `display_category:` is display only. A Run's stored IR never has it, so a
+/// server that predates the key still reads the Run. Kills: carrying the
+/// authored value into the compiled IR, and dropping the check of the value.
+#[test]
+fn display_category_is_checked_and_stays_out_of_the_compiled_ir() {
+    let steps = "steps: [{ id: a, image: busybox }]";
+    let ir = compile(&format!("display_category: Deploys\n{steps}"));
+    assert_eq!(ir, compile(steps));
+    let long = "x".repeat(41);
+    for (written, why) in [
+        ("\"  \"", "is empty"),
+        (long.as_str(), "longer than 40 characters"),
+        ("\"a\\u0007b\"", "control character"),
+        ("\"a\\u202Eb\"", "cannot be seen"),
+    ] {
+        let errs = errors(&format!("display_category: {written}\n{steps}"));
+        assert!(
+            errs.len() == 1 && errs[0].contains(why),
+            "{written}: {errs:?}"
+        );
+    }
+    compile(&format!("display_category: {}\n{steps}", "é".repeat(40)));
+}
+
+/// A library is no entry of the Run pipeline page, so the key would do
+/// nothing there. Kills: inlining a library that sets it without a word.
+#[test]
+fn a_library_that_sets_display_category_is_refused() {
+    let libs = super::libs(&[(
+        ".scarab/lib/b.yaml",
+        "display_category: Builds\nsteps: [{ id: b, image: busybox }]",
+    )]);
+    let errs = super::errors_with(
+        "steps: [{ id: a, invoke: \"file:.scarab/lib/b.yaml\" }]",
+        &libs,
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("sets `display_category`")),
+        "{errs:?}"
+    );
+}
+
 /// The shared named-registry machinery (ADR-0065 consequence): one
 /// helper serves both operator profile kinds — lookup, the default flag,
 /// and registry validation (empty/duplicate names, two defaults).

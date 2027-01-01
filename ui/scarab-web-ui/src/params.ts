@@ -468,6 +468,22 @@ export function formValuesToKeep(
   return out;
 }
 
+/** `values` without the secrets typed into it, and their names: a secret was
+ * typed for the steps one file sends it to, so a form for another pipeline or
+ * another branch does not start with it. */
+export function withoutSecrets(values: Record<string, unknown>): {
+  values: Record<string, unknown>;
+  secrets: string[];
+} {
+  const isSecret = (v: unknown) =>
+    isSecretFile(v) || (typeof v === "object" && v !== null && ("secret" in v || "secret_base64" in v));
+  const all = Object.entries(values);
+  return {
+    values: Object.fromEntries(all.filter(([, v]) => !isSecret(v))),
+    secrets: all.filter(([, v]) => isSecret(v)).map(([name]) => name),
+  };
+}
+
 /** What the Run dialog's footer says while a file input holds the run back:
  * the file still uploading, else the file inputs with no file. Null when
  * every file input has one. */

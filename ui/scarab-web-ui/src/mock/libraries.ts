@@ -39,7 +39,7 @@
 //   /acme/orders-api/run                         the compile errors (pick release)
 //   /acme/orders-api?status=refused              refused rows
 import type { components } from "../api/schema";
-import { mockStepId, mockStepKey } from "./step-keys";
+import { mockStepId, mockStepKey } from "./base";
 import { mockPluginFrames, pluginFrameRoute } from "./plugins";
 
 type S = components["schemas"];

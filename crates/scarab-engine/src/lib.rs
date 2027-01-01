@@ -83,9 +83,9 @@ pub use logstore::{
 };
 pub use ports::{
     AdmittedCloudIdentity, AdmittedCredential, Clock, ConcurrencyPolicy, ConditionCheck, Db,
-    Executor, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState, ReplacedWhile,
-    RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES,
-    SCHEDULER_LEASE,
+    Executor, HandStartedRun, IdentityRefresh, LogChunks, LogFrom, LogSourceRef, LogSourceState,
+    PipelineRecentRun, PipelineRecentRuns, ReplacedWhile, RunSettlement, SnapshotRetention,
+    StepLaunch, WorkspaceSnapshots, MIN_DOCUMENT_STRING_BYTES, SCHEDULER_LEASE,
 };
 pub use run::{
     allowed_failures, check_lane_messages, check_lanes, CheckLane, CheckLaneChanged, LaneVerdict,

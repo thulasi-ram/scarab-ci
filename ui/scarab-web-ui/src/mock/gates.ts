@@ -13,8 +13,7 @@
 import type { components } from "../api/schema";
 import type { GateFailure, GateFailuresPage } from "../api/runs";
 import { ENV_GATE_RUN_ID, GATES_RUN_ID, RICH_RUN_ID } from "./runs";
-import { mockStepKey } from "./step-keys";
-import { ago, json, min, now } from "./base";
+import { ago, json, min, now, mockStepKey } from "./base";
 
 type GateWaitDto = components["schemas"]["GateWaitDto"];
 type GateWaitsPage = components["schemas"]["GateWaitsPage"] & { truncated?: boolean };

@@ -152,6 +152,12 @@ pub struct PipelineIr {
     /// friendlier label without renaming the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The heading the Run pipeline page lists this pipeline under
+    /// (`display_category:`). Display only: it changes nothing about a Run,
+    /// so a compiled IR never carries it. Checked by
+    /// [`checked_display_category`]; a library that sets it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_category: Option<String>,
     /// The events that start this pipeline (`on:`), keyed by trigger kind. Empty
     /// means "no automatic triggers" (API/manual only). Matched against a
     /// normalized forge event via [`matches_trigger`] (ADR-0009, 0010).
@@ -210,6 +216,32 @@ pub struct PipelineIr {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<SharedServiceSpec>,
     pub steps: Vec<StepSpec>,
+}
+
+/// The most characters a `display_category:` holds: one line of the Run
+/// pipeline page's list.
+pub const MAX_DISPLAY_CATEGORY_CHARS: usize = 40;
+
+/// `written` as the category to show: without the spaces around it, or why
+/// it cannot be one.
+pub fn checked_display_category(written: &str) -> Result<&str, String> {
+    let category = written.trim();
+    if category.is_empty() {
+        return Err("`display_category` is empty; write a name or remove it".to_string());
+    }
+    if category.chars().count() > MAX_DISPLAY_CATEGORY_CHARS {
+        return Err(format!(
+            "`display_category` is longer than {MAX_DISPLAY_CATEGORY_CHARS} characters"
+        ));
+    }
+    if category.chars().any(crate::params::is_hidden_char) {
+        return Err(
+            "`display_category` has a control character or a character that cannot be seen; \
+             remove it"
+                .to_string(),
+        );
+    }
+    Ok(category)
 }
 
 impl PipelineIr {
