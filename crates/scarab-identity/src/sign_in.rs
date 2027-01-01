@@ -81,7 +81,7 @@ impl SignInRefusal {
     pub fn of(error: &IdentityError) -> Self {
         match error {
             IdentityError::LinkOnly(_) => Self::LinkOnlyProvider,
-            IdentityError::Issuance(_) => Self::ProviderFailed,
+            IdentityError::Issuance(_) | IdentityError::Busy => Self::ProviderFailed,
             IdentityError::AccessRemoved => Self::AccessRemoved,
             _ => Self::CodeRefused,
         }

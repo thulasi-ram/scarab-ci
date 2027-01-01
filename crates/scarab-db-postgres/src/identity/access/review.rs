@@ -1,10 +1,15 @@
 //! Who has access to what, for an access review (ADR-0111 §5): every grant as
-//! one row, and the people they name. Two statements, however many people and
-//! orgs there are, and the grants of one snapshot.
+//! one row, and the people they name. The grants are one statement, of one
+//! snapshot. An install can have millions, a role for each person in each
+//! repository, so they are read a batch at a time.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use sqlx::Row;
+use futures::TryStreamExt;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
+use tokio::sync::{mpsc, SemaphorePermit};
 
 use scarab_identity::{names_a_group, ForgeLogin, IdentityError};
 
@@ -62,13 +67,36 @@ pub struct OwnerCandidate {
     pub emails: Vec<(String, String)>,
 }
 
-/// The review of an org, or of the whole install.
+/// Whose access to review.
+#[derive(Debug, Clone, Default)]
+pub struct AccessReviewOf {
+    /// `None`: every org.
+    pub org: Option<String>,
+    pub now_ms: i64,
+    /// Whoever signs in reads every org.
+    pub everyone_reads: bool,
+    /// Match the members of forge teams to people.
+    pub logins: Vec<ForgeLogin>,
+    /// Ids to look up with the people of the first batch.
+    pub also: Vec<String>,
+}
+
+/// A part of the review.
 #[derive(Debug, Default)]
 pub struct AccessReview {
     pub grants: Vec<AccessGrant>,
     /// By each name a grant uses.
     pub people: BTreeMap<String, ReviewedPerson>,
+    /// Nothing comes after it. A review that stops without one is not whole.
+    pub last: bool,
 }
+
+/// How many grants a batch has.
+const BATCH: usize = 1_000;
+
+/// How long a batch waits for the reader to take the one before it. The review
+/// holds a connection meanwhile.
+const READER_WAIT: Duration = Duration::from_secs(60);
 
 /// `$1` the org, or NULL for all; `$2` now; `$3`, `$4` the login providers and
 /// their forges; `$5` whether whoever signs in reads every org.
@@ -153,107 +181,23 @@ const GRANTS: &str = "
     ORDER BY org NULLS FIRST, kind, repository NULLS FIRST, environment, person, name, created_at";
 
 impl PostgresDb {
-    /// Who has access to `org`, or to any org without one, at `now_ms`.
-    /// `everyone_reads`: whoever signs in reads every org. `logins` match the
-    /// members of forge teams to people. `also`: ids to look up with them.
-    pub async fn access_review(
+    /// Who has access, in batches. The first has the people of
+    /// [`AccessReviewOf::also`]. Reading stops when the receiver is dropped,
+    /// or takes nothing for [`READER_WAIT`]; `slot` is given back then.
+    pub fn access_review(
         &self,
-        org: Option<&str>,
-        now_ms: i64,
-        everyone_reads: bool,
-        logins: &[ForgeLogin],
-        also: &[String],
-    ) -> Result<AccessReview, IdentityError> {
-        let (providers, forges): (Vec<&str>, Vec<&str>) = logins
-            .iter()
-            .map(|l| (l.provider.as_str(), l.forge_url.as_str()))
-            .unzip();
-        let grants: Vec<AccessGrant> = sqlx::query(GRANTS)
-            .bind(org)
-            .bind(now_ms)
-            .bind(&providers)
-            .bind(&forges)
-            .bind(everyone_reads)
-            .fetch_all(self.pool())
-            .await
-            .map_err(identity_err)?
-            .iter()
-            .map(|r| AccessGrant {
-                kind: r.get("kind"),
-                person: r.get("person"),
-                org: r.get("org"),
-                repository: r.get("repository"),
-                environment: r.get("environment"),
-                name: r.get("name"),
-                role: r.get("role"),
-                origin: r.get("origin"),
-                given_by: r.get("given_by"),
-                contact: r.get("contact"),
-                created_at: r.get("created_at"),
-                last_used_at: r.get("last_used_at"),
-                expires_at: r.get("expires_at"),
-                read_at: r.get("read_at"),
-            })
-            .collect();
-        let mut names: Vec<&String> = grants
-            .iter()
-            .flat_map(|g| [&g.person, &g.given_by, &g.contact])
-            .flatten()
-            .filter(|name| !names_a_group(name))
-            .chain(also)
-            .collect();
-        names.sort();
-        names.dedup();
-        let people = self.reviewed_people(&names).await?;
-        Ok(AccessReview { grants, people })
-    }
-
-    /// The people `names` (ids, or handles in old rows) stand for, merges
-    /// followed.
-    async fn reviewed_people(
-        &self,
-        names: &[&String],
-    ) -> Result<BTreeMap<String, ReviewedPerson>, IdentityError> {
-        let rows = sqlx::query(
-            "WITH RECURSIVE named AS (
-                 SELECT n.name, p.id = n.name AS by_id, p.id, p.merged_into
-                   FROM unnest($1::text[]) AS n (name)
-                   JOIN principals p ON p.id = n.name OR p.handle = n.name
-                 UNION
-                 SELECT n.name, n.by_id, p.id, p.merged_into
-                   FROM named n JOIN principals p ON p.id = n.merged_into
-             )
-             SELECT DISTINCT ON (n.name) n.name, p.id, p.handle, p.removed_at,
-                    i.last_login_at, i.accounts
-               FROM named n JOIN principals p ON p.id = n.id
-               LEFT JOIN LATERAL (
-                    SELECT max(last_login_at) AS last_login_at,
-                           array_agg(provider || CASE WHEN handle LIKE '%@%' THEN ''
-                                                      ELSE ':' || handle END
-                                     ORDER BY provider) AS accounts
-                      FROM principal_identities WHERE principal_id = p.id) i ON TRUE
-              WHERE n.merged_into IS NULL
-              ORDER BY n.name, n.by_id DESC",
-        )
-        .bind(names)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| {
-                let person = ReviewedPerson {
-                    id: r.get("id"),
-                    handle: r.get("handle"),
-                    accounts: r
-                        .get::<Option<Vec<String>>, _>("accounts")
-                        .unwrap_or_default(),
-                    last_sign_in: r.get("last_login_at"),
-                    removed_at: r.get("removed_at"),
-                };
-                (r.get("name"), person)
-            })
-            .collect())
+        of: AccessReviewOf,
+        slot: SemaphorePermit<'static>,
+    ) -> mpsc::Receiver<Result<AccessReview, IdentityError>> {
+        let (tx, rx) = mpsc::channel(1);
+        let pool = self.pool().clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            if let Err(e) = send_batches(&pool, &of, &tx).await {
+                let _ = tokio::time::timeout(READER_WAIT, tx.send(Err(e))).await;
+            }
+        });
+        rx
     }
 
     /// The people who signed in and whom one of the owners `entries` may name,
@@ -312,4 +256,117 @@ impl PostgresDb {
             })
             .collect()
     }
+}
+
+async fn send_batches(
+    pool: &PgPool,
+    of: &AccessReviewOf,
+    tx: &mpsc::Sender<Result<AccessReview, IdentityError>>,
+) -> Result<(), IdentityError> {
+    let (providers, forges): (Vec<&str>, Vec<&str>) = of
+        .logins
+        .iter()
+        .map(|l| (l.provider.as_str(), l.forge_url.as_str()))
+        .unzip();
+    let mut rows = sqlx::query(GRANTS)
+        .bind(&of.org)
+        .bind(of.now_ms)
+        .bind(&providers)
+        .bind(&forges)
+        .bind(of.everyone_reads)
+        .fetch(pool);
+    let mut also = of.also.as_slice();
+    loop {
+        let mut batch = AccessReview::default();
+        while batch.grants.len() < BATCH && !batch.last {
+            match rows.try_next().await.map_err(identity_err)? {
+                Some(row) => batch.grants.push(grant(&row)),
+                None => batch.last = true,
+            }
+        }
+        let mut names: Vec<&String> = batch
+            .grants
+            .iter()
+            .flat_map(|g| [&g.person, &g.given_by, &g.contact])
+            .flatten()
+            .filter(|name| !names_a_group(name))
+            .chain(std::mem::take(&mut also))
+            .collect();
+        names.sort();
+        names.dedup();
+        batch.people = reviewed_people(pool, &names).await?;
+        let last = batch.last;
+        // The reader left, or stopped reading: it sees no last batch.
+        let taken = tokio::time::timeout(READER_WAIT, tx.send(Ok(batch))).await;
+        if last || !matches!(taken, Ok(Ok(()))) {
+            return Ok(());
+        }
+    }
+}
+
+fn grant(r: &PgRow) -> AccessGrant {
+    AccessGrant {
+        kind: r.get("kind"),
+        person: r.get("person"),
+        org: r.get("org"),
+        repository: r.get("repository"),
+        environment: r.get("environment"),
+        name: r.get("name"),
+        role: r.get("role"),
+        origin: r.get("origin"),
+        given_by: r.get("given_by"),
+        contact: r.get("contact"),
+        created_at: r.get("created_at"),
+        last_used_at: r.get("last_used_at"),
+        expires_at: r.get("expires_at"),
+        read_at: r.get("read_at"),
+    }
+}
+
+/// The people `names` (ids, or handles in old rows) stand for, merges
+/// followed.
+async fn reviewed_people(
+    pool: &PgPool,
+    names: &[&String],
+) -> Result<BTreeMap<String, ReviewedPerson>, IdentityError> {
+    let rows = sqlx::query(
+        "WITH RECURSIVE named AS (
+             SELECT n.name, p.id = n.name AS by_id, p.id, p.merged_into
+               FROM unnest($1::text[]) AS n (name)
+               JOIN principals p ON p.id = n.name OR p.handle = n.name
+             UNION
+             SELECT n.name, n.by_id, p.id, p.merged_into
+               FROM named n JOIN principals p ON p.id = n.merged_into
+         )
+         SELECT DISTINCT ON (n.name) n.name, p.id, p.handle, p.removed_at,
+                i.last_login_at, i.accounts
+           FROM named n JOIN principals p ON p.id = n.id
+           LEFT JOIN LATERAL (
+                SELECT max(last_login_at) AS last_login_at,
+                       array_agg(provider || CASE WHEN handle LIKE '%@%' THEN ''
+                                                  ELSE ':' || handle END
+                                 ORDER BY provider) AS accounts
+                  FROM principal_identities WHERE principal_id = p.id) i ON TRUE
+          WHERE n.merged_into IS NULL
+          ORDER BY n.name, n.by_id DESC",
+    )
+    .bind(names)
+    .fetch_all(pool)
+    .await
+    .map_err(identity_err)?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let person = ReviewedPerson {
+                id: r.get("id"),
+                handle: r.get("handle"),
+                accounts: r
+                    .get::<Option<Vec<String>>, _>("accounts")
+                    .unwrap_or_default(),
+                last_sign_in: r.get("last_login_at"),
+                removed_at: r.get("removed_at"),
+            };
+            (r.get("name"), person)
+        })
+        .collect())
 }

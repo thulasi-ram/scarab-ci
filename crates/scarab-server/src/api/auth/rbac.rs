@@ -262,7 +262,9 @@ async fn change_role(
 /// was removed meanwhile is a 409.
 fn db_error(e: scarab_identity::IdentityError) -> ApiError {
     match e {
-        scarab_identity::IdentityError::AccessRemoved => e.into(),
+        scarab_identity::IdentityError::AccessRemoved | scarab_identity::IdentityError::Busy => {
+            e.into()
+        }
         failed => ApiError::Db(DbError::Other(failed.to_string())),
     }
 }
@@ -607,10 +609,6 @@ pub(crate) async fn import_bindings(
             )
             .await
             .map_err(ApiError::from)?;
-        // The forge still lists them, and Scarab gives them nothing.
-        if person.removed_at.is_some() {
-            continue;
-        }
         let principal = person.id;
         match seeds.iter_mut().find(|(s, _)| *s == principal) {
             Some((_, r)) => *r = (*r).max(role),
@@ -628,6 +626,8 @@ pub(crate) async fn import_bindings(
     Ok(Json(
         seeds
             .into_iter()
+            // The import gave a removed person nothing.
+            .filter(|(s, _)| people.get(s).is_none_or(|p| p.removed_at.is_none()))
             .map(|(subject, role)| {
                 binding_dto(
                     &people,

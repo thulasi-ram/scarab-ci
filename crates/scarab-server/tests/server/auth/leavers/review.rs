@@ -3,8 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, StatusCode};
 use scarab_server::config::SignInReads;
 use serde_json::json;
 use tower::ServiceExt;
@@ -132,11 +131,10 @@ async fn a_review_has_a_row_for_each_grant_and_is_read_by_who_may() {
         StatusCode::OK
     );
 
-    let csv = Request::get("/v1/access-review?org=acme&format=csv")
-        .header("cookie", format!("scarab_session={}", carl.id))
-        .body(Body::empty())
-        .unwrap();
+    let as_csv = "/v1/access-review?org=acme&format=csv";
+    let csv = cookie_req("GET", as_csv, None, &carl);
     let resp = w.h.app.clone().oneshot(csv).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()[header::CONTENT_TYPE],
         "text/csv; charset=utf-8"
@@ -218,5 +216,40 @@ async fn a_review_of_more_people_asks_no_more_queries() {
     assert!(rows(&review, "org_role").len() > 200);
     let many = count.load(Ordering::SeqCst);
     assert!(many <= few, "{few} statements, then {many}");
+    w.tdb.cleanup().await;
+}
+
+/// An install with more roles than one JSON answer takes: a role for a person
+/// in each of many repositories.
+/// Kills: a review made whole in memory, however long; a refusal that does not
+/// say what to do; and a CSV that stops at the limit or at a batch.
+#[tokio::test]
+async fn a_review_too_long_for_json_is_whole_as_csv() {
+    let Some(mut w) = world(&["root"], |st| st).await else {
+        return;
+    };
+    w.run(
+        "INSERT INTO rbac_bindings (subject, org, project, role)
+             SELECT 'ada', 'acme', 'web-' || n, 'member' FROM generate_series(1, 50001) AS n;",
+    )
+    .await;
+    let (st, b) = w.root("GET", "/v1/access-review", None).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert_eq!(b["code"], "access_review_too_large");
+    assert!(b.to_string().contains("format=csv"), "{b}");
+
+    let csv = cookie_req("GET", "/v1/access-review?format=csv", None, &w.root);
+    let resp = w.h.app.clone().oneshot(csv).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let repositories: BTreeSet<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("\"repository_role\""))
+        .map(|line| line.split(',').nth(7).unwrap())
+        .collect();
+    assert_eq!(repositories.len(), 50_001);
     w.tdb.cleanup().await;
 }

@@ -199,7 +199,11 @@ async fn the_session_table_holds_no_id_or_csrf_token_in_clear() {
 }
 
 async fn apply_through(pool: &PgPool, last_version: i64) {
-    for m in MIGRATOR.iter().filter(|m| m.version <= last_version) {
+    apply(pool, 0..=last_version).await;
+}
+
+async fn apply(pool: &PgPool, versions: std::ops::RangeInclusive<i64>) {
+    for m in MIGRATOR.iter().filter(|m| versions.contains(&m.version)) {
         sqlx::raw_sql(&m.sql)
             .execute(pool)
             .await
@@ -262,6 +266,9 @@ async fn migration_0064_hashes_live_sessions_in_place() {
         "Postgres sha256() must agree with the Rust digest"
     );
 
+    // The lookup also reads the column of 0190. Not every migration up to it:
+    // 0093 ends all sessions.
+    apply(&tdb.pool, 190..=190).await;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     let got = db
         .get("6f1c9a52-0d6e-4f7b-9a43-1d2f3e4a5b6c")

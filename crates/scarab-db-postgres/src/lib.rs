@@ -84,9 +84,12 @@ pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::{run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
-pub use identity::access::review::{AccessGrant, AccessReview, OwnerCandidate, ReviewedPerson};
+pub use identity::access::review::{
+    AccessGrant, AccessReview, AccessReviewOf, OwnerCandidate, ReviewedPerson,
+};
 pub use identity::access::{
-    AccessChange, AccessEnded, AccessHeld, NamedIn, OrgAccessEnded, Place, RemovedPerson,
+    AccessChange, AccessEnded, AccessHeld, AccessRemoval, NamedIn, OrgAccessEnded, Place,
+    RemovedPerson,
 };
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
@@ -1755,7 +1758,12 @@ pub(crate) fn role_from_str(s: &str) -> Option<scarab_identity::Role> {
 }
 
 pub(crate) fn identity_err(e: sqlx::Error) -> scarab_identity::IdentityError {
-    scarab_identity::IdentityError::Issuance(e.to_string())
+    match &e {
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(LOCK_NOT_AVAILABLE) => {
+            scarab_identity::IdentityError::Busy
+        }
+        _ => scarab_identity::IdentityError::Issuance(e.to_string()),
+    }
 }
 
 /// A sqlx error as the plugin store reports it. No connection free in time

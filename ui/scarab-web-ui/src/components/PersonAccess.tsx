@@ -26,11 +26,10 @@ export default function PersonAccessRow(props: { id: string; display: string; on
   };
   const remove = async () => {
     const done: AccessRemoved = await removePerson(props.id);
-    const open = unfinished(done.named_in).length;
     await changed(
-      open === 0
+      done.finished
         ? `${props.display} has no access any more.`
-        : `${props.display} has no access any more. Some lists still name them: see below.`,
+        : `${props.display} has no access any more. Some lists may still name them.`,
     );
   };
   const finishing = useAction(remove);

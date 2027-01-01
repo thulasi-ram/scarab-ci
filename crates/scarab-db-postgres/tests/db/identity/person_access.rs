@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::common::{fresh_db, wait_until_blocked, TestDb};
-use scarab_db_postgres::{AccessChange, AccessEnded, OrgAccessEnded, PostgresDb};
+use scarab_db_postgres::{AccessChange, AccessEnded, AccessRemoval, OrgAccessEnded, PostgresDb};
 use scarab_identity::{
     session_id_hash, AllOrgsRole, ApiTokenStore, Binding, BindingOrigin, FoldedPasskey,
     IdentityError, IdentityStore, LoginKind, OAuthAuthorizationCode, OAuthGrant, OAuthStore,
@@ -104,6 +104,10 @@ fn event(kind: &str, org: Option<&str>, at: i64, detail: serde_json::Value) -> S
 
 /// Root removes ada at `at`.
 async fn remove(db: &PostgresDb, at: i64) -> AccessEnded {
+    removal(db, at).await.unwrap().ended
+}
+
+async fn removal(db: &PostgresDb, at: i64) -> Result<AccessRemoval, IdentityError> {
     let install = |ended: &AccessEnded| event("person.removed", None, at, ended.detail());
     let in_org = |org: &str, ended: OrgAccessEnded| {
         let detail = serde_json::json!({ "roles": ended.roles, "tokens": ended.tokens });
@@ -115,7 +119,7 @@ async fn remove(db: &PostgresDb, at: i64) -> AccessEnded {
         at,
         event: &install,
     };
-    db.remove_access(&change, &in_org).await.unwrap()
+    db.remove_access(&change, &in_org).await
 }
 
 async fn text(pool: &PgPool, sql: &str) -> String {
@@ -181,9 +185,73 @@ async fn a_removal_ends_everything_once_and_leaves_everyone_else_alone() {
     let events = "person.removed@- left_org.access_removed@acme left_org.access_removed@globex";
     assert_eq!(text(&tdb.pool, EVENTS).await, events);
 
-    assert_eq!(remove(&db, 200).await, AccessEnded::default());
+    let again = removal(&db, 200).await.unwrap();
+    assert_eq!((again.ended, again.since), (AccessEnded::default(), 100));
     assert_eq!(text(&tdb.pool, EVENTS).await, events);
-    assert_eq!(db.removed_people().await.unwrap()[0].removed_at, 100);
+    tdb.cleanup().await;
+}
+
+/// Ada approved and signed in under `old` before she linked it to her account.
+/// Kills: a removal that marks her and not `old`, whose approvals then go on
+/// counting; one that lists her twice; and a restore that leaves `old` removed.
+#[tokio::test]
+async fn a_removal_and_a_restore_reach_the_accounts_folded_into_a_person() {
+    let Some((tdb, db)) = world().await else {
+        return;
+    };
+    let marked = || async {
+        let ids = ["ada".to_string(), "old".to_string(), "bob".to_string()];
+        let mut found = Vec::new();
+        for p in db.lookup_many(&ids).await.unwrap() {
+            if p.removed_at.is_some() {
+                found.push(p.id);
+            }
+        }
+        found.sort();
+        found
+    };
+    remove(&db, 100).await;
+    assert_eq!(marked().await, ["ada", "old"]);
+    let listed = db.removed_people().await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!((listed[0].id.as_str(), listed[0].removed_at), ("ada", 100));
+    let as_old = SessionStore::put(&*db, &session("s9", "old"), None).await;
+    assert!(
+        matches!(as_old, Err(IdentityError::AccessRemoved)),
+        "{as_old:?}"
+    );
+
+    let restored = |ended: &AccessEnded| event("person.restored", None, 200, ended.detail());
+    let change = AccessChange {
+        principal: "ada",
+        by: "root",
+        at: 200,
+        event: &restored,
+    };
+    assert!(db.restore_access(&change).await.unwrap().is_some());
+    assert!(marked().await.is_empty());
+    tdb.cleanup().await;
+}
+
+/// Somebody else holds ada's row for longer than a removal waits.
+/// Kills: a removal that waits for ever, or that answers as if the database
+/// were broken; and one that leaves her half removed.
+#[tokio::test]
+async fn a_removal_that_waits_too_long_changes_nothing_and_says_busy() {
+    let Some((tdb, db)) = world().await else {
+        return;
+    };
+    let before = text(&tdb.pool, LEFT).await;
+    let mut holder = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM principals WHERE id = 'ada' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let tried = removal(&db, 100).await;
+    assert!(matches!(tried, Err(IdentityError::Busy)), "{tried:?}");
+    holder.rollback().await.unwrap();
+    assert_eq!(text(&tdb.pool, LEFT).await, before);
+    assert!(db.removed_people().await.unwrap().is_empty());
     tdb.cleanup().await;
 }
 
@@ -213,6 +281,9 @@ async fn what_an_older_server_writes_for_a_removed_person_does_not_work() {
     let late = "SELECT id FROM api_tokens WHERE name = 'late' AND revoked_at IS NULL";
     older().await;
     assert_eq!(db.get("late").await.unwrap(), None);
+    // What a plugin's page asks with.
+    let by_hash = db.binding_by_id_hash(&session_id_hash("late")).await;
+    assert!(by_hash.unwrap().is_none());
     let id = text(&tdb.pool, late).await;
     assert_eq!(db.by_id(&id).await.unwrap(), None);
 

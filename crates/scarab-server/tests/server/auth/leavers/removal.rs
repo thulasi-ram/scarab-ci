@@ -193,7 +193,41 @@ async fn a_removal_that_stopped_half_way_is_shown_and_finished_by_asking_again()
 
     w.run("DROP TRIGGER refuse_event ON org_security_events")
         .await;
-    assert!(unfinished(&w.remove("ada").await).is_empty());
+    let done = w.remove("ada").await;
+    assert!(unfinished(&done).is_empty());
+    assert_eq!(done["finished"], true, "{done}");
+    w.tdb.cleanup().await;
+}
+
+/// The lists that name ada cannot be read once her access has ended.
+/// Kills: an answer that says the removal failed when she is already out; and
+/// one that says it is all done.
+#[tokio::test]
+async fn a_removal_whose_lists_cannot_be_read_is_done_and_not_finished() {
+    let Some(mut w) = world(&["root"], |st| st).await else {
+        return;
+    };
+    let ada = w.session("ada").await;
+    w.run(ADA_EVERYWHERE).await;
+    w.run(
+        "CREATE FUNCTION hide_a_list() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN ALTER TABLE environment_maintainers RENAME TO hidden; RETURN NEW; END $$;
+         CREATE TRIGGER hide_a_list BEFORE INSERT ON org_security_events FOR EACH ROW
+             WHEN (NEW.kind = 'person.removed') EXECUTE FUNCTION hide_a_list();",
+    )
+    .await;
+    let done = w.remove("ada").await;
+    assert_eq!(done["finished"], false, "{done}");
+    assert_eq!(done["named_in"], json!([]));
+    let (st, _) = w.h.cookie("GET", "/v1/me", None, &ada).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    w.run(
+        "DROP TRIGGER hide_a_list ON org_security_events;
+         ALTER TABLE hidden RENAME TO environment_maintainers",
+    )
+    .await;
+    assert_eq!(w.remove("ada").await["finished"], true);
     w.tdb.cleanup().await;
 }
 
@@ -212,7 +246,7 @@ async fn who_cannot_be_removed_and_who_cannot_remove() {
         "INSERT INTO principals (id, handle, created_at, claimed_at, merged_into, kind) VALUES
              ('dina', 'dina', 0, 1, NULL, 'person'), ('eric', 'eric', 0, 1, NULL, 'person'),
              ('old', 'eric-old', 0, 1, 'eric', 'person'),
-             ('bot', 'service:acme/bot', 0, NULL, NULL, 'service');
+             ('p_0000000000000000000000000000000b', 'service:acme/bot', 0, NULL, NULL, 'service');
          INSERT INTO principal_identities
              (provider, external_id, principal_id, handle, email, email_verified, linked_at)
              VALUES ('default', '50', 'dina', 'dina', 'Dina@example.com', TRUE, 0);
@@ -233,8 +267,12 @@ async fn who_cannot_be_removed_and_who_cannot_remove() {
         let why = held["cannot_remove"].to_string();
         assert!(why.contains(said), "{who}: {held}");
     }
-    let (st, b) = w.root("DELETE", "/v1/principals/bot/access", None).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    let bot = "/v1/principals/p_0000000000000000000000000000000b/access";
+    for method in ["GET", "DELETE"] {
+        let (st, b) = w.root(method, bot, None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{method}: {b}");
+        assert!(b.to_string().contains("is a service account"), "{b}");
+    }
     let (st, _) = w.root("DELETE", "/v1/principals/nobody/access", None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 

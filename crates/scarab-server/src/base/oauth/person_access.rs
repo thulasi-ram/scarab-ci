@@ -13,11 +13,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scarab_db_postgres::{
-    AccessChange, AccessEnded, AccessHeld, AccessReview, NamedIn, OrgAccessEnded, OwnerCandidate,
-    Place, PostgresDb, RemovedPerson,
+    AccessChange, AccessEnded, AccessHeld, AccessRemoval, AccessReview, AccessReviewOf, NamedIn,
+    OrgAccessEnded, OwnerCandidate, Place, PostgresDb, RemovedPerson,
 };
 use scarab_identity::security_event_kind as kind;
-use scarab_identity::{ForgeLogin, IdentityError, SecurityEvent};
+use scarab_identity::{IdentityError, SecurityEvent};
+use tokio::sync::{mpsc, SemaphorePermit};
 
 use super::left_org::{LeftOrg, REMOVED_BY_OWNER_CALLER};
 
@@ -36,8 +37,8 @@ pub struct PersonAccess {
 pub(crate) struct Removal {
     pub ended: AccessEnded,
     /// Where they are named now: what was kept on purpose, and what is not
-    /// done yet.
-    pub named_in: Vec<NamedIn>,
+    /// done yet. `None` when that could not be read.
+    pub named_in: Option<Vec<NamedIn>>,
 }
 
 impl PersonAccess {
@@ -87,9 +88,26 @@ impl PersonAccess {
             at: asked.at,
             event: &install_wide,
         };
-        let ended = self.db.remove_access(&change, &in_org).await?;
+        let AccessRemoval { ended, since } = self.db.remove_access(&change, &in_org).await?;
         // From here on they have no access, so a failure is an answer and not
-        // an error: it names the orgs that are left.
+        // an error, and asking again does what is left.
+        let named_in = self.off_every_list(principal, since, asked.at).await;
+        let named_in = named_in
+            .inspect_err(|e| {
+                tracing::warn!(principal, error = %e, "a person's access was removed, and the lists that name them could not be read")
+            })
+            .ok();
+        Ok(Removal { ended, named_in })
+    }
+
+    /// Take `principal`, removed at `since`, off each org's lists. Where they
+    /// are named after that.
+    async fn off_every_list(
+        &self,
+        principal: &str,
+        since: i64,
+        now_ms: i64,
+    ) -> Result<Vec<NamedIn>, IdentityError> {
         let person = [principal.to_string()];
         let orgs: BTreeSet<String> = self
             .db
@@ -99,20 +117,10 @@ impl PersonAccess {
             .filter(|n| n.place != Place::Contact)
             .map(|n| n.org)
             .collect();
-        let since = self
-            .db
-            .removed_people()
-            .await?
-            .into_iter()
-            .find(|p| p.id == principal)
-            .map_or(asked.at, |p| p.removed_at);
         for org in &orgs {
-            self.left_org
-                .off_lists(org, principal, since, asked.at)
-                .await;
+            self.left_org.off_lists(org, principal, since, now_ms).await;
         }
-        let named_in = self.db.named_in(&person).await?;
-        Ok(Removal { ended, named_in })
+        self.db.named_in(&person).await
     }
 
     /// Let `principal` sign in again with nothing of what they had. `false`
@@ -164,19 +172,14 @@ impl PersonAccess {
         self.restore(principal, &asked).await.map(|_| ())
     }
 
-    /// Who has access to `org`, or to any org, and the people it names with
-    /// those of `also`. `logins` match forge team members to people.
-    pub(crate) async fn review(
+    /// Who has access, a batch at a time. `slot` is held while the database is
+    /// read.
+    pub(crate) fn review(
         &self,
-        org: Option<&str>,
-        now_ms: i64,
-        everyone_reads: bool,
-        logins: &[ForgeLogin],
-        also: &[String],
-    ) -> Result<AccessReview, IdentityError> {
-        self.db
-            .access_review(org, now_ms, everyone_reads, logins, also)
-            .await
+        of: AccessReviewOf,
+        slot: SemaphorePermit<'static>,
+    ) -> mpsc::Receiver<Result<AccessReview, IdentityError>> {
+        self.db.access_review(of, slot)
     }
 
     /// Who the owners `entries` may name.

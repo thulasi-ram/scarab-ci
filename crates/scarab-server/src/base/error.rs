@@ -180,6 +180,7 @@ impl From<scarab_identity::IdentityError> for ApiError {
                  restore it"
                     .into(),
             ),
+            scarab_identity::IdentityError::Busy => ApiError::Unavailable(e.to_string()),
             refused => ApiError::BadRequest(refused.to_string()),
         }
     }

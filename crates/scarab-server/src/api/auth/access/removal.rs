@@ -104,9 +104,11 @@ pub struct AccessRemovedDto {
     /// Roles in orgs and repositories.
     pub roles: u64,
     pub passkeys: u64,
-    /// The lists that still name the person. They have no access, whatever is
-    /// here; one that is not `kept` is taken care of by sending the request
-    /// again.
+    /// `false`: a list may still name the person. They have no access all the
+    /// same; sending the request again does the rest.
+    pub finished: bool,
+    /// The lists that still name the person, those `kept` on purpose included.
+    /// Empty when they could not be read, and then `finished` is `false`.
     pub named_in: Vec<NamedInDto>,
 }
 
@@ -240,7 +242,7 @@ pub(crate) async fn person_access(
 /// takes them off its approver lists, groups and maintainers; the last approver
 /// of an environment stays on the list, and their approval does not count.
 /// Service accounts they made or answer for go on. The answer lists what still
-/// names them: send the request again for what is not `kept`. Install-wide
+/// names them: send the request again unless it is `finished`. Install-wide
 /// owner only, each time with a passkey.
 #[utoipa::path(
     delete,
@@ -253,7 +255,8 @@ pub(crate) async fn person_access(
         (status = 401, description = "not signed in"),
         (status = 403, description = "`step_up_required` (mode `action`); not an install-wide owner; or an API token"),
         (status = 404, description = "nobody holds that id or handle, or this server has no sign-in"),
-        (status = 409, description = "they are on the owners list (`scarab.oauth.owners`), or they are you")
+        (status = 409, description = "they are on the owners list (`scarab.oauth.owners`), or they are you"),
+        (status = 503, description = "another change to the person went on for too long: nothing was changed, try again")
     )
 )]
 pub(crate) async fn remove_person(
@@ -284,9 +287,12 @@ pub(crate) async fn remove_person(
     )
     .await;
     let done = access.remove(&person.id, &asked).await?;
-    let unfinished = done.named_in.iter().filter(|n| !n.kept).count();
-    if unfinished > 0 {
-        tracing::warn!(person = %person.id, unfinished, "a person's access was removed and some lists still name them; removing them again finishes it");
+    let finished = done
+        .named_in
+        .as_ref()
+        .is_some_and(|named| named.iter().all(|n| n.kept));
+    if !finished {
+        tracing::warn!(person = %person.id, "a person's access was removed and some lists may still name them; removing them again finishes it");
     }
     Ok(Json(AccessRemovedDto {
         sessions: done.ended.sessions,
@@ -294,7 +300,13 @@ pub(crate) async fn remove_person(
         connected_apps: done.ended.connected_apps,
         roles: done.ended.roles + u64::from(done.ended.all_orgs_role.is_some()),
         passkeys: done.ended.passkeys,
-        named_in: done.named_in.into_iter().map(Into::into).collect(),
+        finished,
+        named_in: done
+            .named_in
+            .unwrap_or_default()
+            .into_iter()
+            .map(Into::into)
+            .collect(),
     }))
 }
 
@@ -311,7 +323,8 @@ pub(crate) async fn remove_person(
         (status = 401, description = "not signed in"),
         (status = 403, description = "`step_up_required` (mode `action`); not an install-wide owner; or an API token"),
         (status = 404, description = "nobody holds that id or handle, or this server has no sign-in"),
-        (status = 409, description = "their access is not removed")
+        (status = 409, description = "their access is not removed"),
+        (status = 503, description = "another change to the person went on for too long: nothing was changed, try again")
     )
 )]
 pub(crate) async fn restore_person(

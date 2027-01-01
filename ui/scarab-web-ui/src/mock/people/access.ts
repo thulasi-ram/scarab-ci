@@ -47,7 +47,7 @@ function remove(id: string): components["schemas"]["AccessRemovedDto"] {
   removed.set(id, { at: again?.at ?? Date.now(), named_in: left });
   allOrgsRoles.delete(id);
   for (let i = bindings.length - 1; i >= 0; i--) if (bindings[i]!.id === id) bindings.splice(i, 1);
-  return { sessions, tokens, connected_apps, passkeys, roles: roles.length, named_in: left };
+  return { sessions, tokens, connected_apps, passkeys, roles: roles.length, finished: left.every((n) => n.kept), named_in: left };
 }
 
 /** These routes' answer, or `null` for any other path. */

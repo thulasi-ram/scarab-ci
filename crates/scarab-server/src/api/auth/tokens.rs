@@ -326,7 +326,7 @@ async fn mint_personal_token(
     }
 
     let name = checked_token_name(&req.name)?;
-    let lifetime = checked_expiry(&st, req.expires_in_days)?;
+    let lifetime = checked_expiry(st, req.expires_in_days)?;
     let role = crate::api::auth::parse_role_name(&req.role)?;
     let operations = token_operation_list(req.operations)?;
 

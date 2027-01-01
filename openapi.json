@@ -285,8 +285,11 @@
           "404": {
             "description": "no such org, or this server has no sign-in"
           },
+          "413": {
+            "description": "more than 50,000 rows with `format=json` (`access_review_too_large`, JSON): ask for CSV, or name an org"
+          },
           "503": {
-            "description": "the security event log is unavailable, so the review was not answered"
+            "description": "the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again"
           }
         },
         "security": [
@@ -12380,6 +12383,9 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "another change to the person went on for too long: nothing was changed, try again"
           }
         },
         "security": [
@@ -12438,6 +12444,9 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "another change to the person went on for too long: nothing was changed, try again"
           }
         },
         "security": [
@@ -14797,7 +14806,7 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient. Disabled (404) unless an attacher is wired (k8s executor only).",
+        "summary": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient, until the person may no longer hold it: that is checked again while\nthe shell is open. Disabled (404) unless an attacher is wired (k8s executor only).",
         "operationId": "attach_step",
         "parameters": [
           {
@@ -14905,7 +14914,7 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes. Disabled (404) unless a debug launcher is wired (k8s only).",
+        "summary": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes, as it does when the person loses access. Disabled (404)\nunless a debug launcher is wired (k8s only).",
         "operationId": "debug_pod_step",
         "parameters": [
           {
@@ -16358,6 +16367,7 @@
           "connected_apps",
           "roles",
           "passkeys",
+          "finished",
           "named_in"
         ],
         "properties": {
@@ -16366,12 +16376,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "finished": {
+            "type": "boolean",
+            "description": "`false`: a list may still name the person. They have no access all the\nsame; sending the request again does the rest."
+          },
           "named_in": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/NamedInDto"
             },
-            "description": "The lists that still name the person. They have no access, whatever is\nhere; one that is not `kept` is taken care of by sending the request\nagain."
+            "description": "The lists that still name the person, those `kept` on purpose included.\nEmpty when they could not be read, and then `finished` is `false`."
           },
           "passkeys": {
             "type": "integer",

@@ -1483,6 +1483,10 @@ pub enum IdentityError {
     /// and no credential is made for them.
     #[error("your access to this Scarab was removed; ask an owner to restore it")]
     AccessRemoved,
+    /// Another change held what this one needs for longer than it waits.
+    /// Nothing was written.
+    #[error("another change to the same person or org is being made; nothing was changed, try again in a moment")]
+    Busy,
 }
 
 /// Inbound login via OAuth / OIDC.

@@ -149,12 +149,10 @@ impl ApproverStanding<'_> {
         environment: &str,
     ) -> Result<Vec<UncountedApproval>, String> {
         let current = scarab_engine::gate_approvers(events, step);
-        let people = crate::base::people::People::lookup(
-            self.identities,
-            current.iter().map(String::as_str),
-        )
-        .await;
-        let removed = self.removed(&current).await?;
+        let people =
+            crate::base::people::People::read(self.identities, current.iter().map(String::as_str))
+                .await
+                .map_err(|e| format!("identities: {e}"))?;
         let mut out: Vec<UncountedApproval> = Vec::new();
         for by in &current {
             let approver = people.id(by);
@@ -177,7 +175,8 @@ impl ApproverStanding<'_> {
                 .unwrap_or(i64::MIN);
             // Before the rule on owners entries, one of which passes anybody
             // when it names an email.
-            let why = if removed.contains(&approver) {
+            let removed = people.get(by).is_some_and(|p| p.removed_at.is_some());
+            let why = if removed {
                 Some(Uncounted::Removed)
             } else if self
                 .left_org_after(org, environment, &approver, approved_at)
@@ -194,22 +193,6 @@ impl ApproverStanding<'_> {
             }
         }
         Ok(out)
-    }
-
-    /// The ids among `approvers` of people whose access was removed.
-    async fn removed(&self, approvers: &[String]) -> Result<Vec<String>, String> {
-        let Some(store) = self.identities.filter(|_| !approvers.is_empty()) else {
-            return Ok(Vec::new());
-        };
-        let people = store
-            .lookup_many(approvers)
-            .await
-            .map_err(|e| format!("identities: {e}"))?;
-        Ok(people
-            .into_iter()
-            .filter(|p| p.removed_at.is_some())
-            .map(|p| p.id)
-            .collect())
     }
 
     /// Whether `approver` holds Write or higher on `org/project` now.

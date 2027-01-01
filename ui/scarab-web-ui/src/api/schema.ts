@@ -3863,7 +3863,8 @@ export interface paths {
          *     surface. Only a running step has a live Pod (they are `restartPolicy: Never`
          *     and gone once done), so a terminal/pending step is refused. Bridges the
          *     Pod's TTY to the socket: client text/binary → shell stdin, shell output →
-         *     client. Disabled (404) unless an attacher is wired (k8s executor only).
+         *     client, until the person may no longer hold it: that is checked again while
+         *     the shell is open. Disabled (404) unless an attacher is wired (k8s executor only).
          */
         get: operations["attach_step"];
         put?: never;
@@ -3909,7 +3910,8 @@ export interface paths {
          *     running `sleep` so the operator can shell in and debug. The
          *     live-attach surface needs a still-running step; this one works after the fact.
          *     Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-         *     the socket closes. Disabled (404) unless a debug launcher is wired (k8s only).
+         *     the socket closes, as it does when the person loses access. Disabled (404)
+         *     unless a debug launcher is wired (k8s only).
          */
         get: operations["debug_pod_step"];
         put?: never;
@@ -4340,9 +4342,13 @@ export interface components {
             /** Format: int64 */
             connected_apps: number;
             /**
-             * @description The lists that still name the person. They have no access, whatever is
-             *     here; one that is not `kept` is taken care of by sending the request
-             *     again.
+             * @description `false`: a list may still name the person. They have no access all the
+             *     same; sending the request again does the rest.
+             */
+            finished: boolean;
+            /**
+             * @description The lists that still name the person, those `kept` on purpose included.
+             *     Empty when they could not be read, and then `finished` is `false`.
              */
             named_in: components["schemas"]["NamedInDto"][];
             /** Format: int64 */
@@ -11972,7 +11978,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the security event log is unavailable, so the review was not answered */
+            /** @description more than 50,000 rows with `format=json` (`access_review_too_large`, JSON): ask for CSV, or name an org */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21461,6 +21474,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description another change to the person went on for too long: nothing was changed, try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     restore_person: {
@@ -21521,6 +21541,13 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another change to the person went on for too long: nothing was changed, try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

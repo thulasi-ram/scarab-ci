@@ -4,15 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, Semaphore};
 use utoipa::ToSchema;
 
-use scarab_db_postgres::{AccessGrant, ReviewedPerson};
-use scarab_identity::{security_event_kind as kind, Action, ForgeLogin};
+use scarab_db_postgres::{AccessGrant, AccessReview, AccessReviewOf, ReviewedPerson};
+use scarab_identity::{security_event_kind as kind, Action, ForgeLogin, IdentityError};
 
 use crate::api::auth::all_orgs::install_owner;
 use crate::api::auth::rbac::administered_org;
@@ -107,11 +110,21 @@ enum Format {
     Csv,
 }
 
+impl Format {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Csv => "csv",
+        }
+    }
+}
+
 /// Who has access: every role, approver, group member, maintainer, API token,
 /// connected app and service account, each a row. With `org`, an Admin of the
 /// org, also with an API token of role Admin; without it, an install-wide owner
 /// in a session. CSV quotes every cell, and puts a `'` before one that a
-/// spreadsheet would run as a formula. It holds no token and no secret. Each
+/// spreadsheet would run as a formula. It has no limit on rows, and JSON has one of
+/// 50,000. It holds no token and no secret. Each
 /// read is a security event.
 #[utoipa::path(
     get,
@@ -127,7 +140,8 @@ enum Format {
         (status = 401, description = "not signed in"),
         (status = 403, description = "not an Admin of the org; or, without `org`, not an install-wide owner or an API token"),
         (status = 404, description = "no such org, or this server has no sign-in"),
-        (status = 503, description = "the security event log is unavailable, so the review was not answered")
+        (status = 413, description = "more than 50,000 rows with `format=json` (`access_review_too_large`, JSON): ask for CSV, or name an org"),
+        (status = 503, description = "the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again")
     )
 )]
 pub(crate) async fn access_review(
@@ -158,69 +172,152 @@ pub(crate) async fn access_review(
         }
     };
     let now = st.clock.now().await.0;
-    let rows = rows(&st, org.as_deref(), now).await?;
-    record(&st, &caller, org.as_deref(), rows.len(), now).await?;
-    let review = AccessReviewDto {
-        read_at: now,
-        org,
-        rows,
+    let mut review = Review::open(&st, org.as_deref(), now).await?;
+    let body = match format {
+        Format::Json => {
+            let mut rows = Vec::new();
+            while let Some(more) = review.next().await? {
+                rows.extend(more);
+                if rows.len() > MAX_JSON_ROWS {
+                    return Err(too_large());
+                }
+            }
+            record(&st, &caller, org.as_deref(), format, now).await?;
+            let review = AccessReviewDto {
+                read_at: now,
+                org: org.clone(),
+                rows,
+            };
+            Json(review).into_response()
+        }
+        Format::Csv => {
+            record(&st, &caller, org.as_deref(), format, now).await?;
+            let body = Body::from_stream(csv(review));
+            ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], body).into_response()
+        }
     };
-    Ok(download(review, format))
+    Ok(download(body, org.as_deref(), now, format))
 }
 
-/// The review's rows, the install's owners first.
-async fn rows(
-    st: &AppState,
-    org: Option<&str>,
-    now: i64,
-) -> Result<Vec<AccessReviewRow>, ApiError> {
-    let access = st.person_access.as_ref().ok_or(ApiError::NotFound)?;
-    let owners = owners(st).await?;
-    let everyone_reads = st.sign_in_reads == SignInReads::Everyone;
-    let logins: Vec<ForgeLogin> = st
-        .auth_ports()
-        .oauth_providers
-        .iter()
-        .filter_map(|p| {
-            Some(ForgeLogin {
-                provider: p.provider_id().to_string(),
-                forge_url: p.forge_url()?.trim_end_matches('/').to_string(),
+/// The most rows a JSON answer has: it is made in memory, where CSV is sent as
+/// it is read.
+const MAX_JSON_ROWS: usize = 50_000;
+
+fn too_large() -> ApiError {
+    ApiError::Coded {
+        status: StatusCode::PAYLOAD_TOO_LARGE,
+        code: "access_review_too_large",
+        message: format!(
+            "the access review has more than {MAX_JSON_ROWS} rows, too many for one JSON answer: \
+             ask for `format=csv`, which has no limit, or name an org with `org`"
+        ),
+    }
+}
+
+/// How many reviews this server makes at once. Each holds a database
+/// connection while it is read.
+static SLOTS: Semaphore = Semaphore::const_new(2);
+
+/// A review being read, a batch of rows at a time.
+struct Review {
+    batches: mpsc::Receiver<Result<AccessReview, IdentityError>>,
+    owners: BTreeSet<String>,
+    /// The install's owners and the first batch.
+    first: Option<Vec<AccessReviewRow>>,
+    whole: bool,
+}
+
+impl Review {
+    async fn open(st: &AppState, org: Option<&str>, now: i64) -> Result<Self, ApiError> {
+        let access = st.person_access.as_ref().ok_or(ApiError::NotFound)?;
+        let slot = SLOTS.try_acquire().map_err(|_| ApiError::SlotBusy {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "other access reviews are being read; try again when they are done".into(),
+        })?;
+        let owners = owners(st).await?;
+        let logins: Vec<ForgeLogin> = st
+            .auth_ports()
+            .oauth_providers
+            .iter()
+            .filter_map(|p| {
+                Some(ForgeLogin {
+                    provider: p.provider_id().to_string(),
+                    forge_url: p.forge_url()?.trim_end_matches('/').to_string(),
+                })
             })
-        })
-        .collect();
-    let review = access
-        .review(org, now, everyone_reads, &logins, &owners.people)
-        .await?;
-    let people = review.people;
-    let mut out: Vec<AccessReviewRow> = owners
-        .people
-        .iter()
-        .map(|id| owner_row(Some(id), &people))
-        .collect();
-    // An entry nobody signed in with. An Admin of one org is not shown the
-    // address of an entry by email.
-    out.extend(owners.unmatched.into_iter().map(|entry| {
-        let shown = match org {
-            Some(_) if is_email_owner_entry(&entry) => "(an email address)".to_string(),
-            _ => entry,
+            .collect();
+        let of = AccessReviewOf {
+            org: org.map(str::to_string),
+            now_ms: now,
+            everyone_reads: st.sign_in_reads == SignInReads::Everyone,
+            logins,
+            also: owners.people.clone(),
         };
-        AccessReviewRow {
-            handle: Some(shown),
-            ..owner_row(None, &people)
+        let batches = access.review(of, slot);
+        let mut review = Self {
+            batches,
+            owners: owners.people.iter().cloned().collect(),
+            first: None,
+            whole: false,
+        };
+        let batch = review.batch().await?;
+        let mut first: Vec<AccessReviewRow> = owners
+            .people
+            .iter()
+            .map(|id| owner_row(Some(id), &batch.people))
+            .collect();
+        // An entry nobody signed in with. An Admin of one org is not shown the
+        // address of an entry by email.
+        first.extend(owners.unmatched.into_iter().map(|entry| {
+            let shown = match org {
+                Some(_) if is_email_owner_entry(&entry) => "(an email address)".to_string(),
+                _ => entry,
+            };
+            AccessReviewRow {
+                handle: Some(shown),
+                ..owner_row(None, &batch.people)
+            }
+        }));
+        first.extend(review.rows(batch));
+        review.first = Some(first);
+        Ok(review)
+    }
+
+    /// The next rows; `None` after the last. A review that stops before that is
+    /// an error, or a part of it would be taken for all of it.
+    async fn next(&mut self) -> Result<Option<Vec<AccessReviewRow>>, ApiError> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
         }
-    }));
-    let owner_ids: BTreeSet<&String> = owners.people.iter().collect();
-    out.extend(
-        review
+        if self.whole {
+            return Ok(None);
+        }
+        let batch = self.batch().await?;
+        Ok(Some(self.rows(batch)))
+    }
+
+    async fn batch(&mut self) -> Result<AccessReview, ApiError> {
+        let stopped = || ApiError::Unavailable("the access review stopped; ask again".into());
+        let batch = self.batches.recv().await.ok_or_else(stopped)?;
+        let batch = batch.inspect_err(
+            |e| tracing::warn!(error = %e, "access review: a batch could not be read"),
+        )?;
+        self.whole = batch.last;
+        Ok(batch)
+    }
+
+    fn rows(&self, batch: AccessReview) -> Vec<AccessReviewRow> {
+        let people = batch.people;
+        batch
             .grants
             .into_iter()
             .filter(|g| {
                 g.kind != "reads_without_role"
-                    || !g.person.as_ref().is_some_and(|p| owner_ids.contains(p))
+                    || !g.person.as_ref().is_some_and(|p| self.owners.contains(p))
             })
-            .map(|g| row(g, &people)),
-    );
-    Ok(out)
+            .map(|g| row(g, &people))
+            .collect()
+    }
 }
 
 /// The owners list: who it names, and the entries nobody has signed in with.
@@ -328,7 +425,7 @@ async fn record(
     st: &AppState,
     caller: &Caller,
     org: Option<&str>,
-    rows: usize,
+    format: Format,
     now: i64,
 ) -> Result<(), ApiError> {
     let Some(log) = st.security_events.as_deref() else {
@@ -342,7 +439,7 @@ async fn record(
         org.unwrap_or_default(),
         now,
     );
-    event.detail = serde_json::json!({ "rows": rows });
+    event.detail = serde_json::json!({ "format": format.as_str() });
     log.append(&event).await.map(|_| ()).map_err(|e| {
         tracing::error!(error = %e, "access_review.read could not be recorded; refusing");
         ApiError::Unavailable(
@@ -352,29 +449,19 @@ async fn record(
 }
 
 /// The review as a file to save, which nothing on the way keeps.
-fn download(review: AccessReviewDto, format: Format) -> Response {
-    let day = utc(review.read_at);
+fn download(mut response: Response, org: Option<&str>, read_at: i64, format: Format) -> Response {
+    let day = utc(read_at);
     let day = day.split('T').next().unwrap_or_default();
-    let scope = review.org.as_deref().unwrap_or("all-orgs");
     // An org's name goes into a header: only what a file name takes as it is.
-    let scope: String = scope
+    let scope: String = org
+        .unwrap_or("all-orgs")
         .chars()
         .map(|c| match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
             _ => '-',
         })
         .collect();
-    let (mut response, extension) = match format {
-        Format::Json => (Json(review).into_response(), "json"),
-        Format::Csv => (
-            (
-                [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
-                csv(&review.rows),
-            )
-                .into_response(),
-            "csv",
-        ),
-    };
+    let extension = format.as_str();
     let name = format!("attachment; filename=\"scarab-access-{scope}-{day}.{extension}\"");
     let headers = response.headers_mut();
     if let Ok(name) = HeaderValue::from_str(&name) {
@@ -409,9 +496,25 @@ const COLUMNS: [&str; 18] = [
     "read_at",
 ];
 
-fn csv(rows: &[AccessReviewRow]) -> String {
-    let mut out = COLUMNS.map(cell).join(",");
-    out.push_str("\r\n");
+/// The review as CSV, sent as it is read. An error cuts the answer off, so the
+/// reader sees that it is not whole.
+fn csv(review: Review) -> impl Stream<Item = Result<String, std::io::Error>> {
+    let head = COLUMNS.map(cell).join(",") + "\r\n";
+    let rows = stream::try_unfold(review, |mut review| async move {
+        match review.next().await {
+            Ok(Some(rows)) => Ok(Some((csv_rows(&rows), review))),
+            Ok(None) => Ok(None),
+            Err(_) => {
+                tracing::error!("an access review stopped before its end; its CSV was cut off");
+                Err(std::io::Error::other("the access review stopped"))
+            }
+        }
+    });
+    stream::once(async { Ok(head) }).chain(rows)
+}
+
+fn csv_rows(rows: &[AccessReviewRow]) -> String {
+    let mut out = String::new();
     for r in rows {
         let text = |v: &Option<String>| v.clone().unwrap_or_default();
         let time = |v: Option<i64>| v.map(utc).unwrap_or_default();
@@ -495,10 +598,9 @@ mod tests {
             read_at: Some(0),
             ..Default::default()
         }];
-        let csv = csv(&rows);
-        let mut lines = csv.lines();
-        let (head, row) = (lines.next().unwrap(), lines.next().unwrap());
-        assert_eq!(head.split(',').count(), row.split(',').count());
+        let csv = csv_rows(&rows);
+        let row = csv.trim_end();
+        assert_eq!(COLUMNS.len(), row.split(',').count());
         assert!(row.starts_with("\"api_token\"") && row.ends_with("\"1970-01-01T00:00:00Z\""));
     }
 }

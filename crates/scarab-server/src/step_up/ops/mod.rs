@@ -588,6 +588,8 @@ mod tests {
                 "github_app.register",
                 "github_app.replace_key",
                 "oauth.grant.revoke_own",
+                "person.remove",
+                "person.restore",
                 "session.end",
                 "session.end_own",
                 "token.mint",

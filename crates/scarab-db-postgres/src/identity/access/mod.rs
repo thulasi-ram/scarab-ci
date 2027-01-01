@@ -74,6 +74,15 @@ impl AccessEnded {
     }
 }
 
+/// What a removal did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRemoval {
+    pub ended: AccessEnded,
+    /// When the person was removed: earlier than this call, if it was asked
+    /// again.
+    pub since: i64,
+}
+
 /// Who changes a person's access, when, and how it is recorded.
 pub struct AccessChange<'a> {
     pub principal: &'a str,
@@ -154,22 +163,23 @@ pub struct AccessHeld {
 }
 
 impl PostgresDb {
-    /// Mark `change.principal` as removed and end everything they sign in or
-    /// act with. `org_event` is appended for each org where something ended.
+    /// Mark `change.principal`, and every Principal folded into them, as
+    /// removed and end everything they sign in or act with. An approval may
+    /// name a folded one by its own id. `org_event` is appended for each org where something ended.
     /// Asked again, it ends what came since, if anything did, and the first
     /// mark stays.
     pub async fn remove_access(
         &self,
         change: &AccessChange<'_>,
         org_event: OrgEvent<'_>,
-    ) -> Result<AccessEnded, IdentityError> {
+    ) -> Result<AccessRemoval, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let names = lock_person(&mut tx, change.principal).await?;
+        let Person { ids, names } = lock_person(&mut tx, change.principal).await?;
         let newly = sqlx::query(
             "UPDATE principals SET removed_at = $2, removed_by = $3
-              WHERE id = $1 AND removed_at IS NULL",
+              WHERE id = ANY($1) AND removed_at IS NULL",
         )
-        .bind(change.principal)
+        .bind(&ids)
         .bind(change.at)
         .bind(change.by)
         .execute(&mut *tx)
@@ -177,6 +187,13 @@ impl PostgresDb {
         .map_err(identity_err)?
         .rows_affected()
             > 0;
+        let since: Option<i64> =
+            sqlx::query_scalar("SELECT removed_at FROM principals WHERE id = $1")
+                .bind(change.principal)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(identity_err)?
+                .flatten();
         let ended = end_everything(&mut tx, &names, change).await?;
         if newly || !ended.nothing() {
             insert_security_event(&mut *tx, &(change.event)(&ended))
@@ -189,7 +206,10 @@ impl PostgresDb {
                 .map_err(identity_err)?;
         }
         tx.commit().await.map_err(identity_err)?;
-        Ok(ended)
+        Ok(AccessRemoval {
+            ended,
+            since: since.unwrap_or(change.at),
+        })
     }
 
     /// Let `change.principal` sign in again, holding nothing: what an older
@@ -200,12 +220,12 @@ impl PostgresDb {
         change: &AccessChange<'_>,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let names = lock_person(&mut tx, change.principal).await?;
+        let Person { ids, names } = lock_person(&mut tx, change.principal).await?;
         let restored = sqlx::query(
             "UPDATE principals SET removed_at = NULL, removed_by = NULL
-              WHERE id = $1 AND removed_at IS NOT NULL",
+              WHERE id = ANY($1) AND removed_at IS NOT NULL",
         )
-        .bind(change.principal)
+        .bind(&ids)
         .execute(&mut *tx)
         .await
         .map_err(identity_err)?
@@ -221,11 +241,13 @@ impl PostgresDb {
         Ok(Some(ended))
     }
 
-    /// Everyone whose access is removed, the latest first.
+    /// Everyone whose access is removed, the latest first, each once: not the
+    /// Principals folded into them.
     pub async fn removed_people(&self) -> Result<Vec<RemovedPerson>, IdentityError> {
         let rows = sqlx::query(
             "SELECT id, removed_at, COALESCE(removed_by, '') AS removed_by FROM principals
-              WHERE removed_at IS NOT NULL ORDER BY removed_at DESC, id",
+              WHERE removed_at IS NOT NULL AND merged_into IS NULL
+              ORDER BY removed_at DESC, id",
         )
         .fetch_all(self.pool())
         .await
@@ -303,7 +325,7 @@ impl PostgresDb {
         now_ms: i64,
     ) -> Result<AccessHeld, IdentityError> {
         let mut conn = self.pool().acquire().await.map_err(identity_err)?;
-        let names = names_of(&mut conn, principal).await?;
+        let Person { names, .. } = person_of(&mut conn, principal).await?;
         let counts = sqlx::query(
             "SELECT (SELECT count(*) FROM sessions
                       WHERE principal->>'subject' = ANY($1) AND expires_at > $3) AS sessions,
@@ -381,28 +403,35 @@ impl PostgresDb {
     }
 }
 
-/// The ids and handles that mean `principal`: its own and those of the
-/// Principals folded into it. Rows from before ids name a person by handle.
-async fn names_of(conn: &mut PgConnection, principal: &str) -> Result<Vec<String>, IdentityError> {
+/// A Principal and those folded into it.
+struct Person {
+    ids: Vec<String>,
+    /// The ids, and the handles: rows from before ids name a person by handle.
+    names: Vec<String>,
+}
+
+async fn person_of(conn: &mut PgConnection, principal: &str) -> Result<Person, IdentityError> {
     let people: Vec<(String, String)> = sqlx::query_as(NAMES)
         .bind(principal)
         .fetch_all(conn)
         .await
         .map_err(identity_err)?;
-    Ok(people.into_iter().flat_map(|(id, h)| [id, h]).collect())
+    let (ids, handles): (Vec<String>, Vec<String>) = people.into_iter().unzip();
+    let names = ids.iter().cloned().chain(handles).collect();
+    Ok(Person { ids, names })
 }
 
 /// Hold `principal` against every mint, grant, import, link and sign-in, and
-/// answer their names. The orgs' locks come first, as in a role change.
+/// answer who they are. The orgs' locks come first, as in a role change.
 async fn lock_person(
     tx: &mut Transaction<'_, Postgres>,
     principal: &str,
-) -> Result<Vec<String>, IdentityError> {
+) -> Result<Person, IdentityError> {
     sqlx::query(LOCK_TIMEOUT)
         .execute(&mut **tx)
         .await
         .map_err(identity_err)?;
-    let names = names_of(&mut *tx, principal).await?;
+    let Person { ids, names } = person_of(&mut *tx, principal).await?;
     let orgs: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT org FROM rbac_bindings WHERE subject = ANY($1) ORDER BY org",
     )
@@ -413,13 +442,13 @@ async fn lock_person(
     for org in &orgs {
         lock_org_roles(tx, org).await?;
     }
-    sqlx::query("SELECT 1 FROM principals WHERE id = $1 FOR UPDATE")
-        .bind(principal)
+    sqlx::query("SELECT 1 FROM principals WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind(&ids)
         .execute(&mut **tx)
         .await
         .map_err(identity_err)?;
     // Read again: a link that folded an account in held the row until now.
-    names_of(&mut *tx, principal).await
+    person_of(&mut *tx, principal).await
 }
 
 /// Delete or revoke everything `names` sign in or act with. A role that was
