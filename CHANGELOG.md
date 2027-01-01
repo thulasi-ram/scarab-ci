@@ -18,6 +18,31 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **`type: secret` is now `secret: true`.** A Pipeline file with `type: secret` no longer compiles; the message has the line to
+  write. Change `{ name: pw, type: secret }` to `{ name: pw, secret: true }`. Scarab 0.35 cannot read the new form, so upgrade
+  every server first and then merge the change. Until you merge it, such a pipeline starts no Run. Runs that 0.35 started go on,
+  and can be rerun.
+- **A Step that names a secret input no longer waits for the Environment's approval because of it.** It also no longer needs a
+  ref that the Environment allows. The value comes from the person who starts the Run, so the order of the Steps decides.
+  To keep such a Step behind the approval, mark it `deploy: true`. A Policy that reads `uses_environment_authority`
+  now gets `false` for a Step that uses nothing else of the Environment.
+- **The API describes where a secret goes with objects.** In the answer that describes a pipeline's inputs, `secret_steps` was a list of Step
+  names and is now a list of `{"step", "library", "plugin"}`, and an input has `"secret": true` instead of `"type": "secret"`.
+  Use the `scarab` CLI of this release with it: the one of 0.35 does not recognize a secret input here.
+- **To roll back to 0.35**, end the Runs that have a secret input first, and change `secret: true` back to `type: secret` in your
+  Pipeline files. 0.35 cannot run such a Run, and knows no secret file or number.
+
+### Features
+
+- **A secret input can be a file or a number.** Put `secret: true` on an input of `type: file` or `type: number`. A certificate
+  is given as a file with any bytes, only to the Steps that name it, and nobody can download it.
+  [A secret typed when a Run starts](/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts).
+- **Libraries and plugin gates take secret inputs.** They declare one with `secret: true`, and the Pipeline passes its own in `with:`.
+  The Run form says which library or plugin gets the value.
+  [In a library or a plugin gate](/scarab-ci/usage/secrets/#in-a-library-or-a-plugin-gate).
+
 ## [0.35.0] - 2026-12-31
 
 ### Breaking changes

@@ -2558,6 +2558,10 @@ This part is for plugin authors.
   `{"argocd": "qa"}`, or `default` for a slot the step named none for, and for every slot of a
   wait from before Runs chose connections. Call `…/slots/argocd/connections/qa/…` to read for it.
   The choice is made when the Run is created and a rerun keeps it.
+- **Secret inputs.** A gate input declared with `secret: true` in your manifest is a `string` or a
+  `number`. The wait has its value in `inputs`, for your plugin only; the Run page shows the name of the
+  Run's input. Keep the value out of your logs, and out of the outputs, the reason and the notes you
+  send: Scarab shows those as they are.
 - **Frame context.** The `x-scarab-frame-context` header of a data call gives each gate's
   `connections` the same way ([Plugin UI](/scarab-ci/usage/plugin-ui/#how-your-page-is-served)).
   Serve a step panel from the client of its gate's connection.

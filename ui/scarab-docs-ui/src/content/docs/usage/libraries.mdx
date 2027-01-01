@@ -818,6 +818,9 @@ The path follows the same rule as a Pipeline's, and the caller's input must not 
 file than the library's `max_size`. Installing the library checks it with a stand-in file input.
 See [Library Steps](/scarab-ci/usage/file-parameters/#library-steps).
 
+An input may also be secret (`secret: true`). See
+[In a library or a plugin gate](/scarab-ci/usage/secrets/#in-a-library-or-a-plugin-gate).
+
 ## A matrix from an input
 
 For library authors. A library step's matrix dimension may be one input instead of a literal
