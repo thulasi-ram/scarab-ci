@@ -179,7 +179,8 @@ scarab run acme/web release --ref main --file notes=run:8f1c2a…
   at, so the Run uses the inputs it checked.
 - An API token needs `repo.read`, `repo.upload` and `repo.dispatch`, and `run.read` for
   `--file <name>=run:<run id>`. With only `repo.dispatch`, `--param` still starts a Run: the CLI
-  cannot read the interface, so the server checks the parameters and refuses a file input.
+  cannot read the interface, so the server checks the parameters and refuses a file input. A token
+  [made for an agent](/scarab-ci/usage/api-tokens/#a-token-for-an-agent) cannot upload a file.
 
 ### With the API
 
