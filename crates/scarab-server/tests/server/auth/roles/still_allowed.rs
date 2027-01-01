@@ -49,8 +49,12 @@ type Log = Pin<Box<dyn Future<Output = Result<Bytes, axum::Error>>>>;
 
 async fn follow(h: &Harness, request: Request<Body>) -> Log {
     let resp = h.app.clone().oneshot(request).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    Box::pin(axum::body::to_bytes(resp.into_body(), usize::MAX))
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX);
+    if status != StatusCode::OK {
+        panic!("{status}: {:?}", body.await);
+    }
+    Box::pin(body)
 }
 
 async fn ends_within(log: &mut Log, secs: u64) -> bool {
@@ -166,7 +170,8 @@ async fn with_token(h: &Harness, owner: &str, kind: PrincipalTokenKind) -> Reque
         use_count: 0,
         revoked_at: None,
         kind,
-        operations: None,
+        // A service account's token names what it may use.
+        operations: (kind == PrincipalTokenKind::Service).then(|| vec!["step.logs.read".into()]),
         audience: None,
         oauth_client: None,
     };
