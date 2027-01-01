@@ -174,21 +174,30 @@ async fn catalog_gives_the_category_and_the_name_runs_carry() {
 
 /// The Steps the page draws are those of the Run it would start, the gate
 /// its Environment adds included. Kills: drawing the file's Steps alone,
-/// which promises a deploy that starts at once; and calling a gate of an
-/// Environment with no approvers an approval.
+/// which promises a deploy that starts at once; calling a gate of an
+/// Environment with no approvers an approval; and a plan with no word that
+/// the Environment takes no Run from this branch, or needs a reason.
 #[tokio::test]
 async fn interface_lists_the_steps_with_the_gate_the_environment_adds() {
     let yaml = "on: { manual: {} }\nenvironment: ENV\nsteps:\n  - { id: build, image: busybox }\n  - { id: hold, gate: manual }\n  - { id: rollout, image: busybox, needs: [build], deploy: true }\n  - { id: notify, image: busybox, needs: [hold], deploy: true }\n";
     let forge = scarab_testkit::FakeForge::new()
-        .with_file(".scarab/prod.yaml", &yaml.replace("ENV", "prod"))
-        .with_file(".scarab/dev.yaml", &yaml.replace("ENV", "dev"));
+        .with_file(".scarab/prod.yaml", yaml.replace("ENV", "prod"))
+        .with_file(".scarab/dev.yaml", yaml.replace("ENV", "dev"))
+        .with_file(".scarab/live.yaml", yaml.replace("ENV", "live"))
+        .with_file(".scarab/gone.yaml", yaml.replace("ENV", "gone"));
+    let releases_only = scarab_project::EnvironmentProtectionRules {
+        allowed_refs: vec!["refs/tags/*".into()],
+        require_reason: true,
+        ..Default::default()
+    };
     let approvers = scarab_project::EnvironmentProtectionRules {
         approvers: vec!["ana".into(), "ben".into()],
         ..Default::default()
     };
     let governance = scarab_testkit::InMemoryEnvironmentGovernance::new()
         .with_project_overlay("acme", "web", "prod", approvers)
-        .with_project_overlay("acme", "web", "dev", Default::default());
+        .with_project_overlay("acme", "web", "dev", Default::default())
+        .with_project_overlay("acme", "web", "live", releases_only);
     let app = app_with(forge, |st| {
         st.with_environment_governance(Arc::new(governance))
     });
@@ -224,7 +233,7 @@ async fn interface_lists_the_steps_with_the_gate_the_environment_adds() {
     assert_eq!(body["steps"][2]["origin"][0]["kind"], "environment");
     assert_eq!(
         body["environment"],
-        serde_json::json!({ "name": "prod", "approvals": 2 })
+        serde_json::json!({ "name": "prod", "approvals": 2, "reason_required": false })
     );
 
     let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines/dev/interface").await;
@@ -238,7 +247,23 @@ async fn interface_lists_the_steps_with_the_gate_the_environment_adds() {
             step("notify", &["hold"], false),
         ]
     );
-    assert_eq!(body["environment"], serde_json::json!({ "name": "dev" }));
+    assert_eq!(
+        body["environment"],
+        serde_json::json!({ "name": "dev", "reason_required": false })
+    );
+    assert!(body.get("refused").is_none(), "{body}");
+
+    for (pipeline, reason_required, why) in [
+        ("live", true, "ref is not allowed"),
+        ("gone", false, "gone"),
+    ] {
+        let uri = format!("/v1/repos/acme/web/pipelines/{pipeline}/interface");
+        let (status, body) = get_json(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["environment"]["reason_required"], reason_required);
+        let refused = body["refused"].as_str().unwrap_or_default();
+        assert!(refused.contains(why), "{body}");
+    }
 }
 
 #[tokio::test]

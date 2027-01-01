@@ -34,10 +34,11 @@ test("the Run pipeline page sends the branch and the commit the form was read at
 });
 
 test("a branch that moved since the form was read is refused, and the form can be read again", async ({ page }) => {
-  await page.addInitScript((sha) => {
+  const form = await pick(page, "ci");
+  await expect(form).toContainText(MOCK_PIPELINE_SHA.slice(0, 7));
+  await page.evaluate((sha) => {
     (window as unknown as { __scarabMockDispatchMoved: string }).__scarabMockDispatchMoved = sha;
   }, MOVED_SHA);
-  const form = await pick(page, "ci");
   await form.getByRole("button", { name: "Run ci" }).click();
   await expect(form.getByRole("alert")).toContainText("`main` moved to 89abcde since the form was read at 7c2e91d");
   await form.getByRole("button", { name: "Read the form again" }).click();

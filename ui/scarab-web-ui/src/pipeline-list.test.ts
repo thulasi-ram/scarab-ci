@@ -61,7 +61,7 @@ describe("the pipeline list", () => {
     expect(names(catalog, recent, "SHIP")).toEqual([["1 match", "deploy"]]);
     const [ci, deploy] = pipelineRows(catalog, recent).rows;
     expect([rowAge(ci!), lastRunText(ci!)]).toEqual(["never", "Never run"]);
-    expect([rowAge(deploy!), lastRunText(deploy!)]).toEqual(["2h", "Succeeded 2h ago, usually takes 9 min"]);
+    expect([rowAge(deploy!), lastRunText(deploy!)]).toEqual(["2h", "Succeeded 2h ago, usually finishes in 9 min"]);
   });
 
   /** Kills: Enter on "dep" opening `bump-deps` instead of `deploy`. */

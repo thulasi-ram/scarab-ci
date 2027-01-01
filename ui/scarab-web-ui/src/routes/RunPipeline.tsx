@@ -1,13 +1,14 @@
 // The Run pipeline page: the repository's pipelines on the left, and on the
 // right the one that is picked, with where it starts, its steps and its
-// inputs. One ref threads through: the catalog resolves it to a commit, the
-// form reads the inputs at that commit and the dispatch pins to it, so the
-// list, the form and the run see the same files.
+// inputs. One ref threads through: the list and the form are read at it, and
+// the dispatch names it with the commit the form was read at, so the form and
+// the run see the same file. The form is not read at the list's commit: what
+// an Environment asks of a run depends on the branch or tag it starts from.
 //
 // The list opens on the pipeline the viewer ran last, and the branch on the
 // repository's default. What was typed for a pipeline is kept while the page
-// is open, when another pipeline or another branch is picked. Ctrl or
-// Cmd+Enter starts the run.
+// is open, when another pipeline or another branch is picked, except for
+// secrets. Ctrl or Cmd+Enter starts the run.
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { useLocation, useParams } from "@solidjs/router";
 import {
@@ -39,7 +40,7 @@ import {
   type RunForm,
   type Typed,
 } from "../components/RunForm";
-import { formRefTyped, type FormRef } from "../dispatch-request";
+import { dispatchRef, formRefTyped, type FormRef } from "../dispatch-request";
 import { firstPicked, lastRunText, pipelineGroups, pipelineRows, type Picked, type PipelineRow } from "../pipeline-list";
 import { plannedSteps, stepCount } from "../planned-steps";
 import { refShown } from "../ref-picker";
@@ -70,7 +71,7 @@ export default function RunPipeline() {
   const [ref, setRef] = createSignal<string>();
   createEffect(() => {
     const r = listed();
-    if (r && ref() === undefined) setRef(r.defaultBranch ?? "HEAD");
+    if (r && ref() === undefined) setRef(r.defaultBranch ? `refs/heads/${r.defaultBranch}` : "HEAD");
   });
 
   const [catalog] = createResource(ref, (r) => listPipelines(org(), repo(), r));
@@ -256,7 +257,7 @@ function RunPane(props: {
     },
     pipeline: props.row.entry.name,
     get gitRef() {
-      return props.catalog.sha;
+      return dispatchRef(props.catalog.at, props.catalog.sha);
     },
     get refName() {
       return refShown(props.catalog.ref).text;
@@ -265,6 +266,7 @@ function RunPane(props: {
       return props.catalog.at;
     },
     prefill: props.typed?.values,
+    secretsToRetype: props.typed?.secrets,
     reason: props.typed?.reason,
   });
   props.onForm(form);

@@ -49,6 +49,7 @@ import {
   type FieldValue,
   type ParamSpec,
   type PrefillFrom,
+  withoutSecrets,
 } from "../params";
 import CompileErrors from "./CompileErrors";
 import { Field, Input, Switch, Textarea } from "./Field";
@@ -66,8 +67,9 @@ const SEGMENTED_CHARS = 32;
 const segmented = (options: string[]) =>
   options.length > 0 && options.length <= 4 && options.join("").length <= SEGMENTED_CHARS;
 
-/** The inputs a form holds that were typed or filled in, and its reason. */
-export type Typed = { values: Record<string, unknown>; reason: string };
+/** The inputs a form holds that were typed or filled in, and its reason.
+ * `secrets` names the secret ones, whose values are not in here. */
+export type Typed = { values: Record<string, unknown>; secrets: string[]; reason: string };
 
 export type RunFormProps = {
   org: string;
@@ -94,6 +96,8 @@ export type RunFormProps = {
   /** The run `prefill` was read from, and its files: a file input starts
    * with that run's file. */
   prefillFrom?: PrefillFrom;
+  /** The secrets this form held when it was last shown: to type again. */
+  secretsToRetype?: string[];
   /** The reason to start from. */
   reason?: string;
   /** The run started; its page opens next. */
@@ -134,12 +138,13 @@ export function createRunForm(props: RunFormProps) {
     return t?.gone ? { kind: "branch", name: t.ref } : props.at;
   };
   // Set when the server said the ref moved since the form was read: the form
-  // is read again at the ref the dispatch names.
-  const [reread, setReread] = createSignal<string | null>(null);
+  // is read again at the ref the dispatch names. An object, so that a second
+  // move of the same ref reads it again too.
+  const [reread, setReread] = createSignal<{ ref: string } | null>(null);
   const [iface] = createResource(
     () => {
       const t = target();
-      return t ? { name: props.pipeline, ref: reread() ?? t.ref } : null;
+      return t ? { name: props.pipeline, ref: reread()?.ref ?? t.ref } : null;
     },
     (k) => pipelineInterface(props.org, props.repo, k.name, k.ref),
   );
@@ -165,11 +170,14 @@ export function createRunForm(props: RunFormProps) {
     ),
   );
   const [reason, setReason] = createSignal(props.reason ?? "");
+  // Run was pressed with no reason, and the Environment asks for one.
+  const [reasonMissing, setReasonMissing] = createSignal(false);
 
   // What the form starts from, when not the declared defaults, and the run its
   // files come from.
-  const [start, setStart] = createSignal<{ values: Record<string, unknown>; from?: PrefillFrom } | null>(
-    props.prefill ? { values: props.prefill, from: props.prefillFrom } : null,
+  type Start = { values: Record<string, unknown>; from?: PrefillFrom; secrets?: string[] };
+  const [start, setStart] = createSignal<Start | null>(
+    props.prefill ? { values: props.prefill, from: props.prefillFrom, secrets: props.secretsToRetype } : null,
   );
   // The inputs typed or filled in since the form opened: what it keeps when
   // the ref changes. The others take the new ref's defaults.
@@ -215,15 +223,26 @@ export function createRunForm(props: RunFormProps) {
   const typed = (): Typed => {
     const i = ifaceValue();
     // The form could not be read at this ref: what it would have started from.
-    if (!i) return { values: start()?.values ?? {}, reason: reason() };
+    if (!i) {
+      const left = withoutSecrets(start()?.values ?? {});
+      return { ...left, secrets: [...(start()?.secrets ?? []), ...left.secrets], reason: reason() };
+    }
     const all = formValuesToKeep(i.inputs, values());
-    return { values: Object.fromEntries(Object.entries(all).filter(([k]) => touched.has(k))), reason: reason() };
+    const left = withoutSecrets(Object.fromEntries(Object.entries(all).filter(([k]) => touched.has(k))));
+    return { ...left, secrets: [...toRetype(), ...left.secrets], reason: reason() };
+  };
+  /** The secrets typed before another pipeline or branch was picked, and not
+   * typed again yet. */
+  const toRetype = () => {
+    const asked = new Set((ifaceValue()?.inputs ?? []).filter((s) => s.secret).map((s) => s.name));
+    return (start()?.secrets ?? []).filter((name) => asked.has(name) && !values()[name]);
   };
   createEffect(
     on(
       () => props.gitRef,
       () => {
-        setStart({ values: typed().values, from: start()?.from });
+        const { values, secrets } = typed();
+        setStart({ values, secrets, from: start()?.from });
         setReread(null);
       },
       { defer: true },
@@ -234,7 +253,7 @@ export function createRunForm(props: RunFormProps) {
   const focusError = () =>
     queueMicrotask(() =>
       document
-        .querySelector(":is(.rpd-cell, .rpd-wide) .f-err")
+        .querySelector(":is(.rpd-cell, .rpd-wide, .rpd-reason) .f-err")
         ?.closest(".f")
         ?.querySelector<HTMLElement>("input, textarea, button")
         ?.focus(),
@@ -251,7 +270,8 @@ export function createRunForm(props: RunFormProps) {
     const i = ifaceValue();
     if (!i || !canRun() || submitting()) return;
     const errs = validateForm(i.inputs, values());
-    if (Object.keys(errs).length > 0) {
+    setReasonMissing(!!i.environment?.reason_required && !reason().trim());
+    if (Object.keys(errs).length > 0 || reasonMissing()) {
       setFieldErrors(errs);
       focusError();
       return;
@@ -316,9 +336,14 @@ export function createRunForm(props: RunFormProps) {
     dropped,
     reset,
     notCarried,
+    toRetype,
     submitting,
     reason,
-    setReason,
+    setReason: (v: string) => {
+      setReason(v);
+      setReasonMissing(false);
+    },
+    reasonMissing,
     required,
     optional,
     fileNote,
@@ -335,8 +360,8 @@ export function createRunForm(props: RunFormProps) {
       const ref = moved();
       const i = ifaceValue();
       if (!ref) return;
-      setStart({ values: i ? formValuesToKeep(i.inputs, values()) : {}, from: start()?.from });
-      setReread(ref);
+      setStart({ values: i ? formValuesToKeep(i.inputs, values()) : {}, secrets: toRetype(), from: start()?.from });
+      setReread({ ref });
     },
   };
 }
@@ -344,7 +369,13 @@ export function createRunForm(props: RunFormProps) {
 /** Why this run: not an input of the pipeline, so it comes last. */
 export function ReasonField(p: { form: RunForm; label: string; help?: string; placeholder: string }) {
   return (
-    <Field label={p.label} help={p.help}>
+    <Field
+      class="rpd-reason"
+      label={p.label}
+      help={p.help}
+      required={p.form.ifaceValue()?.environment?.reason_required}
+      error={p.form.reasonMissing() ? "This pipeline's Environment needs a reason." : null}
+    >
       <Input value={p.form.reason()} onValue={p.form.setReason} placeholder={p.placeholder} />
     </Field>
   );
@@ -378,6 +409,9 @@ export function RunFormNotices(p: { form: RunForm; pickAnother: JSX.Element }) {
           Environment that limits refs refuses it. To run with them, {p.pickAnother}.
         </Notice>
       </Show>
+      <Show when={f.ifaceValue()?.refused}>
+        {(why) => <Notice>Scarab would refuse this run: {why()}</Notice>}
+      </Show>
       <Show when={f.target()?.gone}>
         {(g) => (
           <Notice>
@@ -405,6 +439,12 @@ export function CarriedNotices(p: { form: RunForm }) {
         <Notice>
           Started from the default, as the earlier value no longer passes:{" "}
           <span class="mono">{f.reset().join(", ")}</span>
+        </Notice>
+      </Show>
+      <Show when={f.toRetype().length > 0}>
+        <Notice>
+          Type <span class="mono">{f.toRetype().join(", ")}</span> again. A secret is not kept when
+          you pick another pipeline or branch.
         </Notice>
       </Show>
       <Show when={f.notCarried().length > 0}>

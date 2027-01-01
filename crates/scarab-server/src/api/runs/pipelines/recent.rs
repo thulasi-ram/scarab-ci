@@ -3,12 +3,12 @@
 //! Run pipeline page's list reads it beside the catalog, which reads the
 //! forge and says nothing about Runs.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use scarab_engine::{HandStartedRun, PipelineRecentRun, RunStatus};
 use scarab_identity::Action;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped_caller;
@@ -29,11 +29,10 @@ const OWN_SHOWN: usize = 5;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PipelineRecentRunsResponse {
-    /// Every pipeline that has Runs, by the name its Runs carry, sorted. At
+    /// The pipelines that have Runs, by the name its Runs carry, sorted. At
     /// most 300.
     pub pipelines: Vec<PipelineRecentRunsDto>,
-    /// More than 300 pipelines have Runs: one that is not listed may have
-    /// run.
+    /// More pipelines have Runs: ask again with `after` the last one here.
     pub more: bool,
     /// The pipelines the caller started by hand last, newest first, at most
     /// five.
@@ -87,6 +86,11 @@ pub struct OwnRefDto {
     pub at: i64,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct RecentRunsQuery {
+    after: Option<String>,
+}
+
 /// The recent Runs of each pipeline of a repository, and the pipelines and
 /// refs the caller used last. Read capability on the repository, as for its
 /// list of Runs.
@@ -95,7 +99,8 @@ pub struct OwnRefDto {
     path = "/v1/repos/{org}/{repo}/pipelines/recent-runs",
     params(
         ("org" = String, Path, description = "org slug"),
-        ("repo" = String, Path, description = "project (repo) name")
+        ("repo" = String, Path, description = "project (repo) name"),
+        ("after" = Option<String>, Query, description = "only the pipelines whose name sorts after this one")
     ),
     responses((status = 200, body = PipelineRecentRunsResponse))
 )]
@@ -103,6 +108,7 @@ pub(crate) async fn recent_runs(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
+    Query(q): Query<RecentRunsQuery>,
 ) -> Result<Json<PipelineRecentRunsResponse>, ApiError> {
     let scope = scarab_identity::Scope::Project {
         org: org.clone(),
@@ -112,7 +118,13 @@ pub(crate) async fn recent_runs(
     // One more than is answered, to say whether there are more.
     let mut pipelines = st
         .db
-        .recent_runs_by_pipeline(&org, &repo, MAX_PIPELINES + 1, RUNS_EACH)
+        .recent_runs_by_pipeline(
+            &org,
+            &repo,
+            q.after.as_deref().unwrap_or_default(),
+            MAX_PIPELINES + 1,
+            RUNS_EACH,
+        )
         .await?;
     let more = pipelines.len() > MAX_PIPELINES as usize;
     pipelines.truncate(MAX_PIPELINES as usize);

@@ -8146,6 +8146,8 @@ export interface components {
              */
             approvals?: number | null;
             name: string;
+            /** @description A Run started by hand needs a reason. */
+            reason_required: boolean;
         };
         /**
          * @description `GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the
@@ -8166,6 +8168,12 @@ export interface components {
             /** @description This pipeline opts into `manual` dispatch (`on: manual`). */
             manual: boolean;
             /**
+             * @description Why its Environment would refuse a Run started now from this ref. A
+             *     Run can still be refused for what is known only when it is started:
+             *     its inputs, or a Policy of the org.
+             */
+            refused?: string | null;
+            /**
              * @description The Steps each secret input's value goes to, by input name: no other
              *     Step gets it. Omitted when the pipeline has none.
              */
@@ -8181,7 +8189,8 @@ export interface components {
              * @description The Steps and gates a Run started now would have, in the pipeline's
              *     order, with the approval gate its Environment adds. Read before the
              *     inputs are known, so a Step that its `when:` leaves out of the Run is
-             *     listed too.
+             *     listed too. A token without `settings.read` gets them as the file has
+             *     them, with no gate added.
              */
             steps: components["schemas"]["PipelineStepDto"][];
         };
@@ -8216,13 +8225,10 @@ export interface components {
             usual_duration_ms?: number | null;
         };
         PipelineRecentRunsResponse: {
-            /**
-             * @description More than 300 pipelines have Runs: one that is not listed may have
-             *     run.
-             */
+            /** @description More pipelines have Runs: ask again with `after` the last one here. */
             more: boolean;
             /**
-             * @description Every pipeline that has Runs, by the name its Runs carry, sorted. At
+             * @description The pipelines that have Runs, by the name its Runs carry, sorted. At
              *     most 300.
              */
             pipelines: components["schemas"]["PipelineRecentRunsDto"][];
@@ -21239,7 +21245,10 @@ export interface operations {
     };
     recent_runs: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description only the pipelines whose name sorts after this one */
+                after?: string;
+            };
             header?: never;
             path: {
                 /** @description org slug */

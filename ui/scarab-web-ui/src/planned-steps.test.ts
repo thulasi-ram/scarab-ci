@@ -11,7 +11,7 @@ const step = (id: string, more: Partial<PlannedStep> = {}): PlannedStep => ({
   ...more,
 });
 const notes = (approvals: number | undefined, ...steps: PlannedStep[]) =>
-  plannedSteps({ steps, environment: { name: "prod", approvals } }).map((s) => s.note?.text ?? null);
+  plannedSteps({ steps, environment: { name: "prod", approvals, reason_required: false } }).map((s) => s.note?.text ?? null);
 
 describe("the steps of a pipeline that has not run", () => {
   /** Kills: a number of approvals the server did not give, or given for a

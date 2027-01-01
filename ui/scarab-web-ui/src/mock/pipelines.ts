@@ -138,7 +138,7 @@ const small: Repo = {
     "release-notes": steps("publish"),
     "rotate-password": steps("rotate", "check<rotate", "notify/send<check"),
   },
-  environments: { deploy: { name: "production", approvals: 2 } },
+  environments: { deploy: { name: "production", approvals: 2, reason_required: false } },
   recent: {
     pipelines: [
       ran("ci", 2 * hour, 142, "oooxoooooo", 7 * min, RUN_ID),
@@ -211,7 +211,10 @@ const large: Repo = {
     "terraform-apply": steps("plan", "approve?approvers<plan", "apply<approve"),
   },
   // An Environment with a group among its approvers: the number is not known.
-  environments: { deploy: { name: "production", approvals: 2 }, "terraform-apply": { name: "infra" } },
+  environments: {
+    deploy: { name: "production", approvals: 2, reason_required: false },
+    "terraform-apply": { name: "infra", reason_required: true },
+  },
   recent: {
     pipelines: [
       ran("deploy", 2 * hour, 141, "ooxoooxoo", 9 * min, INVENTORY_DEPLOY_RUN_ID),

@@ -327,12 +327,13 @@ pub trait RunStore: Send + Sync {
 
     /// For each pipeline of one tenant `(org, project)` that has Runs, its
     /// newest `runs` Runs, newest first. At most `pipelines` pipelines, by
-    /// name; the cost follows those two numbers, not how many Runs the
+    /// name, from the first one after `after` (empty: from the first); the cost follows those two numbers, not how many Runs the
     /// Project has, so a pipeline that last ran long ago is still found.
     async fn recent_runs_by_pipeline(
         &self,
         org: &str,
         project: &str,
+        after: &str,
         pipelines: u32,
         runs: u32,
     ) -> Result<Vec<PipelineRecentRuns>, DbError>;

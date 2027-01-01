@@ -306,6 +306,8 @@ export type PipelineInterface = {
   /** The steps and gates a run started now would have. */
   steps: PlannedStep[];
   environment?: components["schemas"]["PipelineEnvironmentDto"] | null;
+  /** Why the Environment would refuse a run started now from this ref. */
+  refused?: string | null;
 };
 export type PlannedStep = components["schemas"]["PipelineStepDto"];
 export type PipelineRecentRuns = components["schemas"]["PipelineRecentRunsResponse"];
@@ -372,15 +374,28 @@ export async function listPipelines(
   return data as PipelineCatalog;
 }
 
+/** The most pages of them that are read: thousands of pipelines. */
+const RECENT_PAGES = 10;
+
 /** Each pipeline's recent runs, and the pipelines and refs the viewer used
  * last (`GET …/pipelines/recent-runs`). Null when they cannot be read: the Run
  * pipeline page works without them. */
 export async function recentPipelineRuns(org: string, repo: string): Promise<PipelineRecentRuns | null> {
   try {
-    const { data } = await api.GET("/v1/repos/{org}/{repo}/pipelines/recent-runs", {
-      params: { path: { org, repo } },
-    });
-    return data ?? null;
+    let all: PipelineRecentRuns | null = null;
+    let after: string | undefined;
+    for (let page = 0; page < RECENT_PAGES; page++) {
+      const { data } = await api.GET("/v1/repos/{org}/{repo}/pipelines/recent-runs", {
+        params: { path: { org, repo }, query: { after } },
+      });
+      // A later page that cannot be read leaves the others, and `more`.
+      if (!data) return all;
+      const before: PipelineRecentRuns["pipelines"] = all ? (all as PipelineRecentRuns).pipelines : [];
+      all = { ...data, pipelines: [...before, ...data.pipelines] };
+      after = data.pipelines.at(-1)?.pipeline;
+      if (!data.more || !after) break;
+    }
+    return all;
   } catch {
     return null;
   }

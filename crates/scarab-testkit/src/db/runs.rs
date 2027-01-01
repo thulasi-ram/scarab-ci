@@ -198,13 +198,17 @@ impl InMemoryState {
         &mut self,
         org: &str,
         project: &str,
+        after: &str,
         pipelines: u32,
         runs: u32,
     ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
         let all = self.list_runs_for_tenant(org, project, &Default::default(), u32::MAX)?;
         let mut by_name: std::collections::BTreeMap<String, Vec<_>> = Default::default();
         for s in all {
-            if let Some(name) = s.pipeline.filter(|n| n.chars().count() <= 200) {
+            if let Some(name) = s
+                .pipeline
+                .filter(|n| n.chars().count() <= 200 && n.as_str() > after)
+            {
                 by_name
                     .entry(name)
                     .or_default()
@@ -641,11 +645,12 @@ impl RunStore for InMemoryDb {
         &self,
         org: &str,
         project: &str,
+        after: &str,
         pipelines: u32,
         runs: u32,
     ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
         self.state()
-            .recent_runs_by_pipeline(org, project, pipelines, runs)
+            .recent_runs_by_pipeline(org, project, after, pipelines, runs)
     }
 
     async fn runs_started_by_hand(

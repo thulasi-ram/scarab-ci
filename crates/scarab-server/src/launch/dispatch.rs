@@ -347,11 +347,11 @@ fn ref_display_name(sym: &str) -> &str {
 }
 
 /// What a dispatch's typed ref resolved to ([`resolve_dispatch_ref`]).
-struct DispatchRef {
+pub(crate) struct DispatchRef {
     /// The symbolic ref the Run records, which `allowed_refs` matches.
-    sym: String,
+    pub(crate) sym: String,
     /// The commit the Run runs.
-    sha: String,
+    pub(crate) sha: String,
     /// `sha` was read from the branch or tag `sym` names, so that ref names
     /// the commit and the dispatch is the repository's own code (ADR-0086
     /// §9) without asking the forge again.
@@ -381,7 +381,7 @@ struct DispatchRef {
 /// a bare name was recorded as a branch whatever the forge resolved it to,
 /// so a tag named `release/x` passed `allowed_refs` for
 /// `refs/heads/release/*`.
-async fn resolve_dispatch_ref(
+pub(crate) async fn resolve_dispatch_ref(
     forge: &dyn scarab_forge::ForgePort,
     repo: &scarab_forge::RepoRef,
     typed: &str,
@@ -464,6 +464,28 @@ async fn resolve_dispatch_ref(
         sha,
         named: false,
     })
+}
+
+/// Whether a dispatch of `typed`, which resolved to `at`, runs fork code
+/// (ADR-0086 §9). A commit read from the branch or tag the Run records is
+/// the repository's own code, as [`dispatch_is_fork_code`] would find with
+/// the same lookup. Any other is asked about, for the ref the Run records
+/// when that is a `refs/` ref, else for the typed spelling.
+pub(crate) async fn runs_fork_code(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    typed: &str,
+    at: &DispatchRef,
+) -> Result<bool, scarab_forge::ForgeError> {
+    if at.named {
+        return Ok(false);
+    }
+    let fork_ref = if at.sym.starts_with("refs/") {
+        &at.sym
+    } else {
+        typed
+    };
+    dispatch_is_fork_code(forge, repo, fork_ref, &at.sha).await
 }
 
 /// Whether a dispatch's resolved commit is **fork code** (ADR-0086 §9).
@@ -713,49 +735,38 @@ pub async fn dispatch_run_via(
     // while allowed_refs (ADR-0037) matches the symbolic ref.
     // A name that is no Pipeline file is refused before the forge is asked.
     dispatch_candidate_paths(&pipeline)?;
-    let DispatchRef { sym, sha, named } = resolve_dispatch_ref(forge, &repo, &r#ref).await?;
+    let at = resolve_dispatch_ref(forge, &repo, &r#ref).await?;
     // The pinned commit reaches `git fetch` in the clone container as an
     // argument; a forge answer that is not a hex SHA never becomes a Run.
-    if !scarab_forge::is_commit_sha(&sha) {
+    if !scarab_forge::is_commit_sha(&at.sha) {
         return Err(DispatchError::Forge(scarab_forge::ForgeError::Api(
             "the forge resolved the ref to a value that is not a commit SHA".into(),
         )));
     }
-    if let Some(read) = read_at.filter(|read| *read != sha) {
+    if let Some(read) = read_at.filter(|read| *read != at.sha) {
         // A branch, tag or other `refs/` ref can move; a commit cannot, so
         // a commit `ref` (a short SHA) other than `sha` is a mistake.
-        return Err(if sym.starts_with("refs/") {
+        return Err(if at.sym.starts_with("refs/") {
             DispatchError::RefMoved {
-                name: ref_display_name(&sym).to_string(),
-                now: sha,
+                name: ref_display_name(&at.sym).to_string(),
+                now: at.sha,
                 read: read.to_string(),
             }
         } else {
             DispatchError::ShaMismatch {
-                now: sha,
+                now: at.sha,
                 read: read.to_string(),
             }
         });
     }
-    let dispatched_sha = sha.clone();
+    let dispatched_sha = at.sha.clone();
     // Fork code (ADR-0086 §9): decided on the resolved commit, before anything
-    // is read at it. A commit read from the branch or tag the Run records is
-    // the repository's own code, as `dispatch_is_fork_code` would find with
-    // the same lookup. Any other is asked about, for the ref the Run records
-    // when that is a `refs/` ref, else for the typed spelling. A forge that
-    // cannot answer refuses the dispatch; it is never trusted by default.
-    let fork = if named {
-        false
-    } else {
-        let fork_ref = if sym.starts_with("refs/") {
-            sym.as_str()
-        } else {
-            r#ref.as_str()
-        };
-        dispatch_is_fork_code(forge, &repo, fork_ref, &sha)
-            .await
-            .map_err(DispatchError::ForkCheck)?
-    };
+    // is read at it. A forge that cannot answer refuses the dispatch; it is
+    // never trusted by default.
+    let fork = runs_fork_code(forge, &repo, &r#ref, &at)
+        .await
+        .map_err(DispatchError::ForkCheck)?;
+    let DispatchRef { sym, sha, .. } = at;
 
     // Read the named pipeline at the resolved commit.
     let (path, yaml) = read_named_pipeline(forge, &repo, &sha, &pipeline).await?;

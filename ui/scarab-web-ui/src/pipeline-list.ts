@@ -152,13 +152,13 @@ const SAID: Record<string, string> = {
   pending: "Not started yet, created",
 };
 
-/** The line under the pipeline's name: "Succeeded 2h ago, usually takes
- * 9 min". */
+/** The line under the pipeline's name: "Succeeded 2h ago, usually finishes
+ * in 9 min". */
 export function lastRunText(r: PipelineRow): string {
   const last = r.runs[0];
   if (!last) return r.unknown ? "" : "Never run";
   const said = `${SAID[last.status] ?? last.status} ${relTime(last.created_at)}`;
-  return r.usualMs === null ? said : `${said}, usually takes ${roughTime(r.usualMs)}`;
+  return r.usualMs === null ? said : `${said}, usually finishes in ${roughTime(r.usualMs)}`;
 }
 
 // ── The categories this browser closed, by repository ───────────────────────

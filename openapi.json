@@ -12644,6 +12644,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "only the pipelines whose name sorts after this one",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -22933,7 +22942,8 @@
         "type": "object",
         "description": "The Environment a pipeline names, as its next Run meets it.",
         "required": [
-          "name"
+          "name",
+          "reason_required"
         ],
         "properties": {
           "approvals": {
@@ -22947,6 +22957,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "reason_required": {
+            "type": "boolean",
+            "description": "A Run started by hand needs a reason."
           }
         }
       },
@@ -22987,6 +23001,13 @@
             "type": "boolean",
             "description": "This pipeline opts into `manual` dispatch (`on: manual`)."
           },
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its Environment would refuse a Run started now from this ref. A\nRun can still be refused for what is known only when it is started:\nits inputs, or a Policy of the org."
+          },
           "secret_steps": {
             "type": "object",
             "description": "The Steps each secret input's value goes to, by input name: no other\nStep gets it. Omitted when the pipeline has none.",
@@ -23009,7 +23030,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineStepDto"
             },
-            "description": "The Steps and gates a Run started now would have, in the pipeline's\norder, with the approval gate its Environment adds. Read before the\ninputs are known, so a Step that its `when:` leaves out of the Run is\nlisted too."
+            "description": "The Steps and gates a Run started now would have, in the pipeline's\norder, with the approval gate its Environment adds. Read before the\ninputs are known, so a Step that its `when:` leaves out of the Run is\nlisted too. A token without `settings.read` gets them as the file has\nthem, with no gate added."
           }
         }
       },
@@ -23086,14 +23107,14 @@
         "properties": {
           "more": {
             "type": "boolean",
-            "description": "More than 300 pipelines have Runs: one that is not listed may have\nrun."
+            "description": "More pipelines have Runs: ask again with `after` the last one here."
           },
           "pipelines": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PipelineRecentRunsDto"
             },
-            "description": "Every pipeline that has Runs, by the name its Runs carry, sorted. At\nmost 300."
+            "description": "The pipelines that have Runs, by the name its Runs carry, sorted. At\nmost 300."
           },
           "your_pipelines": {
             "type": "array",

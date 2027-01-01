@@ -8,16 +8,22 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::runs::pipelines::steps::{planned_run, PipelineEnvironmentDto, PipelineStepDto};
+use crate::api::runs::pipelines::steps::{
+    planned_run, PipelineEnvironmentDto, PipelineStepDto, PlannedRun,
+};
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::forge::logged_words;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
-use crate::launch::dispatch::{read_named_pipeline, resolve_ref_commit, DispatchError};
+use crate::launch::dispatch::{
+    read_named_pipeline, resolve_dispatch_ref, resolve_ref_commit, runs_fork_code, DispatchError,
+};
 use crate::launch::origin::{bare_pipeline_name, cap_pipeline_name, is_pipeline_file, CONFIG_DIR};
+use crate::launch::persist::DispatchKind;
 use crate::state::AppState;
+use crate::step_up::ops;
 
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit
@@ -163,11 +169,17 @@ pub struct PipelineInterfaceResponse {
     /// The Steps and gates a Run started now would have, in the pipeline's
     /// order, with the approval gate its Environment adds. Read before the
     /// inputs are known, so a Step that its `when:` leaves out of the Run is
-    /// listed too.
+    /// listed too. A token without `settings.read` gets them as the file has
+    /// them, with no gate added.
     pub steps: Vec<PipelineStepDto>,
     /// The Environment it names, if it names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<PipelineEnvironmentDto>,
+    /// Why its Environment would refuse a Run started now from this ref. A
+    /// Run can still be refused for what is known only when it is started:
+    /// its inputs, or a Policy of the org.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// A Step a secret input's value goes to.
@@ -444,7 +456,8 @@ pub(crate) async fn pipeline_interface(
     let interface = async {
         // The commit a dispatch of the same ref pins, so the form and the
         // run read the same config.
-        let sha = resolve_ref_commit(forge, &repo, &q.r#ref).await?;
+        let at = resolve_dispatch_ref(forge, &repo, &q.r#ref).await?;
+        let sha = at.sha.clone();
         resolved = Some(sha.clone());
         let (_, yaml) = read_named_pipeline(forge, &repo, &sha, &name).await?;
         let installed =
@@ -452,20 +465,34 @@ pub(crate) async fn pipeline_interface(
                 .await
                 .map_err(DispatchError::Db)?;
         let ir = prefetch_libs_and_compile(forge, &repo, &sha, &yaml, &installed).await?;
-        let planned = planned_run(
-            st.db.as_ref(),
-            st.admission_ports(),
-            caller.principal.handle(),
-            &repo,
-            &q.r#ref,
-            &sha,
-            &ir,
-        )
-        .await?;
+        // What the Environment asks for is read with `settings.read`, like
+        // the Environment itself: a token without it gets the Steps as
+        // written.
+        let planned = if ir.environment.is_some() && caller.admits_operation(ops::SETTINGS_READ.id)
+        {
+            // As in a dispatch, but a forge that cannot answer only makes
+            // the plan the stricter one.
+            let fork = runs_fork_code(forge, &repo, &q.r#ref, &at)
+                .await
+                .unwrap_or(true);
+            let event = DispatchKind::Manual.into_event(
+                caller.principal.handle().to_string(),
+                repo.clone(),
+                at.sym,
+                sha.clone(),
+                None,
+                fork,
+                None,
+            );
+            planned_run(st.db.as_ref(), st.admission_ports(), &event, &repo, &ir).await?
+        } else {
+            PlannedRun::as_written(&ir)
+        };
         Ok::<_, DispatchError>(PipelineInterfaceResponse {
             sha,
             steps: planned.steps,
             environment: planned.environment,
+            refused: planned.refused,
             manual: ir.triggers.0.contains_key("manual"),
             api: ir.triggers.0.contains_key("api"),
             secret_steps: secret_steps(&ir),

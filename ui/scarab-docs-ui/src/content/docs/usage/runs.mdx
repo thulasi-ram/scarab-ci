@@ -161,8 +161,8 @@ steps:
 ## Starting a Run by hand
 
 **Run pipeline** on a repository opens a page with the pipelines that declare `on: manual`. Pick one
-to see the Steps that will run, with the gates among them, and its inputs. A last, optional
-field takes a reason, which becomes the Run's title. The form checks that the inputs the pipeline
+to see the Steps that will run, with the gates among them, and its inputs. The last field
+takes a reason, which becomes the Run's title; some Environments require one. The form checks that the inputs the pipeline
 needs are set and that values have the right type and are allowed options; the pipeline's
 `validate:` rules run on the server when you press **Run**.
 
@@ -171,10 +171,14 @@ needs are set and that values have the right type and are allowed options; the p
   name none under **Other**. Click a category to close it; the browser remembers that. The bars are
   the pipeline's newest Runs, on any branch: the colour is the result and the height is the time it took.
 - **The branch button** picks where the pipeline is read from: a branch, a tag, or a commit that you
-  paste. It starts on the default branch.
+  paste. It starts on the default branch. What you typed stays when you pick another branch or another
+  pipeline, except for secrets: type those again.
 - **What will run** is the pipeline at that branch, before any `when:` is decided, so a Run can skip
   a Step that is drawn here. An approval shows how many people must approve when the Environment
-  sets one number for it.
+  sets one number for it. When the Environment takes no Run from this branch or this repository, the
+  page says so. Your inputs and the org's [Policies](/scarab-ci/usage/policies/) are checked when you press **Run**.
+- **Usually finishes in** is the median over the newest Runs that succeeded, when there are at least three.
+  It counts the time a Run waited, at a gate for example.
 - **Fill in from run #N** copies the inputs of the pipeline's newest Run into the form. It never copies a secret.
 
 `/` goes to the search, the arrow keys move through the list, and Ctrl+Enter (Cmd+Enter on a Mac)

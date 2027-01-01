@@ -27,6 +27,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `0187_revert.sql` and `0186_revert.sql` in this order. The last one deletes the service accounts, and revokes
   their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36 refuses both kinds of token. Create
   the first service account when every server runs this release.
+- **The first start builds two indexes on the table of Runs.** Runs can be written while that goes on, and a server is not ready
+  before it is done, so it starts later on an install with many Runs.
 - **A login provider with the id `service` stops the server at startup**, as does an entry of `SCARAB_OAUTH_OWNERS` that starts with
   `service:`. Service accounts use that name.
 

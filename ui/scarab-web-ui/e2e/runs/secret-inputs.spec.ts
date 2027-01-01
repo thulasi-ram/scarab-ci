@@ -56,6 +56,25 @@ test("the run form takes secrets, says which steps get them, and checks the JSON
   expect(errors).toEqual([]);
 });
 
+// A secret is typed for the steps one file sends it to.
+test("a typed secret is not kept for another branch or after another pipeline", async ({ page }) => {
+  await page.goto("/acme/scarab/run");
+  const pick = (name: string) => page.locator(".rp-row").filter({ hasText: name }).first().click();
+  await pick("rotate-password");
+  const secret = page.getByRole("textbox", { name: "new_password" });
+  await secret.fill(TYPED);
+  await page.getByRole("button", { name: /^Start from/ }).click();
+  await page.getByRole("option").nth(1).click();
+  await expect(page.getByText("Type new_password again.")).toBeVisible();
+  await expect(secret).toHaveValue("");
+  await secret.fill(TYPED);
+  await expect(page.getByText("Type new_password again.")).toHaveCount(0);
+  await pick("release");
+  await pick("rotate-password");
+  await expect(page.getByText("Type new_password again.")).toBeVisible();
+  await expect(secret).toHaveValue("");
+});
+
 test("a run shows what its secrets were, never the values, and asks for them again", async ({ page }) => {
   await page.goto(`${SECRET_RUN}?tab=inputs`);
   await page.getByRole("tab", { name: "Inputs 4" }).click();

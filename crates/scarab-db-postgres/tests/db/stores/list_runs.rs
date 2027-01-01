@@ -336,7 +336,8 @@ async fn recent_runs_by_pipeline_and_the_runs_a_person_started() {
         .unwrap();
     }
 
-    let read = |pipelines, each| db.recent_runs_by_pipeline("acme", "web", pipelines, each);
+    let read =
+        |after, pipelines, each| db.recent_runs_by_pipeline("acme", "web", after, pipelines, each);
     let shown = |got: Vec<scarab_engine::PipelineRecentRuns>| -> Vec<(String, Vec<String>)> {
         got.into_iter()
             .map(|p| (p.pipeline, p.runs.into_iter().map(|r| r.run.0).collect()))
@@ -344,14 +345,22 @@ async fn recent_runs_by_pipeline_and_the_runs_a_person_started() {
     };
     let ids = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        shown(read(10, 2).await.unwrap()),
+        shown(read("", 10, 2).await.unwrap()),
         vec![
             ("ci".to_string(), ids(&["ci-19", "ci-18"])),
             ("deploy".to_string(), ids(&["deploy-3", "deploy-2"])),
             ("restore".to_string(), ids(&["restore"])),
         ]
     );
-    assert_eq!(read(2, 2).await.unwrap().len(), 2, "two pipelines at most");
+    assert_eq!(
+        read("", 2, 2).await.unwrap().len(),
+        2,
+        "two pipelines at most"
+    );
+    assert_eq!(
+        shown(read("deploy", 10, 2).await.unwrap()),
+        vec![("restore".to_string(), ids(&["restore"]))]
+    );
 
     let by_ana = db
         .runs_started_by_hand("acme", "web", "ana", 10)

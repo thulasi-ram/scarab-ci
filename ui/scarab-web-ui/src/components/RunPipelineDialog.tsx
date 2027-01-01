@@ -137,7 +137,7 @@ export default function RunPipelineDialog(
           <ReasonField
             form={form}
             label="Why this run"
-            help="Shown as the run's title. Optional, unless the pipeline's Environment requires a reason."
+            help="Shown as the run's title."
             placeholder="e.g. Re-run after fixing the registry login"
           />
         </ModalSection>

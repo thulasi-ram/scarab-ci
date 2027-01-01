@@ -266,6 +266,7 @@ impl RunStore for PostgresDb {
         &self,
         org: &str,
         project: &str,
+        after: &str,
         pipelines: u32,
         runs: u32,
     ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
@@ -280,7 +281,8 @@ impl RunStore for PostgresDb {
                AND length(r.pipeline) <= 200";
         let rows = sqlx::query(&format!(
             "WITH RECURSIVE names AS (
-                 (SELECT r.pipeline FROM runs r WHERE {OF_PROJECT}
+                 (SELECT r.pipeline FROM runs r
+                  WHERE {OF_PROJECT} AND r.pipeline > $5
                   ORDER BY r.pipeline LIMIT 1)
                  UNION ALL
                  SELECT (SELECT r.pipeline FROM runs r
@@ -303,6 +305,7 @@ impl RunStore for PostgresDb {
         .bind(project)
         .bind(pipelines as i64)
         .bind(runs as i64)
+        .bind(after)
         .fetch_all(self.pool())
         .await
         .map_err(db_err)?;
