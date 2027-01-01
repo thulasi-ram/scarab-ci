@@ -40,18 +40,25 @@ CI tools fall into two groups, and neither does the whole job. **Workflow engine
 Tekton, Temporal) have a durable, crash-safe core, but they aren't CI: you build the forge
 integration, in-repo config, PR checks, identity, secrets, DSL and UI yourself.
 **Forge-native CIs** (GitHub Actions, GitLab, Woodpecker, Drone) give you all of that, but
-underneath they are job runners. If the control plane restarts mid-run, the run is orphaned
-or starts again from scratch.
+underneath they are job runners.
 
 Scarab is built to be **both**: a forge-native CI with the batteries included, on a control
 plane that stores each run as durable **state** instead of a fire-and-forget process. The
 engine is a crash-safe state machine on Postgres (the DBOS/Temporal pattern).
-When the control plane restarts, the run resumes from its last completed step, and each step
-runs exactly once. Self-hosted CIs like Woodpecker and Drone strand in-flight builds on a
-restart: they stay stuck in `running` and leave containers behind
-([woodpecker-ci#3427](https://github.com/woodpecker-ci/woodpecker/issues/3427),
-[drone#2189](https://github.com/harness/drone/issues/2189)). A Scarab run picks up where it
-left off.
+When the control plane restarts, the run resumes from its last completed step. Each step keeps its
+own output, so you can rerun one step without the ones before it.
+
+**Free as in beer.** There is no paid edition, no per-user price and no build limit. It is free as in
+speech too, under the [AGPL-3.0](LICENSE). You pay for the cluster, the Postgres and the storage it runs on.
+
+**Choosing a CI?** We wrote up how Scarab compares with
+[Jenkins](https://thulasi-ram.github.io/scarab-ci/compare/jenkins/),
+[Tekton](https://thulasi-ram.github.io/scarab-ci/compare/tekton/),
+[Argo Workflows](https://thulasi-ram.github.io/scarab-ci/compare/argo-workflows/),
+[Drone](https://thulasi-ram.github.io/scarab-ci/compare/drone/),
+[Woodpecker](https://thulasi-ram.github.io/scarab-ci/compare/woodpecker/) and
+[Hatchet](https://thulasi-ram.github.io/scarab-ci/compare/hatchet/), and
+[when Scarab is the wrong choice](https://thulasi-ram.github.io/scarab-ci/compare/#when-scarab-is-the-wrong-choice).
 
 Durability is how the engine is built, not the main reason to pick it. Several useful
 features come from it: resuming a run, restarting a single step, approval gates that survive a
@@ -172,8 +179,8 @@ Here a flaky step was retried automatically, then the run paused on a manual
 
 |  |  |
 |---|---|
-| **Forge CI and engine together** | A forge-native CI (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine, or accept a job runner with nothing durable underneath. |
-| **Runs are state, not processes** | A DBOS-pattern durable state machine on Postgres. When the control plane restarts, the run resumes from its last completed step, and each step runs exactly once. |
+| **Forge CI and engine together** | A forge-native CI (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine. |
+| **Runs are state, not processes** | A DBOS-pattern durable state machine on Postgres. When the control plane restarts, the run resumes from its last completed step, and each step runs exactly once, unless you set `retry:`. |
 | **People decide what deploys** | An [Environment](https://thulasi-ram.github.io/scarab-ci/usage/environments/) such as `prod` names its approvers, and the step that deploys there waits for them. [Policies](https://thulasi-ram.github.io/scarab-ci/usage/policies/) are org rules in CEL, such as "no deploys from a fork". |
 | **No long-lived cloud keys** | A step asks for a [cloud identity](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/) by name and gets a short-lived token, which your cloud exchanges for its own credentials. You give the cloud Scarab's public keys once, so the server needs no public URL. |
 | **A real DSL** | You write YAML with CEL expressions. Scarab compiles it to a typed IR, and the IR (not the YAML) defines what a valid pipeline is. Every pipeline is a flat recursive DAG: `invoke` handles reuse and matrix is a modifier. |
@@ -350,7 +357,7 @@ cancelled. A push to the PR still cancels the run for the commit it replaced.
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Running a
+Free as in beer and as in speech: [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Running a
 modified Scarab as a network service obliges you to offer users its source.
 
 ## References
