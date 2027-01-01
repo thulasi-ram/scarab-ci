@@ -11,3 +11,6 @@ mod declared;
 mod diagnoses;
 /// `GithubAppStore`: the GitHub Apps Orgs registered (git-bug 0765b19).
 mod github_apps;
+/// Everything the repositories of an Org set for themselves, and who changed it
+/// last.
+pub(crate) mod repository_settings;
