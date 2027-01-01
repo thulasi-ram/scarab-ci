@@ -70,8 +70,8 @@ use crate::api::runs::{fork_run_approval, refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secrets::secret_match;
 use crate::api::secrets::{
-    OrgSecretMatrix, OrgSecretMatrixRow, PutSecretRequest, SecretListResponse, SecretMatrix,
-    SecretMatrixRow, SilenceCellRequest,
+    OrgSecretMatrix, OrgSecretMatrixRow, OrgSecretStored, PutSecretRequest, SecretListResponse,
+    SecretMatrix, SecretMatrixRow, SilenceCellRequest,
 };
 use crate::api::system::AboutDto;
 use crate::base::people;
@@ -229,6 +229,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Runs"
     } else if path.starts_with("/v1/repos")
         || path == "/v1/orgs/{org}/repos"
+        || path.ends_with("/repository-differences")
         || path.contains("/diagnoses")
     {
         "Repositories"
@@ -792,6 +793,7 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::gates::PendingGateDto,
         api::plugin::gates::PendingGatesPage,
         SecretListResponse,
+        OrgSecretStored,
         SecretMatrix,
         SecretMatrixRow,
         OrgSecretMatrix,
@@ -1064,7 +1066,6 @@ impl utoipa::Modify for StepUpResponses {
         api::org_environments::repository_differences::DifferenceDto,
         api::org_environments::repository_differences::DifferencesSummaryDto,
         api::org_environments::repository_differences::LeftRepositoryDto,
-        api::org_environments::repository_differences::ElsewhereDto,
         api::org_environments::repository_differences::PartState,
         api::auth::access::removal::PersonAccessDto,
         api::auth::access::removal::HeldRoleDto,

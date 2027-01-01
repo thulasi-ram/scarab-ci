@@ -7,6 +7,7 @@ pub mod secret_match;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,15 @@ pub struct SecretScopeQuery {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SecretListResponse {
     pub names: Vec<String>,
+}
+
+/// `POST /v1/secrets` body when a value of the org was stored that some
+/// repositories do not use.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrgSecretStored {
+    /// The enabled repositories with a value of their own in front of it, by
+    /// name: their Runs go on getting that one.
+    pub repositories_with_own: Vec<String>,
 }
 
 /// The column id of the repo-scope default in the coverage matrix (ADR-0060).
@@ -264,14 +274,51 @@ async fn refuse_replacing_the_orgs(
     let org = rbac_scope(scope.org(), None);
     match authorize_scoped(st, headers, Action::Administer, Some(&org)).await {
         Ok(_) => Ok(()),
-        Err(ApiError::Forbidden) => Err(ApiError::Denied(format!(
-            "`{}` has its own value of `{key}` for Environment `{}`: only an org admin sets, \
-             changes or deletes a repository's value in its place",
-            scope.org(),
-            scope.environment().map_or("", |(_, e)| e),
-        ))),
+        Err(ApiError::Forbidden) => Err(orgs_value_refusal(scope, key)),
         Err(e) => Err(e),
     }
+}
+
+/// What somebody who administers the repository of `scope` and not its org is
+/// told.
+pub(crate) fn orgs_value_refusal(scope: &scarab_secrets::SecretScope, key: &str) -> ApiError {
+    ApiError::Denied(format!(
+        "`{}` has its own value of `{key}` for Environment `{}`: only an org admin sets, \
+         changes or deletes a repository's value in its place",
+        scope.org(),
+        scope.environment().map_or("", |(_, e)| e),
+    ))
+}
+
+/// The enabled repositories whose own value of `key` is read before the org's
+/// at `scope`, spelled as the registry does; none for a repository's `scope`.
+async fn repositories_with_own(
+    st: &AppState,
+    secrets: &dyn scarab_secrets::SecretProvider,
+    scope: &scarab_secrets::SecretScope,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    if scope.project().is_some() {
+        return Ok(Vec::new());
+    }
+    let all = secrets
+        .secret_scopes(scope.org())
+        .await
+        .map_err(|e| e.to_string())?;
+    let projects: std::collections::BTreeSet<String> = all
+        .iter()
+        .filter(|(s, keys)| s.resolution_chain().contains(scope) && keys.iter().any(|k| k == key))
+        .filter_map(|(s, _)| s.project().map(scarab_forge::project_name_key))
+        .collect();
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(projects.into_iter().collect());
+    };
+    let mut enabled = Vec::with_capacity(projects.len());
+    for project in projects {
+        let stored = connections.project_named(scope.org(), &project).await;
+        enabled.extend(stored.map_err(|e| e.to_string())?);
+    }
+    Ok(enabled)
 }
 
 /// Keep the scope of a changed secret in its `op.completed` event, part by
@@ -296,11 +343,15 @@ pub(crate) const SCOPE_NOTED: &str = "secret_scope";
 /// Project already holds under another spelling is overwritten in place. A
 /// `repo` that is no Project of the org is refused (409), since no Run
 /// would read its value.
+///
+/// A value of the org that some repositories have their own in front of is
+/// stored, and answered with their names (200), since their Runs do not get it.
 #[utoipa::path(
     post,
     path = "/v1/secrets",
     request_body = PutSecretRequest,
     responses(
+        (status = 200, body = OrgSecretStored, description = "the org's secret stored; the repositories named have a value of their own in front of it"),
         (status = 204, description = "secret stored"),
         (status = 403, description = "no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org"),
         (status = 404, description = "secrets not configured"),
@@ -312,7 +363,7 @@ pub(crate) async fn put_secret(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     StrictJson(mut req): StrictJson<PutSecretRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     // Authorized on the Project as stored, so a role on it covers any
     // spelling of its name; refused only after that, so a caller with no
     // role there learns nothing about which Projects exist.
@@ -353,7 +404,7 @@ pub(crate) async fn put_secret(
     let write = secrets.put(
         &scope,
         scarab_secrets::Secret {
-            key: req.name,
+            key: req.name.clone(),
             value: req.value.into_bytes(),
         },
     );
@@ -365,7 +416,20 @@ pub(crate) async fn put_secret(
         async { write.await.map_err(secret_err) },
     )
     .await?;
-    Ok(StatusCode::NO_CONTENT)
+    // The value is stored, whatever this read answers.
+    let own = repositories_with_own(&st, secrets.as_ref(), &scope, &req.name)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the repositories with a value of their own could not be read");
+            Vec::new()
+        });
+    if own.is_empty() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let stored = OrgSecretStored {
+        repositories_with_own: own,
+    };
+    Ok(Json(stored).into_response())
 }
 
 /// List the secret **names** at a scope — never the values.

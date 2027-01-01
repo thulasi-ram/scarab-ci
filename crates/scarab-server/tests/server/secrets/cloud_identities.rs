@@ -671,7 +671,8 @@ async fn a_scope_naming_an_environment_is_the_org_admins() {
 /// admin gave the Project, which brings the shared one back; a repository's name
 /// typed in another case that gets past the rule; and a rule so wide that it
 /// takes from the Project admin what is theirs: a default, and a value for an
-/// Environment that the org has none of its own for.
+/// Environment that the org has none of its own for; and an org admin who is not
+/// told that a repository goes on using its own value.
 #[tokio::test]
 async fn a_secret_in_place_of_the_orgs_for_an_environment_is_the_org_admins() {
     let Some((tdb, app, _)) = scoped_app().await else {
@@ -696,15 +697,18 @@ async fn a_secret_in_place_of_the_orgs_for_an_environment_is_the_org_admins() {
     let own = "/v1/secrets?org=acme&repo=web&environment=prod&name=KEY";
 
     // Before the org has one for prod, the Environment's value is the
-    // repository's own, and the org's default does not change that.
+    // repository's own, and the org's default does not change that. The org's
+    // for prod is stored behind it, and the answer says so.
     for (body, who) in [
         (at(None, None, "KEY"), &ada),
         (at(Some("web"), Some("prod"), "KEY"), &pam),
-        (at(None, Some("prod"), "KEY"), &ada),
     ] {
         let (st, b) = put(body.clone(), who).await;
         assert_eq!(st, StatusCode::NO_CONTENT, "{body}: {b}");
     }
+    let (st, b) = put(at(None, Some("prod"), "KEY"), &ada).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b, json!({ "repositories_with_own": ["web"] }));
     for repo in ["web", "WEB"] {
         let (st, b) = put(at(Some(repo), Some("prod"), "KEY"), &pam).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{repo}: {b}");

@@ -46,13 +46,15 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use scarab_identity::{security_event_kind as kind, Action, Scope, SecurityEvent};
+use scarab_secrets::SecretScope;
 
-use crate::api::secrets::replaces_org_environment_secret;
+use crate::api::secrets::{orgs_value_refusal, replaces_org_environment_secret};
 use crate::auth::preset::{authenticated_as_this_request, with_route_operation, RouteOperation};
 use crate::auth::roles::holds_role_in;
 use crate::auth::tokens::{count_token_use_once, counting_with_this_request};
 use crate::auth::{authenticate, Caller};
-use crate::base::orgs::{canonical_org_of, KnownOrg};
+use crate::base::error::ApiError;
+use crate::base::orgs::{canonical_org_of, rbac_scope, KnownOrg};
 use crate::base::run_facts::run_scope;
 use crate::base::write_headers::idempotency;
 use crate::state::AppState;
@@ -219,7 +221,15 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
     let RequestedScope {
         scope: requested_scope,
         known_org,
+        in_place_of_the_orgs,
     } = requested_scope(&st, op, &input).await;
+    if let Some((scope, key)) = in_place_of_the_orgs {
+        match may_not_replace_the_orgs(&st, &caller, &scope).await {
+            Ok(false) => {}
+            Ok(true) => return orgs_value_refusal(&scope, &key).into_response(),
+            Err(e) => return e.into_response(),
+        }
+    }
     let org = event_org(&st, &caller, requested_scope.as_ref()).await;
     input.body = ops::redact(&input.body, op.redact);
     let mut summary = op.summary(&input);
@@ -291,6 +301,9 @@ struct RequestedScope {
     /// The Org of an [`OrgOf::KnownPath`] operation, as the server knows it:
     /// handed to the handler, which acts on the same one.
     known_org: Option<String>,
+    /// The repository's secret that the request writes or deletes in place of
+    /// the org's own for an Environment: its scope and key.
+    in_place_of_the_orgs: Option<(SecretScope, String)>,
 }
 
 /// The scope `input` names: what a token's scope must cover before a request
@@ -373,19 +386,35 @@ async fn requested_scope(st: &AppState, op: &Op, input: &OpInput) -> RequestedSc
             },
         ),
     });
+    let mut in_place_of_the_orgs = None;
     let scope = match scope {
-        Some(Scope::Project { org, .. }) if replaces_org_secret(st, op, input).await => {
-            Some(Scope::Org(org))
-        }
+        Some(Scope::Project { org, name }) => match replaced_org_secret(st, op, input).await {
+            Ok(None) => Some(Scope::Project { org, name }),
+            Ok(replaced) => {
+                in_place_of_the_orgs = replaced;
+                Some(Scope::Org(org))
+            }
+            // Not known, so taken for the org admin's, which a Project token
+            // does not cover.
+            Err(_) => Some(Scope::Org(org)),
+        },
         scope => scope,
     };
-    RequestedScope { scope, known_org }
+    RequestedScope {
+        scope,
+        known_org,
+        in_place_of_the_orgs,
+    }
 }
 
-/// Whether a secret write or delete is the org admin's, as its handler
-/// authorizes it: a repository's value in place of the org's own for an
-/// Environment. A failed read says yes, which a Project token does not cover.
-async fn replaces_org_secret(st: &AppState, op: &Op, input: &OpInput) -> bool {
+/// The scope and key of a secret write or delete that is the org admin's, as
+/// its handler authorizes it: a repository's value in place of the org's own
+/// for an Environment.
+async fn replaced_org_secret(
+    st: &AppState,
+    op: &Op,
+    input: &OpInput,
+) -> Result<Option<(SecretScope, String)>, scarab_secrets::SecretError> {
     let part = |name: &str| {
         if op.id == ops::SECRET_PUT.id {
             input
@@ -398,7 +427,7 @@ async fn replaces_org_secret(st: &AppState, op: &Op, input: &OpInput) -> bool {
         }
     };
     if ![ops::SECRET_PUT.id, ops::SECRET_DELETE.id].contains(&op.id) {
-        return false;
+        return Ok(None);
     }
     let (Some(secrets), Some(org), Some(project), Some(environment), Some(key)) = (
         st.secrets.as_deref(),
@@ -407,16 +436,33 @@ async fn replaces_org_secret(st: &AppState, op: &Op, input: &OpInput) -> bool {
         part("environment"),
         part("name"),
     ) else {
-        return false;
+        return Ok(None);
     };
-    let scope = scarab_secrets::SecretScope::EnvironmentProject {
+    let scope = SecretScope::EnvironmentProject {
         org,
         project,
         environment,
     };
-    replaces_org_environment_secret(secrets, &scope, &key)
-        .await
-        .unwrap_or(true)
+    let replaces = replaces_org_environment_secret(secrets, &scope, &key).await?;
+    Ok(replaces.then_some((scope, key)))
+}
+
+/// Whether the handler refuses `caller` a value at `scope` that stands in place
+/// of the org's, because they administer the repository and not the org. They
+/// are told before a passkey is asked for. Somebody who does not administer the
+/// repository is not told that the org has the key, and a token of an org admin
+/// is held to its own scope by the step-up.
+async fn may_not_replace_the_orgs(
+    st: &AppState,
+    caller: &Caller,
+    scope: &SecretScope,
+) -> Result<bool, ApiError> {
+    let org = Scope::Org(scope.org().to_string());
+    let repository = rbac_scope(scope.org(), scope.project());
+    Ok(!caller.may_globally(Action::Administer)
+        && caller.may(st, Action::Administer, &repository).await?
+        && !caller.may(st, Action::Administer, &org).await?
+        && !caller.person_may(st, Action::Administer, &org).await?)
 }
 
 /// Run a request the guard asks no step-up for: an ungoverned operation, a
