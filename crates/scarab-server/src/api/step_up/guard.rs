@@ -47,6 +47,7 @@ use serde_json::Value;
 
 use scarab_identity::{security_event_kind as kind, Action, Scope, SecurityEvent};
 
+use crate::api::secrets::replaces_org_environment_secret;
 use crate::auth::preset::{authenticated_as_this_request, with_route_operation, RouteOperation};
 use crate::auth::roles::holds_role_in;
 use crate::auth::tokens::{count_token_use_once, counting_with_this_request};
@@ -372,7 +373,50 @@ async fn requested_scope(st: &AppState, op: &Op, input: &OpInput) -> RequestedSc
             },
         ),
     });
+    let scope = match scope {
+        Some(Scope::Project { org, .. }) if replaces_org_secret(st, op, input).await => {
+            Some(Scope::Org(org))
+        }
+        scope => scope,
+    };
     RequestedScope { scope, known_org }
+}
+
+/// Whether a secret write or delete is the org admin's, as its handler
+/// authorizes it: a repository's value in place of the org's own for an
+/// Environment. A failed read says yes, which a Project token does not cover.
+async fn replaces_org_secret(st: &AppState, op: &Op, input: &OpInput) -> bool {
+    let part = |name: &str| {
+        if op.id == ops::SECRET_PUT.id {
+            input
+                .body
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            input.query_value(name).map(str::to_string)
+        }
+    };
+    if ![ops::SECRET_PUT.id, ops::SECRET_DELETE.id].contains(&op.id) {
+        return false;
+    }
+    let (Some(secrets), Some(org), Some(project), Some(environment), Some(key)) = (
+        st.secrets.as_deref(),
+        part("org"),
+        part("repo"),
+        part("environment"),
+        part("name"),
+    ) else {
+        return false;
+    };
+    let scope = scarab_secrets::SecretScope::EnvironmentProject {
+        org,
+        project,
+        environment,
+    };
+    replaces_org_environment_secret(secrets, &scope, &key)
+        .await
+        .unwrap_or(true)
 }
 
 /// Run a request the guard asks no step-up for: an ungoverned operation, a

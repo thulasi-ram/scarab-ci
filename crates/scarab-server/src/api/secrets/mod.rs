@@ -222,9 +222,74 @@ async fn project_or_typed(st: &AppState, org: &str, typed: String) -> Result<Str
     Ok(stored_project(st, org, &typed).await?.unwrap_or(typed))
 }
 
+/// Whether a value for `key` at `scope` replaces the org's own for that
+/// Environment, or does already.
+pub(crate) async fn replaces_org_environment_secret(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    scope: &scarab_secrets::SecretScope,
+    key: &str,
+) -> Result<bool, scarab_secrets::SecretError> {
+    use scarab_secrets::SecretScope::{EnvironmentProject, OrgEnvironment};
+    let EnvironmentProject {
+        org, environment, ..
+    } = scope
+    else {
+        return Ok(false);
+    };
+    let behind = OrgEnvironment {
+        org: org.clone(),
+        environment: environment.clone(),
+    };
+    let held = secrets.list_scoped(&behind).await?;
+    Ok(held.iter().any(|k| k == key))
+}
+
+/// Refuse (403) a repository's value that replaces the org's own for the
+/// Environment, or the delete of one, without Administer on the Org: it
+/// decides which credential an approved Run of that Environment gets, as a
+/// cloud identity there does.
+async fn refuse_replacing_the_orgs(
+    st: &AppState,
+    headers: &HeaderMap,
+    secrets: &dyn scarab_secrets::SecretProvider,
+    scope: &scarab_secrets::SecretScope,
+    key: &str,
+) -> Result<(), ApiError> {
+    if !replaces_org_environment_secret(secrets, scope, key)
+        .await
+        .map_err(secret_err)?
+    {
+        return Ok(());
+    }
+    let org = rbac_scope(scope.org(), None);
+    match authorize_scoped(st, headers, Action::Administer, Some(&org)).await {
+        Ok(_) => Ok(()),
+        Err(ApiError::Forbidden) => Err(ApiError::Denied(format!(
+            "`{}` has its own value of `{key}` for Environment `{}`: only an org admin sets, \
+             changes or deletes a repository's value in its place",
+            scope.org(),
+            scope.environment().map_or("", |(_, e)| e),
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+/// Keep the scope of a changed secret in its `op.completed` event, part by
+/// part: the event's target joins them with `/`, and `acme/web/TOKEN` is both
+/// the repository `web`'s and the org's for an Environment named `web`.
+fn note_scope(guard: &GuardCtx, scope: &scarab_secrets::SecretScope) {
+    guard.note_completed(SCOPE_NOTED, scope.scope_key().into());
+}
+
+/// The detail of a `secret.put` event that holds its
+/// [`scope_key`](scarab_secrets::SecretScope::scope_key).
+pub(crate) const SCOPE_NOTED: &str = "secret_scope";
+
 /// Define (or overwrite) a secret at a scope. The value is stored
 /// envelope-encrypted and is **never** returned by any endpoint. Administering
-/// secrets requires the Administer capability.
+/// secrets requires the Administer capability. A repository's value for an
+/// Environment that the org has its own value of that name for needs it on the
+/// Org.
 ///
 /// `repo` is matched ignoring ASCII case: a value for `web-api` is
 /// `Web-API`'s, a new one is stored as the Project is spelled, and one the
@@ -237,12 +302,14 @@ async fn project_or_typed(st: &AppState, org: &str, typed: String) -> Result<Str
     request_body = PutSecretRequest,
     responses(
         (status = 204, description = "secret stored"),
+        (status = 403, description = "no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org"),
         (status = 404, description = "secrets not configured"),
         (status = 409, description = "a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist")
     )
 )]
 pub(crate) async fn put_secret(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     StrictJson(mut req): StrictJson<PutSecretRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -274,8 +341,11 @@ pub(crate) async fn put_secret(
     if let Some(why) = req.refusal() {
         return Err(ApiError::BadRequest(why));
     }
-    note_org(st.connections.as_deref(), &req.org).await?;
+    let org = req.org.clone();
     let scope = secret_scope(req.org, req.repo, req.environment)?;
+    refuse_replacing_the_orgs(&st, &headers, secrets.as_ref(), &scope, &req.name).await?;
+    note_scope(&guard, &scope);
+    note_org(st.connections.as_deref(), &org).await?;
     // An Environment secret lives only while its Environment does (git-bug
     // 52964b4): no secret under a name with no Environment, which also
     // keeps a write out of a Duplicate's target until the Duplicate has
@@ -329,7 +399,8 @@ pub(crate) async fn list_secrets(
     Ok(Json(SecretListResponse { names }))
 }
 
-/// Delete a secret at a scope. Idempotent.
+/// Delete a secret at a scope. Idempotent. A repository's value that stands in
+/// front of the org's own for the Environment needs Administer on the Org.
 #[utoipa::path(
     delete,
     path = "/v1/secrets",
@@ -341,11 +412,13 @@ pub(crate) async fn list_secrets(
     ),
     responses(
         (status = 204, description = "deleted (idempotent)"),
+        (status = 403, description = "no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org"),
         (status = 404, description = "secrets not configured")
     )
 )]
 pub(crate) async fn delete_secret(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Query(mut q): Query<SecretScopeQuery>,
 ) -> Result<StatusCode, ApiError> {
@@ -362,6 +435,8 @@ pub(crate) async fn delete_secret(
         .filter(|n| !n.is_empty())
         .ok_or_else(|| ApiError::BadRequest("name is required".into()))?;
     let scope = secret_scope(q.org, q.repo, q.environment)?;
+    refuse_replacing_the_orgs(&st, &headers, secrets.as_ref(), &scope, &name).await?;
+    note_scope(&guard, &scope);
     secrets.delete(&scope, &name).await.map_err(secret_err)?;
     Ok(StatusCode::NO_CONTENT)
 }

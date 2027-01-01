@@ -505,6 +505,7 @@ async fn scoped_app() -> Option<(crate::common::TestDb, axum::Router, String)> {
             .with_auth(auth, Arc::new(InMemorySessions::new()))
             .with_rbac(rbac)
             .with_cloud_identities(pg.clone())
+            .with_secrets(Arc::new(scarab_testkit::FakeSecrets::new()))
             .with_environment_governance(Arc::new(
                 scarab_testkit::InMemoryEnvironmentGovernance::new().with_environment(
                     "acme",
@@ -662,6 +663,67 @@ async fn a_scope_naming_an_environment_is_the_org_admins() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
+    tdb.cleanup().await;
+}
+
+/// Kills: a Project admin putting their own value in place of the org's for an
+/// Environment, which its approved Runs then get, or taking away the one an org
+/// admin gave the Project, which brings the shared one back; a repository's name
+/// typed in another case that gets past the rule; and a rule so wide that it
+/// takes from the Project admin what is theirs: a default, and a value for an
+/// Environment that the org has none of its own for.
+#[tokio::test]
+async fn a_secret_in_place_of_the_orgs_for_an_environment_is_the_org_admins() {
+    let Some((tdb, app, _)) = scoped_app().await else {
+        return;
+    };
+    let pam = login(&app, "pam-code").await;
+    let ada = login(&app, "ada-code").await;
+    let at = |repo: Option<&str>, environment: Option<&str>, name: &str| {
+        let mut body = json!({ "org": "acme", "name": name, "value": "v" });
+        if let Some(repo) = repo {
+            body["repo"] = json!(repo);
+        }
+        if let Some(environment) = environment {
+            body["environment"] = json!(environment);
+        }
+        body
+    };
+    let put = |body: Value, who: &str| {
+        let (app, who) = (app.clone(), who.to_string());
+        async move { call(&app, "POST", "/v1/secrets", Some(body), Some(&who)).await }
+    };
+    let own = "/v1/secrets?org=acme&repo=web&environment=prod&name=KEY";
+
+    // Before the org has one for prod, the Environment's value is the
+    // repository's own, and the org's default does not change that.
+    for (body, who) in [
+        (at(None, None, "KEY"), &ada),
+        (at(Some("web"), Some("prod"), "KEY"), &pam),
+        (at(None, Some("prod"), "KEY"), &ada),
+    ] {
+        let (st, b) = put(body.clone(), who).await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "{body}: {b}");
+    }
+    for repo in ["web", "WEB"] {
+        let (st, b) = put(at(Some(repo), Some("prod"), "KEY"), &pam).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{repo}: {b}");
+        assert!(b.to_string().contains("only an org admin"), "{b}");
+    }
+    let (st, b) = call(&app, "DELETE", own, None, Some(&pam)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+
+    for body in [
+        at(Some("web"), None, "KEY"),
+        at(Some("web"), Some("prod"), "OTHER"),
+    ] {
+        let (st, b) = put(body.clone(), &pam).await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "{body}: {b}");
+    }
+    let (st, b) = put(at(Some("web"), Some("prod"), "KEY"), &ada).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let (st, b) = call(&app, "DELETE", own, None, Some(&ada)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
     tdb.cleanup().await;
 }
 
