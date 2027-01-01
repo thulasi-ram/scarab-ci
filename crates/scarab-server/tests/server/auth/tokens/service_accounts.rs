@@ -199,6 +199,33 @@ async fn only_an_admin_in_a_browser_gives_access_and_only_to_read() {
     }
 }
 
+/// Kills: an API token that an agent holds and Scarab takes for its owner,
+/// because the request did not say who uses it, or because what asks for a
+/// passkey sends the owner a confirmation for what the agent wants.
+#[tokio::test]
+async fn a_token_made_for_an_agent_asks_its_owner_to_confirm_nothing() {
+    let Some(mut w) = world().await else { return };
+    let mut ask = json!({
+        "org": "acme", "name": "bot", "role": "admin", "expires_in_days": 7,
+    });
+    let (st, b) = w.amy("POST", "/v1/me/tokens", ask.clone()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    ask["used_by"] = "agent".into();
+    let (st, b) = w.amy("POST", "/v1/me/tokens", ask.clone()).await;
+    assert_step_up(st, &b, "action");
+    w.h.answer(&w.amy, &mut w.key, &b["challenge"]).await;
+    let (st, b) = w.amy("POST", "/v1/me/tokens", ask).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(b["record"]["kind"], "agent");
+    let token = b["token"].as_str().unwrap();
+
+    assert_eq!(w.reads(WEB, token).await, StatusCode::OK);
+    let secret = json!({ "org": "acme", "name": "DB_PASSWORD", "value": "v" });
+    let (st, b) = w.h.bearer("POST", "/v1/secrets", Some(secret), token).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "not_by_app", "{b}");
+}
+
 /// Kills: a service account that gets a person's role, and with it all that
 /// is asked of a person: a binding, a place in a group of approvers, or the
 /// contact of another one.

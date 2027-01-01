@@ -94,6 +94,11 @@ export function sortTokens<T extends TokenLike>(tokens: readonly T[], now: numbe
  * the server remains the one that enforces it. */
 export const MAX_TOKEN_DAYS = 365;
 
+/** The lifetime a token gets unless someone says otherwise. A quarter: long
+ * enough that rotating is not a weekly chore, short enough that an abandoned
+ * credential dies on its own. */
+export const DEFAULT_TOKEN_DAYS = 90;
+
 /**
  * Why this lifetime cannot be minted, or `null` if it can.
  *
@@ -158,6 +163,46 @@ export const TOKEN_OPERATION_CHOICES = [
   { op: "gate.approve", what: "approve a gate, which you confirm each time" },
 ] as const;
 
+export type OperationChoice = { readonly op: string; readonly what: string };
+
+/** Who holds a token someone creates for themselves. */
+export const TOKEN_USERS = [
+  {
+    user: "me",
+    label: "Me",
+    what: "The CLI or a script that you run.",
+  },
+  {
+    user: "agent",
+    label: "An agent or a service, for me",
+    what: "It cannot approve a gate, give a secret input or upload a file, and it never asks you to confirm anything.",
+  },
+] as const;
+
+export type TokenUser = (typeof TOKEN_USERS)[number]["user"];
+
+/** The operations offered for a token `user` holds. An agent never approves a
+ * gate, whatever its token's list says. */
+export function operationChoices(user: TokenUser | null): readonly OperationChoice[] {
+  return user === "agent"
+    ? TOKEN_OPERATION_CHOICES.filter((c) => c.op !== "gate.approve")
+    : TOKEN_OPERATION_CHOICES;
+}
+
+/** Who uses a token, by the kind its record has. */
+export function tokenUserLabel(kind: string): string {
+  switch (kind) {
+    case "issued":
+      return "Its owner";
+    case "agent":
+      return "An agent or a service, for its owner";
+    case "service":
+      return "A service account";
+    default:
+      return kind;
+  }
+}
+
 /** What a token's operation list allows, in a few words. */
 export function operationsLabel(t: { operations?: readonly string[] | null }): string {
   if (t.operations == null) return "every operation its role allows";
@@ -187,9 +232,10 @@ export function mintableOrgs(tokenMintOrgs: readonly string[]): string[] {
 
 /**
  * A token's state tags: what it is (active, revoked or expired), then whether
- * a live one expires within two weeks, then whether it has never been used.
+ * a live one expires within two weeks, then whether it was made for an agent,
+ * then whether it has never been used.
  */
-export function tokenChips(t: TokenLike & { last_used_at?: number | null }, now: number): Chip[] {
+export function tokenChips(t: TokenLike & { last_used_at?: number | null; kind?: string }, now: number): Chip[] {
   const out: Chip[] = [];
   const state = tokenState(t, now);
   if (state === "revoked") {
@@ -205,6 +251,9 @@ export function tokenChips(t: TokenLike & { last_used_at?: number | null }, now:
         title: `It expires within ${EXPIRY_WARNING_DAYS} days. Mint a replacement before then.`,
       });
     }
+  }
+  if (t.kind === "agent") {
+    out.push({ label: "agent", tone: "muted", title: "Made for an agent or a service that acts for its owner." });
   }
   if (t.last_used_at == null) {
     out.push({ label: "never used", tone: "muted", title: "No request has presented it yet." });

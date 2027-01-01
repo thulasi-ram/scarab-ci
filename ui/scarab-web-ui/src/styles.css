@@ -5245,6 +5245,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dlg-x:hover { color: var(--soft-white); }
 .dlg-x:focus-visible { outline: 2px solid var(--emerald); outline-offset: 0; }
 .dlg-b {
+  /* Positioned: a visually hidden input in a long form scrolls with the body
+     and does not make the dialog itself scroll. */
+  position: relative;
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 16px; padding: 20px 24px;
   /* When the body scrolls, a shadow above the footer says there is more

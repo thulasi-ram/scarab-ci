@@ -28,6 +28,27 @@ use crate::state::AppState;
 use crate::step_up;
 use crate::step_up::ops::{self, Op};
 
+/// Who uses a new API token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenUser {
+    /// The person who creates it, with the CLI or a script of their own.
+    Me,
+    /// An agent or a service, for that person. The token has the limits of an
+    /// app: it approves no gate, gives no secret input, uploads no file and
+    /// asks nobody to confirm anything.
+    Agent,
+}
+
+impl From<TokenUser> for PrincipalTokenKind {
+    fn from(user: TokenUser) -> Self {
+        match user {
+            TokenUser::Me => Self::Issued,
+            TokenUser::Agent => Self::Agent,
+        }
+    }
+}
+
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned
 /// not to mint twice. A key it does not name is 400: a misspelt `project` or
@@ -48,6 +69,9 @@ pub struct MintTokenRequest {
     pub role: String,
     /// Lifetime in days, `1..=365`. No default and no "never".
     pub expires_in_days: u32,
+    /// Who uses it: `me`, or `agent` for an agent or a service that acts for
+    /// you. It cannot be changed later. A request without it is refused.
+    pub used_by: TokenUser,
     /// The ApiOperations the token may use (`run.read`, `step.logs.read`,
     /// `repo.dispatch`, …). Absent: every operation its role and scope
     /// allow. Present: every other request is refused. At least one, each
@@ -73,6 +97,8 @@ pub struct MintOwnTokenRequest {
     pub role: String,
     /// Lifetime in days, `1..=365`.
     pub expires_in_days: u32,
+    /// Who uses it. See [`MintTokenRequest::used_by`].
+    pub used_by: TokenUser,
     /// The ApiOperations the token may use; absent for every operation its
     /// role and scope allow. See [`MintTokenRequest::operations`].
     #[serde(default)]
@@ -203,7 +229,7 @@ const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
     responses(
         (status = 200, body = MintedTokenDto, description = "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true"),
         (status = 201, body = MintedTokenDto),
-        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
+        (status = 400, description = "bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
         (status = 403, description = "the caller holds no role in the target scope, or is itself a token"),
         (status = 404, description = "API tokens not configured"),
         (status = 409, description = "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted")
@@ -232,7 +258,7 @@ pub(crate) async fn mint_api_token(
     responses(
         (status = 200, body = MintedTokenDto, description = "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true"),
         (status = 201, body = MintedTokenDto),
-        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
+        (status = 400, description = "bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
         (status = 403, description = "the caller holds no role in the target scope, or is itself a token"),
         (status = 404, description = "API tokens not configured"),
         (status = 409, description = "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted")
@@ -249,6 +275,7 @@ pub(crate) async fn mint_own_api_token(
         project,
         role,
         expires_in_days,
+        used_by,
         operations,
     } = req;
     if org.trim().is_empty() {
@@ -263,6 +290,7 @@ pub(crate) async fn mint_own_api_token(
             project,
             role,
             expires_in_days,
+            used_by,
             operations,
         },
     )
@@ -348,6 +376,7 @@ async fn mint_personal_token(
             name,
             role,
             expires_in_days: req.expires_in_days,
+            kind: req.used_by.into(),
             operations: operations.as_deref(),
         },
     )?;
@@ -371,7 +400,7 @@ async fn mint_personal_token(
         last_used_at: None,
         use_count: 0,
         revoked_at: None,
-        kind: PrincipalTokenKind::Issued,
+        kind: req.used_by.into(),
         operations,
         audience: None,
         oauth_client: None,
@@ -396,6 +425,7 @@ struct TokenRequest<'a> {
     name: &'a str,
     role: scarab_identity::Role,
     expires_in_days: u32,
+    kind: PrincipalTokenKind,
     operations: Option<&'a [String]>,
 }
 
@@ -426,6 +456,9 @@ fn mint_key(
     });
     if let Some(project) = project {
         asked["project"] = project.into();
+    }
+    if !request.kind.used_by_its_owner() {
+        asked["used_by"] = request.kind.as_str().into();
     }
     if let Some(operations) = request.operations {
         asked["operations"] = operations.into();
@@ -903,6 +936,7 @@ mod tests {
                 name: "ci",
                 role: Role::Viewer,
                 expires_in_days: 30,
+                kind: PrincipalTokenKind::Issued,
                 operations,
             };
             let held = mint_key(&headers, &caller, &asked).ok().flatten();

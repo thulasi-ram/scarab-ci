@@ -1625,10 +1625,10 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("PUT", "/v1/orgs/{org}/bindings") => Some(json!({"subject": "carl", "role": "member"})),
         ("DELETE", "/v1/orgs/{org}/bindings") => return (format!("{uri}?subject=carl"), None),
         ("POST", "/v1/orgs/{org}/tokens") => {
-            Some(json!({"name": "ci", "role": "member", "expires_in_days": 1}))
+            Some(json!({"name": "ci", "role": "member", "expires_in_days": 1, "used_by": "me"}))
         }
         ("POST", "/v1/me/tokens") => Some(
-            json!({"org": "acme", "name": "ci", "role": "member", "expires_in_days": 1}),
+            json!({"org": "acme", "name": "ci", "role": "member", "expires_in_days": 1, "used_by": "me"}),
         ),
         ("POST", "/v1/repos/{org}/{repo}/bindings/import") => Some(json!({"subjects": []})),
         ("POST", "/v1/secrets") => Some(json!({"org": "acme", "name": "X", "value": "v"})),

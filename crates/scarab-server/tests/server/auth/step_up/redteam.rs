@@ -508,7 +508,7 @@ async fn an_action_confirmation_does_not_cross_sessions() {
     let (a, mut soft) = amy(&h).await;
     let b = h.browser_session(owner("amy")).await;
     let uri = "/v1/orgs/acme/tokens";
-    let mint = json!({"name": "ci-bot", "role": "member", "expires_in_days": 7});
+    let mint = json!({"name": "ci-bot", "role": "member", "expires_in_days": 7, "used_by": "me"});
 
     // Confirm the action in session A.
     let (st, refusal) = h.cookie("POST", uri, Some(mint.clone()), &a).await;

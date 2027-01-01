@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   mintableOrgs,
+  operationChoices,
   tokenChips,
   daysLeft,
   expiresSoon,
@@ -176,5 +177,18 @@ describe("tokenChips", () => {
       "revoked",
     ]);
     expect(labels({ ...token({ expires_at: NOW - DAY }), last_used_at: NOW - 3 * DAY })).toEqual(["expired"]);
+  });
+});
+
+describe("a token made for an agent", () => {
+  // Kills: an agent's token that is offered an approval, or that the list shows
+  // as one its owner uses.
+  it("is offered no approval and is marked in the list", () => {
+    const offered = (user: "me" | "agent") => operationChoices(user).map((c) => c.op);
+    expect(offered("me")).toContain("gate.approve");
+    expect(offered("agent")).not.toContain("gate.approve");
+    const labels = (kind: string) => tokenChips({ ...token(), kind, last_used_at: 1 }, NOW).map((c) => c.label);
+    expect(labels("agent")).toEqual(["active", "agent"]);
+    expect(labels("issued")).toEqual(["active"]);
   });
 });
