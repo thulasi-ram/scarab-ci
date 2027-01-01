@@ -253,7 +253,8 @@ pub struct PluginGateViewDto {
     /// When the latest wait expires (Unix ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    /// The inputs rendered when the gate was reached; absent before.
+    /// The inputs rendered when the gate was reached; absent before. A
+    /// secret one is `{"secret_input": "<the Run's input>"}`, never its value.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub inputs: Option<serde_json::Value>,
@@ -280,11 +281,12 @@ pub struct BoundInputDto {
     pub name: String,
     /// `literal` (a value known at compile: the caller's literal or the
     /// input's default), `template` (the caller's `${{ … }}`, rendered at
-    /// launch) or `file` (a library file input bound to the Run's file
-    /// input).
+    /// launch), `file` (a library file input bound to the Run's file input)
+    /// or `secret` (a secret input bound to the Run's).
     pub kind: String,
     /// The literal value, the template text, or for a file
-    /// `{input, path}`: the Run's file input and where the Step finds it.
+    /// `{input, path}`: the Run's file input and where the Step finds it. For
+    /// a secret, the name of the Run's secret input.
     #[schema(value_type = Object)]
     pub bound: serde_json::Value,
 }
@@ -658,6 +660,8 @@ fn bound_inputs(scope: Option<&serde_json::Value>) -> Vec<BoundInputDto> {
                     "file",
                     serde_json::json!({ "input": f.get("input")?, "path": f.get("path")? }),
                 )
+            } else if let Some(input) = v.get("secret") {
+                ("secret", input.clone())
             } else {
                 ("template", v.get("template")?.clone())
             };

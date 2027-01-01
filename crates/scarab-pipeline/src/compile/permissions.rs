@@ -122,6 +122,7 @@ fn needs(step: &StepSpec) -> Vec<PermissionKey> {
     out.extend(
         step.secrets
             .iter()
+            .filter(|s| s.input.is_none())
             .map(|s| PermissionKey::named(PermissionKind::Secret, &s.name)),
     );
     for (kind, uses) in [
@@ -172,7 +173,10 @@ fn step_use(step: &StepSpec, key: &PermissionKey) -> StepUse {
             .collect(),
         only_if,
         secret_in_env: key.kind == PermissionKind::Secret
-            && step.secrets.iter().any(|s| s.env && named(&s.name)),
+            && step
+                .secrets
+                .iter()
+                .any(|s| s.env && s.input.is_none() && named(&s.name)),
     }
 }
 

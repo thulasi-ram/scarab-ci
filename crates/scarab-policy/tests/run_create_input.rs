@@ -478,3 +478,18 @@ fn a_choice_rule_over_connections_fits_the_cost_bound() {
     assert!(cost < 10_000, "{cost}");
     assert!(cost < MAX_COST);
 }
+
+/// ADR 0109: a secret a person brings to the Run is not the Environment's.
+/// Kills: a Step that waits for the Environment's approval because of one.
+#[test]
+fn a_secret_input_is_not_environment_authority() {
+    let ir = scarab_pipeline::compile_yaml(
+        "environment: prod\ninterface: { inputs: [{ name: pw, secret: true }] }\nsteps:\n  - { id: plan, image: busybox, secrets: [{ input: pw }] }\n  - { id: apply, image: busybox, deploy: true, secrets: [{ input: pw }] }\n",
+    )
+    .unwrap();
+    let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
+    let step = |i: usize| &input["steps"][i];
+    assert_eq!(step(0)["secret_inputs"], serde_json::json!(["pw"]));
+    assert_eq!(step(0)["uses_environment_authority"], false);
+    assert_eq!(step(1)["uses_environment_authority"], true);
+}

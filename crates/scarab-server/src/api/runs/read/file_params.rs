@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use scarab_engine::{Db, DbError, RunId};
-use scarab_pipeline::params::{ParamSpec, ParamType};
+use scarab_pipeline::params::ParamSpec;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -74,7 +74,7 @@ fn declared_file_inputs(ir: Option<serde_json::Value>) -> Vec<(String, String)> 
     let specs: Vec<ParamSpec> = serde_json::from_value(inputs).unwrap_or_default();
     specs
         .into_iter()
-        .filter(|p| p.r#type == ParamType::File)
+        .filter(|p| p.is_workspace_file())
         .filter_map(|p| Some((p.name, p.path?)))
         .collect()
 }

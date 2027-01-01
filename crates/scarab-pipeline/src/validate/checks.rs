@@ -4,7 +4,7 @@
 use crate::cel;
 use crate::cel::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
-use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
+use crate::scope::{reads_run_inputs, BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
     is_check_lane_name, is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec,
     ExitCodes, IdentityRef, StepSpec, CHECK_LANE_NAME_MAX, MAX_ALLOWED_EXIT_CODE,
@@ -445,10 +445,15 @@ pub fn secret_env_warnings(ir: &PipelineIr) -> Vec<String> {
                 Some(input) if input == name => format!("input: {input}"),
                 Some(input) => format!("input: {input}, name: {name}"),
             };
+            // A library's Step names its library's input, not the Run's.
+            let fix = if input.is_some() && !reads_run_inputs(step.scope.as_ref()) {
+                "add `env: true` to its entry in the library".to_string()
+            } else {
+                format!("list the secret as `{{ {entry}, env: true }}`")
+            };
             out.push(format!(
                 "step `{}`: `command[{at}]` reads `${name}`, but secret `{name}` is a file, not \
-                 an environment variable; read {SECRETS_DIR}/{name}, or list the secret as \
-                 `{{ {entry}, env: true }}`",
+                 an environment variable; read {SECRETS_DIR}/{name}, or {fix}",
                 step.id
             ));
         }

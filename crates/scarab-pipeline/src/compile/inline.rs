@@ -15,6 +15,7 @@ use crate::compile::limits::{
 };
 use crate::compile::matrix::{matrix_skip_when_needed, needs_on_no_steps, resolve_matrix_inputs};
 use crate::compile::permissions;
+use crate::compile::secret_inputs;
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -363,6 +364,7 @@ fn inline_level(
                 ));
             }
             let mut step = step.clone();
+            secret_inputs::split_off(&mut step, level, diagnostics);
             match level.library {
                 Some((label, declared)) => {
                     check_registry_auth_input(&step, label, declared, diagnostics);
@@ -652,6 +654,13 @@ fn inline_level(
         // The library's list against its own Steps (ADR 0099 §2).
         diagnostics.extend(
             permissions::check(&lib, kind == OriginKind::Library)
+                .into_iter()
+                .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
+        );
+
+        // Inside the library too, no expression reads a secret (ADR 0109).
+        diagnostics.extend(
+            secret_inputs::reads(&lib)
                 .into_iter()
                 .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
         );

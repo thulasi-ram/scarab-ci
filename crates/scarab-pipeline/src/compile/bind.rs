@@ -4,13 +4,15 @@
 use super::LibsRef;
 use crate::compile::library::{invoke_of, is_own_node, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOURCE_BYTES};
+use crate::compile::secret_inputs;
 use crate::ir::PipelineIr;
 use crate::params::{ParamSpec, ParamType};
 use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
 use crate::step::Gate;
 use crate::step::{
     exact_input_name, is_connection_name, ConnectionChoice, CoordinatePlacement, MatrixDimension,
-    OriginEntry, OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, StepSpec, When,
+    OriginEntry, OriginKind, PlacementProfiles, PluginGateDef, PluginGateSpec, SecretInputRef,
+    StepSpec, When,
 };
 use crate::validate::checks::own_templates;
 use crate::validate::interface::check_with;
@@ -191,6 +193,20 @@ pub(super) fn plugin_gate_nodes(
                     node.needs.0.push(n.clone());
                 }
             }
+            // The secrets the plugin gets, as a Step's that names them: a
+            // Rerun of the gate is held to the same rules.
+            node.secret_inputs = bound
+                .bindings
+                .iter()
+                .filter_map(|(name, b)| match &b.value {
+                    BoundValue::Secret(input) => Some(SecretInputRef {
+                        input: input.clone(),
+                        name: name.clone(),
+                        env: false,
+                    }),
+                    _ => None,
+                })
+                .collect();
             // The `with:` templates and the `skip_when` render in the invoke
             // step's scope: this level's, with the outputs they read and
             // this copy's coordinate.
@@ -313,7 +329,7 @@ fn connection_input_problem(name: &str, level: &Level<'_>) -> Option<String> {
 
 /// The input `inputs.<name>` reads at `level`: one the library declares, or
 /// a launch parameter of the Pipeline file.
-fn declared_input<'a>(name: &str, level: &Level<'a>) -> Option<&'a ParamSpec> {
+pub(super) fn declared_input<'a>(name: &str, level: &Level<'a>) -> Option<&'a ParamSpec> {
     let declared = match level.library {
         Some((_, inputs)) => inputs,
         None => level.run_params,
@@ -326,6 +342,7 @@ fn declared_input<'a>(name: &str, level: &Level<'a>) -> Option<&'a ParamSpec> {
 /// `choice` whose options are all connection names.
 fn connection_type_problem(p: &ParamSpec) -> Option<String> {
     match p.r#type {
+        _ if p.secret => Some(", which is a secret input".to_string()),
         ParamType::String => None,
         ParamType::Choice => {
             let bad = p.options.iter().flatten().find(|o| !is_connection_name(o));
@@ -356,8 +373,8 @@ fn bound_to_a_literal_not_a_name(name: &str, level: &Level<'_>) -> bool {
     bindings.get(name).is_some_and(|b| match &b.value {
         BoundValue::Literal(v) => !v.as_str().is_some_and(is_connection_name),
         BoundValue::Template(_) => false,
-        // A file is never a connection name.
-        BoundValue::File(_) => true,
+        // Neither a file nor a secret is a connection name.
+        BoundValue::File(_) | BoundValue::Secret(_) => true,
     })
 }
 
@@ -409,8 +426,21 @@ pub(crate) fn bind_with(
     let mut with_templates: Vec<&str> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     for p in inputs {
+        // A secret is bound by its name, never rendered (ADR 0109). Missing,
+        // it is reported by `check_with`, as a missing file is.
+        let given = step.with.get(&p.name);
+        if let Some(bound) = given.and_then(|raw| secret_inputs::bind(p, what, raw, level)) {
+            match bound {
+                Ok(b) => bindings.extend(b.map(|b| (p.name.clone(), b))),
+                Err(e) => diagnostics.push(format!("{at} `with.{}`: {e}", p.name)),
+            }
+            continue;
+        }
+        if p.secret {
+            continue;
+        }
         // A file input is bound to the caller's file input, never rendered
-        // (ADR 0096 §4). Missing, it is reported by `check_with`.
+        // (ADR 0096 §4).
         if p.r#type == ParamType::File {
             if let Some(raw) = step.with.get(&p.name) {
                 match bind_file(p, raw, level) {
@@ -491,6 +521,7 @@ pub(crate) fn bind_with(
             BoundValue::Literal(v) => Binding::literal(v),
             BoundValue::Template(t) => Binding::template(t, p),
             BoundValue::File(f) => Binding::file(f),
+            BoundValue::Secret(input) => Binding::secret(input),
         };
         bindings.insert(p.name.clone(), binding);
     }

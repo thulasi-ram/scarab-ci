@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use crate::common::fresh_db;
+use crate::step_up_harness::{harness_off, owner, real_sealer};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -1102,4 +1103,115 @@ steps:
     assert_eq!(gates.len(), 1, "{page}");
     assert_eq!(gates[0]["inputs"]["app"], "notes/release.md", "{page}");
     tdb.cleanup().await;
+}
+
+/// A person's secret input, given to a plugin's gate. Kills: a value stored
+/// with the wait, or in what people read of the Run; a plugin that gets the
+/// name of the input in place of its value; a number given as text.
+#[tokio::test]
+async fn a_plugin_gets_a_secret_input_and_people_see_its_name() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+
+    let mut manifest: Value =
+        serde_json::from_str(scarab_server::test_support::ARGOCD_MANIFEST).unwrap();
+    let inputs = manifest["gates"]["wait-live"]["interface"]["inputs"].as_array_mut();
+    inputs.unwrap().extend([
+        json!({ "name": "token", "type": "string", "secret": true }),
+        json!({ "name": "pin", "type": "number", "secret": true }),
+    ]);
+    let manifest = manifest.to_string();
+    let source = scarab_server::test_support::ARGOCD_MANIFEST_SOURCE;
+    let fetcher = scarab_server::test_support::StaticFetcher::new();
+    fetcher.serve(source, &manifest);
+
+    let value = "tr0ub4dor-horse-battery-a1b2";
+    let pipeline = r#"
+on: { manual: {} }
+interface:
+  inputs:
+    - { name: pw, secret: true }
+    - { name: n, type: number, secret: true }
+steps:
+  - id: live
+    invoke: plugin:argocd-prod/wait-live
+    with: { app: web, image: x, token: "${{ inputs.pw }}", pin: "${{ inputs.n }}" }
+    gate: { expires_after: 600 }
+"#;
+    let forge = FakeForge::new()
+        .with_file(".scarab/hook.yaml", pipeline)
+        .with_commit("refs/heads/main", SHA);
+    let registry = crate::runs::uploads::registry().await;
+    let (h, _) = harness_off(|st| {
+        st.with_forge_connections(registry)
+            .with_forge(Arc::new(forge))
+            .with_sealer(real_sealer())
+            .with_plugins(
+                pg,
+                PluginPolicy {
+                    enabled: true,
+                    namespace: NAMESPACE.into(),
+                    dev_allow_tag: false,
+                    trusted_publishers: Vec::new(),
+                },
+            )
+            .with_plugin_tokens(Arc::new(FakeTokenReview))
+            .with_plugin_api_tokens(Arc::new(FakeTokenReview))
+            .with_library_fetcher(Arc::new(fetcher))
+    });
+    let s = h.browser_session(owner("amy")).await;
+    let install = json!({
+        "name": "argocd-prod",
+        "image": image(),
+        "source": source,
+        "manifest_sha256": scarab_server::test_support::manifest_sha256(&manifest),
+    });
+    let (status, b) = h
+        .cookie("POST", "/v1/orgs/acme/plugins", Some(install), &s)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let token = format!("tok-{}", b["id"].as_str().unwrap());
+
+    let sent = json!({
+        "ref": "refs/heads/main",
+        "pipeline": "hook",
+        "params": { "pw": { "secret": value }, "n": { "secret": "0042" } },
+    });
+    let (status, b) = h
+        .cookie("POST", "/v1/repos/acme/web/dispatch", Some(sent), &s)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let run = RunId(b["id"].as_str().unwrap().to_string());
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&*h.db as &dyn Db, &*h.clock as &dyn Clock, &exec, "sched");
+    for _ in 0..3 {
+        sched.tick(&run).await.unwrap();
+    }
+
+    let (status, page) = pending(&h.app, "acme", &token, "").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["gates"][0]["inputs"],
+        json!({ "app": "web", "image": "x", "token": value, "pin": 42 }),
+    );
+    let (status, detail) = h
+        .cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let kept = format!("{detail} {:?}", h.db.events(&run).await.unwrap());
+    assert!(!kept.contains(value), "{kept}");
+    let origin = format!("/v1/runs/{}/steps/live/origin", run.0);
+    let (_, origin) = h.cookie("GET", &origin, None, &s).await;
+    assert!(!origin.to_string().contains(value), "{origin}");
+    let gate = detail["steps"].as_array().unwrap().iter();
+    let gate = gate.map(|s| &s["plugin_gate"]).find(|g| g.is_object());
+    assert_eq!(
+        gate.expect("the gate is on the Run")["inputs"]["token"],
+        json!({ "secret_input": "pw" }),
+        "{detail}"
+    );
 }

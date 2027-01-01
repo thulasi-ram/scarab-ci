@@ -310,8 +310,8 @@ pub const RESERVED_SECRET_FILES: [&str; 2] = [FORGE_TOKEN_FILE, FORGE_USERNAME_F
 /// `TOKEN`, which the k8s executor fills from the Pod's Secret
 /// (`valueFrom.secretKeyRef`), never as a value in the Pod spec.
 ///
-/// `{ input: new_password }` names one of the Pipeline's `type: secret`
-/// inputs instead of a stored secret (ADR 0108). The compiler moves such an
+/// `{ input: new_password }` names one of the file's secret inputs instead of
+/// a stored secret (ADR 0108). The compiler moves such an
 /// entry to [`StepSpec::secret_inputs`](crate::StepSpec::secret_inputs), so a
 /// compiled Step's `secrets` name stored secrets only.
 ///

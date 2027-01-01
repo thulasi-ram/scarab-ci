@@ -27,11 +27,11 @@ use crate::ir::{
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_IDENTITY_TARGETS,
     IR_VERSION_INSTANCES, IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS,
     IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED, IR_VERSION_SECRET_INPUTS,
-    IR_VERSION_SKIP_WHEN,
+    IR_VERSION_SECRET_MODIFIER, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
-use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
+use crate::step::{exact_input_name, sha256_hex, OriginEntry, PluginGateDef, StepSpec};
 use crate::validate::checks::{templates_of, validate_allow_failure, validate_check_lane};
 use crate::validate::validate_with;
 use crate::{cel, cron};
@@ -235,8 +235,15 @@ impl Work {
             Err(why)
         } else {
             scarab_yaml::from_str::<PipelineIr>(src)
-                .map(|ir| (std::rc::Rc::new(ir), sha256_hex(src.as_bytes())))
                 .map_err(|e| format!("failed to parse: {e}"))
+                .and_then(|ir| {
+                    let secret = ir.interface.inputs.iter().any(|p| p.secret);
+                    let old = secret.then(|| secret_inputs::old_declarations(src));
+                    match old.filter(|o| !o.is_empty()) {
+                        Some(old) => Err(format!("cannot be used: {}", old.join("; "))),
+                        None => Ok((std::rc::Rc::new(ir), sha256_hex(src.as_bytes()))),
+                    }
+                })
         };
         self.full.insert(written.to_string(), done.clone());
         done
@@ -346,13 +353,18 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         .filter(|s| s.build.is_some())
         .map(|s| (s.id.clone(), s.needs.0.clone()))
         .collect();
+    if authored.interface.inputs.iter().any(|p| p.secret) {
+        let old = secret_inputs::old_declarations(yaml);
+        if !old.is_empty() {
+            return Err(PipelineError::Validation(old));
+        }
+    }
     let secret_reads = secret_inputs::reads(&authored);
     if !secret_reads.is_empty() {
         return Err(PipelineError::Validation(secret_reads));
     }
-    let mut authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
+    let authored_steps = inline_invokes(&authored.steps, &authored.interface.inputs, libs)
         .map_err(PipelineError::Validation)?;
-    authored_steps.iter_mut().for_each(secret_inputs::split_off);
 
     let mut diagnostics = Vec::new();
     let mut expanded: Vec<StepSpec> = Vec::new();
@@ -548,12 +560,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         ir.ir_version = ir.ir_version.max(IR_VERSION_MATRIX_LISTS);
     }
     // Nor may a server that cannot decode a file input or place its file.
-    if ir
-        .interface
-        .inputs
-        .iter()
-        .any(|p| p.r#type == ParamType::File)
-    {
+    if ir.interface.inputs.iter().any(|p| p.is_workspace_file()) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_FILE_PARAMS);
     }
     // Nor may a server that cannot read the connection a plugin gate names
@@ -577,9 +584,9 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
     }) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_IDENTITY_TARGETS);
     }
-    // Nor may a server that cannot decode a secret input or a `format:`, on
-    // the Pipeline's inputs or on a library's (ADR 0108).
-    if ir.interface.inputs.iter().any(secret_inputs::is_new)
+    // Nor may a server that cannot decode a `format:`, on the Pipeline's
+    // inputs or on a library's (ADR 0108).
+    if ir.interface.inputs.iter().any(|p| p.format.is_some())
         || ir.steps.iter().any(|s| {
             s.scope
                 .iter()
@@ -588,11 +595,16 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
                     ScopeInputs::Run => false,
                     ScopeInputs::Bound(b) => b
                         .values()
-                        .any(|b| b.param.as_deref().is_some_and(secret_inputs::is_new)),
+                        .any(|b| b.param.as_deref().is_some_and(|p| p.format.is_some())),
                 })
         })
     {
         ir.ir_version = ir.ir_version.max(IR_VERSION_SECRET_INPUTS);
+    }
+    // Nor may a server that cannot decode a secret input. A library's or a
+    // plugin gate's is bound to one of the Pipeline's (ADR 0109).
+    if ir.interface.inputs.iter().any(|p| p.secret) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_SECRET_MODIFIER);
     }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
@@ -884,8 +896,9 @@ pub fn unresolved_library_stubs<'a>(
     sources: impl IntoIterator<Item = &'a str>,
     installed: &BTreeMap<String, InstalledLibrary>,
 ) -> BTreeMap<String, InstalledLibrary> {
-    // name -> (input names, output names)
-    let mut wanted: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    // name -> (inputs, output names)
+    let mut wanted: BTreeMap<String, (BTreeMap<String, ParamSpec>, BTreeSet<String>)> =
+        BTreeMap::new();
     for src in sources {
         let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(src) else {
             continue;
@@ -898,7 +911,9 @@ pub fn unresolved_library_stubs<'a>(
                 continue;
             }
             let entry = wanted.entry(name).or_default();
-            entry.0.extend(step.with.keys().cloned());
+            entry
+                .0
+                .extend(stub_inputs(step, &authored.interface.inputs));
             // `outputs.<invoke id>.<name>` read anywhere in the file.
             let needle = format!("outputs.{}.", step.id);
             let mut rest = src;
@@ -931,9 +946,7 @@ pub fn unresolved_library_stubs<'a>(
             let stub = serde_json::json!({
                 "kind": "library",
                 "interface": {
-                    "inputs": inputs.iter().map(|i| serde_json::json!({
-                        "name": i, "type": "string", "required": false, "default": ""
-                    })).collect::<Vec<_>>(),
+                    "inputs": inputs.into_values().collect::<Vec<_>>(),
                     "outputs": outputs,
                 },
                 "steps": steps,
@@ -951,6 +964,41 @@ pub fn unresolved_library_stubs<'a>(
         .collect()
 }
 
+/// The inputs a stand-in declares for what `step` passes in `with:`: an
+/// optional string for each, or for one of the caller's secret inputs, in
+/// `declared`, a secret input like it.
+fn stub_inputs<'a>(
+    step: &'a StepSpec,
+    declared: &'a [ParamSpec],
+) -> impl Iterator<Item = (String, ParamSpec)> + 'a {
+    step.with.iter().map(|(name, raw)| {
+        let passed = exact_input_name(raw);
+        let secret = declared
+            .iter()
+            .find(|p| p.secret && Some(&p.name) == passed.as_ref());
+        let input = match secret {
+            Some(p) => ParamSpec {
+                name: name.clone(),
+                ..p.clone()
+            },
+            None => ParamSpec {
+                name: name.clone(),
+                r#type: ParamType::String,
+                required: false,
+                default: Some(serde_json::Value::String(String::new())),
+                options: None,
+                validate: None,
+                description: None,
+                path: None,
+                max_size: None,
+                format: None,
+                secret: false,
+            },
+        };
+        (name.clone(), input)
+    })
+}
+
 /// For a check with no server (`scarab validate` offline): a stand-in for
 /// each `plugin:` target that `sources` invoke, like
 /// [`unresolved_library_stubs`]. A stand-in declares the inputs the callers
@@ -960,7 +1008,8 @@ pub fn unresolved_library_stubs<'a>(
 pub fn unresolved_plugin_gate_stubs<'a>(
     sources: impl IntoIterator<Item = &'a str>,
 ) -> BTreeMap<String, PluginGateDef> {
-    let mut wanted: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut wanted: BTreeMap<String, (BTreeMap<String, ParamSpec>, BTreeSet<String>)> =
+        BTreeMap::new();
     for src in sources {
         let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(src) else {
             continue;
@@ -970,7 +1019,9 @@ pub fn unresolved_plugin_gate_stubs<'a>(
                 continue;
             };
             let entry = wanted.entry(name).or_default();
-            entry.0.extend(step.with.keys().cloned());
+            entry
+                .0
+                .extend(stub_inputs(step, &authored.interface.inputs));
             let needle = format!("outputs.{}.", step.id);
             let mut rest = src;
             while let Some(at) = rest.find(&needle) {
@@ -990,21 +1041,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
         .map(|(name, (inputs, outputs))| {
             let def = PluginGateDef {
                 interface: Interface {
-                    inputs: inputs
-                        .into_iter()
-                        .map(|i| ParamSpec {
-                            name: i,
-                            r#type: ParamType::String,
-                            required: false,
-                            default: Some(serde_json::Value::String(String::new())),
-                            options: None,
-                            validate: None,
-                            description: None,
-                            path: None,
-                            max_size: None,
-                            format: None,
-                        })
-                        .collect(),
+                    inputs: inputs.into_values().collect(),
                     outputs: outputs.into_iter().map(OutputSpec::named).collect(),
                 },
                 manifest_sha256: "0".repeat(64),
@@ -1051,7 +1088,13 @@ pub fn check_installed_library(
             // A file input binds only a file input of its caller (ADR 0096
             // §4). One byte is the smallest limit, so no library input's
             // `max_size`, here or in a library it invokes, is below it.
-            inputs.push(if p.r#type == ParamType::File {
+            inputs.push(if p.secret {
+                // Nor does a secret input bind anything but a secret input
+                // of the same type and format (ADR 0109).
+                serde_json::json!({
+                    "name": p.name, "type": p.r#type, "secret": true, "format": p.format,
+                })
+            } else if p.r#type == ParamType::File {
                 serde_json::json!({
                     "name": p.name,
                     "type": "file",

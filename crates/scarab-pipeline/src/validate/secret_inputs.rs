@@ -1,34 +1,17 @@
-//! Checking `type: secret` inputs and `format:` (ADR 0108): each one's own
+//! Checking secret inputs (ADR 0109) and `format:` (ADR 0108): each one's own
 //! declaration, the triggers that may start a Pipeline that has one, and the
 //! Steps that name one.
 
 use crate::ir::PipelineIr;
 use crate::params::{ParamSpec, ParamType, MAX_SECRET_INPUTS};
+use crate::step::SECRETS_DIR;
 use crate::validate::file_inputs::ASKING_TRIGGERS;
 
 /// Push a diagnostic for each problem with the Pipeline's secret inputs.
 pub(crate) fn validate_secret_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
     let inputs = &ir.interface.inputs;
-    check_formats(inputs, "interface", diagnostics);
-    let secrets: Vec<&ParamSpec> = inputs
-        .iter()
-        .filter(|p| p.r#type == ParamType::Secret)
-        .collect();
-    for p in &secrets {
-        if !p.required || p.default.is_some() {
-            diagnostics.push(format!(
-                "interface: secret input `{}` must be required and cannot have a `default`: a \
-                 person types it for each Run",
-                p.name
-            ));
-        }
-        if p.options.is_some() || p.validate.is_some() {
-            diagnostics.push(format!(
-                "interface: secret input `{}` cannot have `options`/`validate`",
-                p.name
-            ));
-        }
-    }
+    check_secret_declarations(inputs, "interface", diagnostics);
+    let secrets: Vec<&ParamSpec> = inputs.iter().filter(|p| p.secret).collect();
     if secrets.len() > MAX_SECRET_INPUTS {
         diagnostics.push(format!(
             "interface: {} secret inputs, more than the {MAX_SECRET_INPUTS} a Pipeline may declare",
@@ -49,12 +32,18 @@ pub(crate) fn validate_secret_inputs(ir: &PipelineIr, diagnostics: &mut Vec<Stri
     for step in &ir.steps {
         for s in &step.secret_inputs {
             match inputs.iter().find(|p| p.name == s.input) {
-                Some(p) if p.r#type == ParamType::Secret => {}
-                Some(p) => diagnostics.push(format!(
-                    "step `{}`: `secrets:` names input `{}`, which is a `{}` input, not a secret",
-                    step.id,
-                    s.input,
-                    p.r#type.as_str()
+                Some(p) if p.secret && p.r#type == ParamType::File && s.env => {
+                    diagnostics.push(format!(
+                        "step `{}`: secret input `{}` is a file, which cannot be an environment \
+                         variable; remove `env: true` and read {SECRETS_DIR}/{}",
+                        step.id, s.input, s.name
+                    ))
+                }
+                Some(p) if p.secret => {}
+                Some(_) => diagnostics.push(format!(
+                    "step `{}`: `secrets:` names input `{}`, which is not secret; declare it with \
+                     `secret: true`",
+                    step.id, s.input
                 )),
                 None => diagnostics.push(format!(
                     "step `{}`: `secrets:` names input `{}`, which the pipeline does not declare",
@@ -65,38 +54,45 @@ pub(crate) fn validate_secret_inputs(ir: &PipelineIr, diagnostics: &mut Vec<Stri
     }
 }
 
-/// `format:` is for text: a `string` or a `secret`.
-fn check_formats(inputs: &[ParamSpec], what: &str, diagnostics: &mut Vec<String>) {
+/// The checks on the secret inputs and the `format:` among `inputs`, declared
+/// by `what` (`interface` for the Pipeline, a library or a plugin gate).
+pub(crate) fn check_secret_declarations(
+    inputs: &[ParamSpec],
+    what: &str,
+    diagnostics: &mut Vec<String>,
+) {
     for p in inputs {
-        if p.format.is_some() && !matches!(p.r#type, ParamType::String | ParamType::Secret) {
+        let name = &p.name;
+        if p.format.is_some() && p.r#type != ParamType::String {
             diagnostics.push(format!(
-                "{what}: parameter `{}` declares `format:`, which only a `string` or a `secret` \
-                 input takes",
-                p.name
+                "{what}: parameter `{name}` declares `format:`, which only a `string` input takes"
             ));
         }
-    }
-}
-
-/// The checks on a library's interface and its Steps: a library declares no
-/// secret input, so none of its Steps can name one.
-pub(crate) fn check_library(lib: &PipelineIr, what: &str, diagnostics: &mut Vec<String>) {
-    check_formats(&lib.interface.inputs, what, diagnostics);
-    for p in &lib.interface.inputs {
-        if p.r#type == ParamType::Secret {
+        if !p.secret {
+            continue;
+        }
+        if matches!(p.r#type, ParamType::Boolean | ParamType::Choice) {
             diagnostics.push(format!(
-                "{what}: input `{}` is `type: secret`, which a library cannot declare; write the \
-                 step that needs it in the Pipeline file",
-                p.name
+                "{what}: input `{name}` is a `{}`, which cannot be secret: everyone who reads the \
+                 file knows its values; `secret: true` is for a `string`, a `number` or a `file`",
+                p.r#type.as_str()
             ));
         }
-    }
-    for step in &lib.steps {
-        for s in step.secrets.iter().filter_map(|s| s.input.as_deref()) {
+        if !p.required || p.default.is_some() {
             diagnostics.push(format!(
-                "{what}: step `{}` names the secret input `{s}`; only a step in the Pipeline file \
-                 can",
-                step.id
+                "{what}: secret input `{name}` must be required and cannot have a `default`: a \
+                 person gives it for each Run"
+            ));
+        }
+        if p.options.is_some() || p.validate.is_some() {
+            diagnostics.push(format!(
+                "{what}: secret input `{name}` cannot have `options`/`validate`"
+            ));
+        }
+        if p.path.is_some() || p.max_size.is_some() {
+            diagnostics.push(format!(
+                "{what}: secret input `{name}` cannot have `path`/`max_size`: it is not placed in \
+                 the Workspace; a step that names it in `secrets:` reads {SECRETS_DIR}/<name>"
             ));
         }
     }

@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::ir::PipelineIr;
 use crate::params::{
-    file_path_problem, ParamSpec, ParamType, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS,
-    MAX_FILE_PLACEMENTS,
+    file_path_problem, ParamSpec, FILE_PARAM_MAX_BYTES, MAX_FILE_INPUTS, MAX_FILE_PLACEMENTS,
 };
 use crate::scope::{file_bindings, reads_run_inputs, FilePlacement};
 use crate::validate::checks::paths_overlap;
@@ -26,22 +25,17 @@ pub(crate) fn validate_file_inputs(ir: &PipelineIr, diagnostics: &mut Vec<String
         .interface
         .inputs
         .iter()
-        .filter(|p| p.r#type == ParamType::File)
+        .filter(|p| p.is_workspace_file())
         .filter_map(|p| Some((p.name.as_str(), p.path.as_deref()?)))
         .collect();
-    let Some(first) = ir
-        .interface
-        .inputs
-        .iter()
-        .find(|p| p.r#type == ParamType::File)
-    else {
+    let Some(first) = ir.interface.inputs.iter().find(|p| p.is_workspace_file()) else {
         return;
     };
     let declared = ir
         .interface
         .inputs
         .iter()
-        .filter(|p| p.r#type == ParamType::File)
+        .filter(|p| p.is_workspace_file())
         .count();
     if declared > MAX_FILE_INPUTS {
         diagnostics.push(format!(
@@ -143,8 +137,10 @@ pub(crate) fn check_file_declarations(
     diagnostics: &mut Vec<String>,
 ) {
     for p in inputs {
-        if p.r#type == ParamType::File {
+        if p.is_workspace_file() {
             check_file_input(p, what, diagnostics);
+        } else if p.secret {
+            // validate/secret_inputs.rs says what a secret one takes.
         } else if p.path.is_some() || p.max_size.is_some() {
             diagnostics.push(format!(
                 "{what}: parameter `{}` declares `path:`/`max_size:`, which only a \
@@ -155,7 +151,7 @@ pub(crate) fn check_file_declarations(
     }
     let files: Vec<(&str, &str)> = inputs
         .iter()
-        .filter(|p| p.r#type == ParamType::File)
+        .filter(|p| p.is_workspace_file())
         .filter_map(|p| Some((p.name.as_str(), p.path.as_deref()?)))
         .collect();
     for (i, (a, pa)) in files.iter().enumerate() {

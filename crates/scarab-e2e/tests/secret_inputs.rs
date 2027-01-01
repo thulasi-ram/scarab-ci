@@ -28,8 +28,8 @@ on:
   manual: {{}}
 interface:
   inputs:
-    - {{ name: password, type: secret }}
-    - {{ name: key, type: secret }}
+    - {{ name: password, secret: true }}
+    - {{ name: key, secret: true }}
 steps:
   - id: rotate
     image: busybox:latest

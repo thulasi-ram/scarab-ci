@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use scarab_engine::ports::{Claim, RunFileRoot, Upload, UploadOwner};
 use scarab_engine::{Db, DbError, RunId, Timestamp};
-use scarab_pipeline::{ParamSpec, ParamType, PipelineIr, FILE_INPUT_HINT};
+use scarab_pipeline::{ParamSpec, PipelineIr, FILE_INPUT_HINT};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -392,7 +392,7 @@ pub(crate) async fn check<'a>(
         d.ir.interface
             .inputs
             .iter()
-            .filter(|p| p.r#type == ParamType::File)
+            .filter(|p| p.is_workspace_file())
             .collect();
     if declared.is_empty() {
         return Ok(None);
@@ -971,7 +971,7 @@ pub(super) fn not_given(ir: &PipelineIr, given: bool) -> Vec<String> {
     }
     let inputs = ir.interface.inputs.iter();
     inputs
-        .filter(|p| p.r#type == ParamType::File)
+        .filter(|p| p.is_workspace_file())
         .map(|p| {
             format!(
                 "`{}` is a file input: a Run of this Pipeline takes its file only from a \

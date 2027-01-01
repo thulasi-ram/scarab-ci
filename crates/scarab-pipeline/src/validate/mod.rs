@@ -273,14 +273,17 @@ pub(crate) fn validate_with(
             // starts would inherit, and never beside the registry
             // credential. The executor launches such a Step only in a Pod
             // made for BuildKit's process sandbox.
-            for secret in step.secrets.iter().filter(|s| s.env) {
+            let stored = step.secrets.iter().map(|s| (&s.name, s.env));
+            let typed = step.secret_inputs.iter().map(|s| (&s.name, s.env));
+            for (name, _) in stored.chain(typed).filter(|(_, env)| *env) {
                 diagnostics.push(format!(
-                    "step `{}`: secret `{}` has `env: true`; a step with `security.sandbox` \
+                    "step `{}`: secret `{name}` has `env: true`; a step with `security.sandbox` \
                      reads its secrets only as files",
-                    step.id, secret.name
+                    step.id
                 ));
             }
-            if !step.secrets.is_empty() && step.registry_auth.asks() {
+            let secrets = !step.secrets.is_empty() || !step.secret_inputs.is_empty();
+            if secrets && step.registry_auth.asks() {
                 diagnostics.push(format!(
                     "step `{}`: a step with `security.sandbox` must not set both `secrets:` and \
                      `registry_auth`",

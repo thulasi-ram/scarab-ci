@@ -667,7 +667,8 @@ fn gate_line(g: &crate::GateDefinition) -> String {
         .iter()
         .map(|p| {
             let optional = if p.required { "" } else { ", optional" };
-            format!("{} ({}{optional})", p.name, wire(&p.r#type))
+            let secret = if p.secret { "secret " } else { "" };
+            format!("{} ({secret}{}{optional})", p.name, wire(&p.r#type))
         })
         .collect();
     let outputs = g

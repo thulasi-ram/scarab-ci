@@ -191,6 +191,10 @@ pub struct GateFieldDto {
     pub r#type: String,
     /// Whether a Pipeline must pass it (always true for an output).
     pub required: bool,
+    /// Whether it takes one of the Pipeline's secret inputs: the plugin gets
+    /// the value, and nobody sees it in Scarab.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 fn param_type_wire(t: scarab_pipeline::ParamType) -> String {
@@ -231,6 +235,7 @@ impl From<&PluginManifest> for PluginManifestDto {
                             name: p.name.clone(),
                             r#type: param_type_wire(p.r#type),
                             required: p.required,
+                            secret: p.secret,
                         })
                         .collect(),
                     outputs: g
@@ -241,6 +246,7 @@ impl From<&PluginManifest> for PluginManifestDto {
                             name: o.name.clone(),
                             r#type: param_type_wire(o.r#type),
                             required: true,
+                            secret: false,
                         })
                         .collect(),
                 })

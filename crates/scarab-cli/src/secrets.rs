@@ -1,10 +1,11 @@
-//! `scarab run --secret`: the value of a `type: secret` input (ADR 0108).
+//! `scarab run --secret`: the value of a secret input (ADR 0108, ADR 0109).
 //!
 //! `--secret new_password` asks for it on the terminal without showing it;
 //! `=@<path>` reads a file, `=-` reads stdin and `=env:<NAME>` an environment
-//! variable. The value itself is never an argument: it would stay in the
-//! shell history and in the process list. A file and stdin are sent as they
-//! are, a line break at the end included.
+//! variable. A secret `file` input takes only a file or stdin. The value
+//! itself is never an argument: it would stay in the shell history and in the
+//! process list. A file and stdin are sent as they are, a line break at the
+//! end included.
 //!
 //! Every check that can fail on the client runs before the dispatch, and no
 //! message has a word of a value.
@@ -12,11 +13,11 @@
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 
-use scarab_pipeline::params::secret_input_value;
-use scarab_pipeline::{ParamSpec, SECRET_INPUT_MAX_BYTES};
+use base64::Engine;
+use scarab_pipeline::{secret_input_value, ParamSpec, ParamType, SECRET_INPUT_MAX_BYTES};
 use serde_json::{json, Value};
 
-use crate::files::{input, type_of};
+use crate::files::{input, is_secret};
 
 /// Where a `--secret` input's value comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,18 +58,19 @@ pub fn parse_secret_arg(s: &str) -> Result<(String, SecretSource), String> {
 }
 
 /// Check `--param` and `--secret` against the interface answer `iface`, read
-/// every value, and answer each as the dispatch takes it (`{"secret": …}`).
-/// The error is the line to print after `error: `.
+/// every value, and answer each as the dispatch takes it (`{"secret": …}`, or
+/// `{"secret_base64": …}` for a file). The error is the line to print after
+/// `error: `.
 pub fn read(
     iface: &Value,
     params: &[(String, String)],
     secrets: &[(String, SecretSource)],
 ) -> Result<Vec<(String, Value)>, String> {
     for (name, _) in params {
-        if input(iface, name).is_some_and(|p| type_of(p) == "secret") {
+        if input(iface, name).is_some_and(is_secret) {
             return Err(format!(
-                "`{name}` is a secret input: give it with `--secret {name}`, which asks for it. \
-                 `--param` would leave it in the shell history"
+                "`{name}` is a secret input: give it with `--secret {name}`. `--param` would \
+                 leave it in the shell history"
             ));
         }
     }
@@ -77,11 +79,8 @@ pub fn read(
         let Some(p) = input(iface, name) else {
             return Err(format!("the pipeline has no input `{name}`"));
         };
-        if type_of(p) != "secret" {
-            return Err(format!(
-                "`{name}` is a `{}` input, not a secret",
-                type_of(p)
-            ));
+        if !is_secret(p) {
+            return Err(format!("`{name}` is not a secret input"));
         }
         if specs.iter().any(|s| &s.name == name) {
             return Err(format!("`--secret {name}` is given more than once"));
@@ -100,27 +99,50 @@ pub fn read(
     }
     let mut values = Vec::with_capacity(secrets.len());
     for (spec, (name, source)) in specs.iter().zip(secrets) {
-        let text = read_one(name, source)?;
-        let value = json!({ "secret": &text });
+        let value = if spec.r#type == ParamType::File {
+            let bytes = read_file(name, source)?;
+            json!({ "secret_base64": base64::engine::general_purpose::STANDARD.encode(bytes) })
+        } else {
+            let text = read_text(name, source)?;
+            // `echo … | scarab run` adds one that nobody typed.
+            if text.ends_with('\n') && !text.trim_end().contains('\n') {
+                eprintln!("note: `{name}` ends with a line break, which is sent as part of it");
+            }
+            json!({ "secret": text })
+        };
         secret_input_value(spec, &value).map_err(|why| format!("`{name}`: {why}"))?;
-        // `echo … | scarab run` adds one that nobody typed.
-        if text.ends_with('\n') && !text.trim_end().contains('\n') {
-            eprintln!("note: `{name}` ends with a line break, which is sent as part of it");
-        }
         values.push((name.clone(), value));
     }
     Ok(values)
 }
 
-fn read_one(name: &str, source: &SecretSource) -> Result<String, String> {
+/// The bytes of a secret `file` input.
+fn read_file(name: &str, source: &SecretSource) -> Result<Vec<u8>, String> {
     match source {
-        SecretSource::Prompt => ask(name).map_err(|why| format!("`{name}`: {why}")),
         SecretSource::File(path) => {
             let file = std::fs::File::open(path)
                 .map_err(|e| format!("`{name}`: cannot read `{}`: {e}", path.display()))?;
             bounded(name, file)
         }
         SecretSource::Stdin => bounded(name, std::io::stdin().lock()),
+        SecretSource::Prompt | SecretSource::Env(_) => Err(format!(
+            "`{name}` is a secret file: give it with `--secret {name}=@<path>` or \
+             `--secret {name}=-`"
+        )),
+    }
+}
+
+/// The text of any other secret input.
+fn read_text(name: &str, source: &SecretSource) -> Result<String, String> {
+    match source {
+        SecretSource::Prompt => ask(name).map_err(|why| format!("`{name}`: {why}")),
+        SecretSource::File(_) | SecretSource::Stdin => String::from_utf8(read_file(name, source)?)
+            .map_err(|_| {
+                format!(
+                    "`{name}`: the value is not UTF-8 text; a file that is not text needs an \
+                     input with `type: file`"
+                )
+            }),
         SecretSource::Env(var) => std::env::var(var).map_err(|e| match e {
             std::env::VarError::NotPresent => format!("`{name}`: `{var}` is not set"),
             std::env::VarError::NotUnicode(_) => format!("`{name}`: `{var}` is not UTF-8 text"),
@@ -130,7 +152,7 @@ fn read_one(name: &str, source: &SecretSource) -> Result<String, String> {
 
 /// All of `from`, read no further than one byte past what an input takes, so
 /// the check of its size refuses a longer one.
-fn bounded(name: &str, from: impl Read) -> Result<String, String> {
+fn bounded(name: &str, from: impl Read) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     from.take(SECRET_INPUT_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -140,7 +162,7 @@ fn bounded(name: &str, from: impl Read) -> Result<String, String> {
             "`{name}`: longer than the {SECRET_INPUT_MAX_BYTES} bytes a secret input takes"
         ));
     }
-    String::from_utf8(bytes).map_err(|_| format!("`{name}`: the value is not UTF-8 text"))
+    Ok(bytes)
 }
 
 /// Ask for one line on the terminal, which shows none of it.

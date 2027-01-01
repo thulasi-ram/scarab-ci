@@ -149,7 +149,8 @@ struct RunArgs {
     file: Vec<(String, files::FileSource)>,
     /// A secret input: `name` asks for the value without showing it,
     /// `name=@path` reads a file, `name=-` reads stdin and `name=env:VARIABLE`
-    /// an environment variable. Repeatable. The value itself is refused here,
+    /// an environment variable. A secret file is given by its path or on
+    /// stdin. Repeatable. The value itself is refused here,
     /// because the shell history would keep it.
     // Parsed in `run`: clap would repeat a refused one.
     #[arg(long = "secret", value_name = "NAME[=@PATH|=-|=env:VARIABLE]")]
@@ -208,7 +209,7 @@ fn parse_repo(repo: &str) -> Result<(&str, &str), String> {
 /// **strings**; the server's `coerce`/`validate` turns them into the declared
 /// types — the CLI never types them itself (invariant #5). `given` are the
 /// file inputs' values (`{upload}` or `{from_run, param}`) and the secret
-/// inputs' (`{secret}`). `sha` is
+/// inputs' (`{secret}` or `{secret_base64}`). `sha` is
 /// `--sha`, else `checked_sha`, the commit whose interface the CLI read;
 /// a non-blank `reason` is sent when given.
 fn build_dispatch_body(

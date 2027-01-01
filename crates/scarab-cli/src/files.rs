@@ -180,6 +180,11 @@ pub(crate) fn type_of(p: &Value) -> &str {
     p["type"].as_str().unwrap_or("string")
 }
 
+/// Whether the input is secret. A server of 0.35 describes one by its type.
+pub(crate) fn is_secret(p: &Value) -> bool {
+    p["secret"] == true || type_of(p) == "secret"
+}
+
 /// Check `--param` and `--file` against the interface answer `iface`, and
 /// read every local file. Nothing has been sent when this fails; the error
 /// is the line to print after `error: `.
@@ -189,7 +194,7 @@ pub fn prepare(
     files: &[(String, FileSource)],
 ) -> Result<Vec<Ready>, String> {
     for (name, _) in params {
-        if input(iface, name).is_some_and(|p| type_of(p) == "file") {
+        if input(iface, name).is_some_and(|p| type_of(p) == "file" && !is_secret(p)) {
             return Err(format!(
                 "`{name}` is a file input; give it with `--file {name}=<path>` or \
                  `--file {name}=run:<run id>`"
@@ -201,15 +206,15 @@ pub fn prepare(
         let Some(p) = input(iface, name) else {
             return Err(format!("the pipeline has no input `{name}`"));
         };
+        if is_secret(p) {
+            return Err(format!(
+                "`{name}` is a secret input; give it with `--secret {name}`"
+            ));
+        }
         if type_of(p) != "file" {
             return Err(format!(
-                "`{name}` is a `{}` input; give it with `{}`",
-                type_of(p),
-                if type_of(p) == "secret" {
-                    format!("--secret {name}")
-                } else {
-                    format!("--param {name}=<value>")
-                }
+                "`{name}` is a `{}` input; give it with `--param {name}=<value>`",
+                type_of(p)
             ));
         }
         if ready.iter().any(|r| &r.name == name) {

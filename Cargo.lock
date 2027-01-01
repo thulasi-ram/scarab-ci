@@ -2962,6 +2962,7 @@ name = "scarab-cli"
 version = "0.35.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "libc",
  "reqwest",
@@ -3207,6 +3208,7 @@ dependencies = [
 name = "scarab-pipeline"
 version = "0.35.0"
 dependencies = [
+ "base64 0.22.1",
  "cel",
  "chrono",
  "scarab-yaml",

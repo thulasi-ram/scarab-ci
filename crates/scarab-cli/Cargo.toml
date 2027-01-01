@@ -22,6 +22,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # `config export` writes YAML that reads back as written.
 scarab-yaml = { workspace = true }
+# `run --secret` sends a secret file as base64.
+base64 = { workspace = true }
 # `run --file` checks the server's sha256 of an upload against the bytes sent.
 sha2 = { workspace = true }
 # `run` makes a random idempotency key for each command.

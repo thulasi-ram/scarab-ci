@@ -28,7 +28,11 @@ pub(crate) fn validate_interface(
     // A library file input is declared as the Pipeline's is: the same path
     // rule, and no two of its own paths overlap (ADR 0096 §4).
     check_file_declarations(&iface.inputs, &format!("library `{key}`"), diagnostics);
-    secret_inputs::check_library(lib, &format!("library `{key}`"), diagnostics);
+    secret_inputs::check_secret_declarations(
+        &iface.inputs,
+        &format!("library `{key}`"),
+        diagnostics,
+    );
     // A default is a plain value. Only the caller's `with:` holds a template
     // the compiler renders; a `${{` in a default would reach the Step as
     // text, which is never what its author meant.
@@ -159,9 +163,9 @@ pub(crate) fn check_with(
                     ));
                 }
             }
-            // A file input is bound to the caller's file input, and
-            // checked where it is bound (`bind_file`).
-            Some(_) if p.r#type == ParamType::File => {}
+            // A file or a secret input is bound to the caller's, and checked
+            // where it is bound (`bind_with`).
+            Some(_) if p.secret || p.r#type == ParamType::File => {}
             Some(raw) if raw.contains("${{") => {}
             Some(raw) => {
                 // `with:` values are authored as strings; coerce to the type.
@@ -364,7 +368,7 @@ pub fn check_gate_outputs(
             ParamType::String => v.is_string(),
             ParamType::Boolean => v.is_boolean(),
             ParamType::Number => v.is_number(),
-            ParamType::Choice | ParamType::File | ParamType::Secret => false,
+            ParamType::Choice | ParamType::File => false,
         };
         if !ok {
             return Err(format!(
@@ -390,7 +394,6 @@ fn param_type_name(t: ParamType) -> &'static str {
         ParamType::Number => "number",
         ParamType::Choice => "choice",
         ParamType::File => "file",
-        ParamType::Secret => "secret",
     }
 }
 
@@ -419,16 +422,7 @@ pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut 
             p.name
         ));
     }
-    for p in iface
-        .inputs
-        .iter()
-        .filter(|p| p.r#type == ParamType::Secret)
-    {
-        diagnostics.push(format!(
-            "{what}: input `{}` is `type: secret`; a plugin gate takes no secret",
-            p.name
-        ));
-    }
+    secret_inputs::check_secret_declarations(&iface.inputs, what, diagnostics);
     for p in &iface.inputs {
         if p.default
             .as_ref()
@@ -457,10 +451,7 @@ pub fn validate_gate_interface(iface: &Interface, what: &str, diagnostics: &mut 
         if !seen.insert(o.name.as_str()) {
             diagnostics.push(format!("{what}: output `{}` is declared twice", o.name));
         }
-        if matches!(
-            o.r#type,
-            ParamType::Choice | ParamType::File | ParamType::Secret
-        ) {
+        if matches!(o.r#type, ParamType::Choice | ParamType::File) {
             diagnostics.push(format!(
                 "{what}: output `{}` is a `{}`; an output is a `string`, `boolean` or \
                  `number`",

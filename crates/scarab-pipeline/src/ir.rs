@@ -95,19 +95,25 @@ pub const IR_VERSION_IDENTITY_TARGETS: u32 = 11;
 /// does not know which identities the org marked.
 pub const IR_VERSION_BEFORE_APPROVAL: u32 = 12;
 
-/// The IR version of a Pipeline with a `type: secret` input, or with
-/// `format:` on any input it holds (ADR 0108): a server that predates it
-/// cannot decode the input and would launch a Step without its secret, so it
-/// refuses the Run's Steps by their version. Any other Pipeline keeps its
-/// version.
+/// The IR version of a Pipeline with `format:` on any input it holds (ADR
+/// 0108), and of one compiled by Scarab 0.35 with a `type: secret` input: a
+/// server that predates it cannot decode the input and would launch a Step
+/// without its secret, so it refuses the Run's Steps by their version. Any
+/// other Pipeline keeps its version.
 pub const IR_VERSION_SECRET_INPUTS: u32 = 13;
+
+/// The IR version of a Pipeline with a `secret: true` input (ADR 0109): a
+/// server that predates it cannot decode the input, nor the binding of a
+/// library's or a plugin gate's input to one, so it refuses the Run's Steps by
+/// their version. A Pipeline with none keeps its version.
+pub const IR_VERSION_SECRET_MODIFIER: u32 = 14;
 
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_SECRET_INPUTS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_SECRET_MODIFIER;
 
 fn default_ir_version() -> u32 {
     IR_VERSION

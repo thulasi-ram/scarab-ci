@@ -201,9 +201,10 @@ pub struct DispatchRequest {
     /// `param` of an earlier Run of this Project, whose file the Run stores
     /// again. An app (an OAuth token or a Plugin) may only reuse, and only
     /// from a Run of the same Pipeline file for the same input. The Run
-    /// stores the file before it starts. A `type: secret` input takes exactly
-    /// `{"secret": "<text>"}`, from a person and never from an app; it is
-    /// stored encrypted, and no answer has it. Absent = none supplied.
+    /// stores the file before it starts. A secret input takes exactly
+    /// `{"secret": "<text>"}`, or `{"secret_base64": "<the file, in base64>"}`
+    /// for a `file`, from a person and never from an app; it is stored
+    /// encrypted, and no answer to a person has it. Absent = none supplied.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: std::collections::BTreeMap<String, serde_json::Value>,
@@ -390,17 +391,13 @@ async fn start_inline_run(
         .interface
         .inputs
         .iter()
-        .find(|p| matches!(p.r#type, ParamType::File | ParamType::Secret))
+        .find(|p| p.secret || p.r#type == ParamType::File)
     {
         return Err(ApiError::BadRequest(format!(
-            "invalid launch parameters: `{}`: an inline run cannot declare a `type: {}` input, \
-             which needs a pipeline file",
+            "invalid launch parameters: `{}`: an inline run cannot declare a {} input, which \
+             needs a pipeline file",
             p.name,
-            if p.r#type == ParamType::File {
-                "file"
-            } else {
-                "secret"
-            }
+            if p.secret { "secret" } else { "file" }
         )));
     }
 
