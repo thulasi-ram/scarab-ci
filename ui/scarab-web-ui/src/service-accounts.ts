@@ -15,7 +15,7 @@ const SERVICE_ACCOUNT_OPERATIONS: readonly string[] = [
 
 export const SERVICE_ACCOUNT_OPERATION_CHOICES = TOKEN_OPERATION_CHOICES.filter((c) =>
   SERVICE_ACCOUNT_OPERATIONS.includes(c.op),
-).map((c) => (c.op === "account.read" ? { op: c.op, what: "read its own name and roles, as the CLI does" } : c));
+).map((c) => (c.op === "account.read" ? { op: c.op, what: "read its own name, as the CLI does" } : c));
 
 /** What the form for a new one and the page of one say about who reads what
  *  it reads. */
@@ -24,8 +24,8 @@ export const WHO_READS =
 
 /** Why this name cannot be taken, or `null` if it can (or is still empty). */
 export function serviceAccountNameError(name: string): string | null {
-  if (name === "" || /^[a-z0-9-]{1,64}$/.test(name)) return null;
-  return "1 to 64 lowercase letters, digits and -.";
+  if (name === "" || /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/.test(name)) return null;
+  return "1 to 64 lowercase letters, digits and -, with a letter or a digit first and last.";
 }
 
 type RoleLike = { project?: string | null };

@@ -199,6 +199,21 @@ async fn only_an_admin_in_a_browser_gives_access_and_only_to_read() {
     }
 }
 
+/// Kills: a token that lists what else its service account holds, which is
+/// for the org's admins.
+#[tokio::test]
+async fn its_token_sees_no_other_token() {
+    let Some(mut w) = world().await else { return };
+    let path = w.account("claude").await;
+    w.token(&path, &["run.read"]).await;
+    let token = w.token(&path, &["account.read"]).await;
+    let (st, b) = w.h.bearer("GET", "/v1/me/tokens", None, &token).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let seen: Vec<&Value> = b.as_array().unwrap().iter().collect();
+    assert_eq!(seen.len(), 1, "{b}");
+    assert_eq!(seen[0]["operations"], json!(["account.read"]));
+}
+
 /// Kills: an API token that an agent holds and Scarab takes for its owner,
 /// because the request did not say who uses it, or because what asks for a
 /// passkey sends the owner a confirmation for what the agent wants.

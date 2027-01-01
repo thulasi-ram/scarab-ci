@@ -38,6 +38,7 @@ describe("serviceAccountNameError", () => {
     expect(serviceAccountNameError("claude-payments-2")).toBeNull();
     expect(serviceAccountNameError("Claude")).not.toBeNull();
     expect(serviceAccountNameError("a/b")).not.toBeNull();
+    expect(serviceAccountNameError("bot-")).not.toBeNull();
     expect(serviceAccountNameError("a".repeat(65))).not.toBeNull();
   });
 });

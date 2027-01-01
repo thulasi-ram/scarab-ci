@@ -11073,7 +11073,7 @@
     "/v1/orgs/{org}/service-accounts": {
       "get": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "An org's service accounts",
         "operationId": "list_service_accounts",
@@ -11120,7 +11120,7 @@
       },
       "post": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Create a service account (step-up)",
         "operationId": "create_service_account",
@@ -11192,7 +11192,7 @@
     "/v1/orgs/{org}/service-accounts/{id}": {
       "delete": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Delete a service account",
         "operationId": "delete_service_account",
@@ -11240,7 +11240,7 @@
     "/v1/orgs/{org}/service-accounts/{id}/contact": {
       "put": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Change a service account's contact",
         "operationId": "put_service_account_contact",
@@ -11308,7 +11308,7 @@
     "/v1/orgs/{org}/service-accounts/{id}/disable": {
       "post": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Disable a service account",
         "operationId": "disable_service_account",
@@ -11363,7 +11363,7 @@
     "/v1/orgs/{org}/service-accounts/{id}/enable": {
       "post": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Enable a service account (step-up)",
         "operationId": "enable_service_account",
@@ -11431,7 +11431,7 @@
     "/v1/orgs/{org}/service-accounts/{id}/roles": {
       "put": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Give a service account a role (step-up)",
         "operationId": "give_service_account_role",
@@ -11510,7 +11510,7 @@
       },
       "delete": {
         "tags": [
-          "api::auth::service_accounts"
+          "Auth & Identity"
         ],
         "summary": "Remove a service account's role",
         "operationId": "remove_service_account_role",

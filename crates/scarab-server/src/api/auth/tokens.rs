@@ -719,7 +719,8 @@ pub(crate) async fn list_api_tokens(
 }
 
 /// The tokens the caller holds, in every org, newest first. A token caller
-/// sees only the ones inside its own scope.
+/// sees only the ones inside its own scope, and a service account's token
+/// only itself.
 #[utoipa::path(
     get,
     path = "/v1/me/tokens",
@@ -752,13 +753,14 @@ pub(crate) async fn list_own_api_tokens(
 /// May `caller` see and revoke `token` through `/v1/me/tokens`? Only its
 /// owner, and when the caller is itself a token, only one inside that
 /// token's scope: a token for one project must not list its owner's tokens
-/// in other orgs.
+/// in other orgs. A service account's token sees itself alone: what else its
+/// service account holds is for the org's admins.
 fn caller_sees_own_token(caller: &Caller, token: &scarab_identity::ApiToken) -> bool {
-    token.owner_subject == caller.principal.subject
-        && caller
-            .grant
-            .as_ref()
-            .is_none_or(|grant| grant.covers(&token.scope))
+    let inside = |grant: &scarab_identity::ApiToken| match caller.service_account_roles {
+        Some(_) => grant.id == token.id,
+        None => grant.covers(&token.scope),
+    };
+    token.owner_subject == caller.principal.subject && caller.grant.as_ref().is_none_or(inside)
 }
 
 /// Revoke one of the caller's own tokens — permanent, and effective on the

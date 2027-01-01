@@ -187,6 +187,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.ends_with("/members")
         || path.ends_with("/visitors")
         || path.contains("/tokens")
+        || path.contains("/service-accounts")
         || path.contains("/groups")
         || path.contains("/forge-groups")
         || path.contains("/forge-teams")
