@@ -13,9 +13,10 @@
 //! again — all wired, not stubs.
 //! `security setup|status` enroll and inspect passkeys (ADR-0073 §10);
 //! `identity export` prints the cloud identity trust material (ADR-0090);
-//! `config export` prints an org's settings as YAML; `api` calls any endpoint. Every command reports a `403 step_up_required` as the
+//! `access export` prints who has access; `config export` prints an org's settings as YAML; `api` calls any endpoint. Every command reports a `403 step_up_required` as the
 //! one-time browser link its human confirms the operation at.
 
+mod access;
 mod config_export;
 mod files;
 mod identity;
@@ -60,6 +61,9 @@ enum Command {
     /// to trust this install's credentials.
     #[command(subcommand)]
     Identity(identity::IdentityCommand),
+    /// Who has access: `export` prints it, for an access review.
+    #[command(subcommand)]
+    Access(access::AccessCommand),
     /// An org's settings: `export` prints them as YAML, to keep and compare.
     #[command(subcommand)]
     Config(config_export::ConfigCommand),
@@ -255,6 +259,7 @@ async fn main() {
         Command::Retry(args) => step_action::run(args, StepAction::Retry).await,
         Command::Security(cmd) => security::run(cmd).await,
         Command::Identity(cmd) => identity::run(cmd).await,
+        Command::Access(cmd) => access::run(cmd).await,
         Command::Config(cmd) => config_export::run(cmd).await,
         Command::Api(args) => api(args).await,
     };
