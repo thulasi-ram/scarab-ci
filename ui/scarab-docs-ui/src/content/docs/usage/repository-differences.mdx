@@ -20,7 +20,7 @@ Everyone who can read the org can open it. An admin finds it in the settings men
 |---|---|
 | Environment rules | the repository adds approvers, refs, a wait or a required reason to an Environment. It can only add, so this is `stricter` |
 | Privilege grant | an org admin lets the repository's images run privileged or with added capabilities in an Environment. This is `weaker` |
-| Policy exception | a Policy of the org names the repository under the ones it does not apply to. This is `weaker`, and `stricter` for a Policy that lists the plugins that may be used |
+| Policy exception | a Policy of the org does not hold for the repository: `except_projects` names it, or `projects` names others only. This is `weaker`, and `stricter` for a Policy that lists the plugins that may be used |
 | Policy | the repository has a Policy of its own. A Run has to pass the org's too, so this is `stricter` |
 | Cloud identity | the repository has its own identity where the org has one of that name. It is `weaker` if Steps get it before approval and the org's only after, or if the org's is for one library and this one is for any |
 | Secret | the repository has its own value where the org has one. Values are never shown, so this is `different` |
@@ -45,8 +45,18 @@ not enabled** lists them. **Show** gives the settings of one.
 
 ## What is not in the list
 
-- **Roles and tokens** of one repository. The page counts them. The [access review](/scarab-ci/usage/access-reviews/#list-who-has-access) has them.
-- **What a pipeline sets in Git**, such as timeouts and placement profiles. The repository's history has it.
+An empty list means that nothing in the table above differs. These can differ too, and the page repeats them:
+
+- **What the pipeline file decides.** A repository's file says which Environment a Run uses, which secrets a Step asks for, and its timeouts and
+  placement profiles. A Step that asks for a secret of another name does not read the org's. The file's history is in Git.
+- **A Policy rule that names a repository.** A [CEL condition](/scarab-ci/usage/policies/) can let one repository through. Scarab compares which
+  repositories a Policy is for, and does not read its conditions. Read the rules of the org's Policies for this.
+- **Runs of a fork's pull request.** They get no secrets, cloud identities or privilege grants, so those rows are not about them. Whether they
+  [wait for an approval](/scarab-ci/usage/fork-run-approval/) is one setting for the whole org.
+- **Roles and tokens** for one repository. The [access review](/scarab-ci/usage/access-reviews/#list-who-has-access) has them.
+
+A Policy for a few repositories gives a row for each of the others. To read past them, filter by another setting, or open the Policy and use
+`except_projects` if it is meant for most of them.
 
 ## Download it
 
@@ -59,7 +69,7 @@ scarab config differences acme --repository web > web-differences.csv
 ```
 
 - The file ends with a row of the kind `end_of_differences`, whose `name` is the number of rows before it. **A file without that row is not
-  whole**: download it again. The command and the web UI check this and fail.
+  whole**: download it again. The command and the web UI check this and fail. The command fails for an org the server does not have, too.
 - A cell that starts with `=`, `+`, `-` or `@` has a `'` before it, since a spreadsheet would run it as a formula.
 - `changed_at` is in UTC. It and `changed_by` are `not recorded` where that is not known.
 - `enabled` is `no` for a repository that is not enabled. `verdict` is `own` for a setting that replaces nothing of the org's.
@@ -72,5 +82,7 @@ Each download is in the security log as `repository_differences.read`.
 `GET /v1/orgs/{org}/repository-differences` answers the same as JSON: counts, and a page of rows. Filter with `verdict`, `kind` and
 `repository`. `include_own=true` adds the settings that replace nothing, `state=left` gives those of repositories that are not enabled, and
 `limit=0` the counts alone. Pass `next_cursor` as `cursor` for the next page. `format=csv` gives the file.
+
+An org the server does not have is a 404. Its name is matched ignoring case, unless two orgs differ only in case.
 
 `secrets` and `cloud_identities` say whether those rows are in the answer: `read`, `admin_only`, `not_configured`, or `failed` when they could not be read.
