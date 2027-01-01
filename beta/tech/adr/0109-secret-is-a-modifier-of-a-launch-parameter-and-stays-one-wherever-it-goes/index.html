@@ -113,7 +113,9 @@ an admin decides when it is used. Nobody but the person who typed it owns this v
 <li>A Pipeline of 0.35 with <code dir="auto">type: secret</code> does not compile until its line is changed. A new IR version makes older replicas refuse a Run
 that has a secret input.</li>
 <li>In an Environment, a Step that names a secret input and uses nothing else of the Environment’s authority now runs before the approval,
-and from a ref the Environment does not allow. The changelog says how to keep the approval.</li>
+and from a ref the Environment does not allow. A <code dir="auto">gate: manual</code> with only such Steps after it is a plain gate, without the Environment’s
+approver rules, and such a Step is no commit point of a <code dir="auto">replace-waiting</code> group. The changelog says how to keep the approval.</li>
+<li>A Policy sees the secret inputs of a Step and of a plugin gate (<code dir="auto">secret_inputs</code>).</li>
 <li>A Step that runs before the approval can print the value. Its log has <code dir="auto">***</code> in place of the value and of each string of 16 bytes or more
 in a JSON one; a shorter string in it is not replaced. The docs show how to print only what changed.</li>
 <li>A plugin that gets a secret is trusted with it, as it is with its connections. Scarab does not look for the value in what the plugin
