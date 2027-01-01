@@ -2,7 +2,7 @@
 
 use scarab_identity::MAX_API_TOKEN_DAYS;
 
-use super::ConfigError;
+use crate::base::config::ConfigError;
 
 /// The longest a login session can last: what it was before there was a limit
 /// to set.
@@ -32,7 +32,9 @@ impl Default for CredentialLimits {
 impl CredentialLimits {
     /// Read both: unset or blank is the most there can be, and anything but a
     /// number in range refuses the boot.
-    pub(super) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+    pub(in crate::base::config) fn from_env(
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
         let limit = |name: &'static str, chart, unit, max: u32| {
             let raw = env(name).unwrap_or_default();
             match raw.trim() {

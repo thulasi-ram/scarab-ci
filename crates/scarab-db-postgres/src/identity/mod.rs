@@ -4,8 +4,6 @@
 
 /// Ending a person's access to the whole install, and giving it back.
 pub(crate) mod access;
-/// Who has access to what, for an access review.
-pub(crate) mod access_review;
 /// Deletes the sessions and the API tokens that ended, and old mint keys.
 mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
@@ -22,15 +20,9 @@ mod leak_checks;
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 pub(crate) mod oauth;
-/// `DelegatedCallStore` (ADR-0086 §3, §4): PluginApi's handles and its
-/// journal of delegated calls.
-mod plugin_delegated_calls;
-/// `PluginEndpointAddressStore` (ADR-0102): the readable addresses of Plugin
-/// endpoints.
-mod plugin_endpoint_addresses;
-/// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
-/// page in a frame with.
-mod plugin_frame_sessions;
+/// What the plugin endpoints keep: calls made for a person, the addresses
+/// plugins are reached at, and the sessions of their pages.
+mod plugins;
 /// `RbacStore`: the roles people hold in an org, in a repository and on all
 /// orgs (ADR-0111).
 mod roles;
@@ -45,7 +37,6 @@ pub(crate) mod step_up;
 
 use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
-use access::refuse_removed;
 use async_trait::async_trait;
 use environment_maintainers::{EndedBy, MaintainerEnd};
 use scarab_identity::PrincipalKind;
@@ -149,6 +140,26 @@ impl scarab_identity::SessionStore for PostgresDb {
 // ---------------------------------------------------------------------------
 // What `roles` and the operator grant share.
 // ---------------------------------------------------------------------------
+
+/// Refuse with [`scarab_identity::IdentityError::AccessRemoved`] when any of `principals` was
+/// removed, and hold off a removal of each until the transaction ends. An id
+/// with no record is nobody's that could have been removed.
+pub(crate) async fn refuse_removed(
+    conn: &mut sqlx::PgConnection,
+    principals: &[&str],
+) -> Result<(), scarab_identity::IdentityError> {
+    let removed: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT removed_at FROM principals WHERE id = ANY($1) ORDER BY id FOR SHARE",
+    )
+    .bind(principals)
+    .fetch_all(conn)
+    .await
+    .map_err(identity_err)?;
+    if removed.iter().any(Option::is_some) {
+        return Err(scarab_identity::IdentityError::AccessRemoved);
+    }
+    Ok(())
+}
 
 /// Holds the transaction's lock on `org`'s native role changes until it
 /// ends, so whether a change leaves the Org an Owner is decided on rows no

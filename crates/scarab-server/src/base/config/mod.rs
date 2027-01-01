@@ -120,7 +120,6 @@
 mod cli;
 mod client_address;
 mod cloud_identity;
-mod credential_limits;
 mod declared;
 mod depot_settings;
 mod error;
@@ -140,7 +139,6 @@ pub use client_address::ClientAddresses;
 pub use cloud_identity::{
     generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
 };
-pub use credential_limits::CredentialLimits;
 pub(crate) use declared::forge_base_url;
 pub use declared::{
     connections_from_env, connections_without_credentials, org_settings_from_env, ConnectionSpec,
@@ -149,6 +147,7 @@ pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
 pub use event_webhook::{EventWebhook, SigningKey};
 pub use node_metadata::NodeMetadata;
+pub use oauth::credential_limits::CredentialLimits;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, SignInReads, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};

@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use scarab_identity::{AllOrgsRole, IdentityError, Role};
 use sqlx::{PgPool, Row};
 
-use super::access::refuse_removed;
 use super::environment_maintainers::{self, EndedBy, MaintainerEnd};
 use super::lock_org_roles;
+use super::refuse_removed;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
 /// The orgs a role on all orgs counts in, as `o.name`: those on record. The

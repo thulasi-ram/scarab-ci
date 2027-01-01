@@ -10,7 +10,7 @@ use scarab_identity::{
     OAuthClientMetadataHost, OAuthGrant, OAuthStore, PrincipalToken,
 };
 
-use super::access::refuse_removed;
+use super::refuse_removed;
 use crate::security_events::record_change;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 

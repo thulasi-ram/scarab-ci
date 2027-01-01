@@ -10841,8 +10841,8 @@ export interface components {
             provider?: string | null;
             /**
              * @description Why it was refused: `provider_denied`, `no_login_started`,
-             *     `state_mismatch`, `link_only_provider`, `code_refused` or
-             *     `provider_failed`.
+             *     `state_mismatch`, `link_only_provider`, `code_refused`,
+             *     `access_removed` or `provider_failed`.
              */
             reason?: string | null;
             /**

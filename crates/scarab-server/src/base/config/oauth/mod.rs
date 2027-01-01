@@ -1,6 +1,8 @@
 //! Login providers (ADR-0049, ADR-0069) and the OAuth authorization server
 //! for plugin endpoints (ADR-0086 §7).
 
+pub(super) mod credential_limits;
+
 use scarab_identity::Role;
 use scarab_yaml as yaml;
 use serde::Deserialize;

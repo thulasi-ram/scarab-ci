@@ -411,27 +411,27 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/principals/{id}/access",
             &ops::ACCESS_READ,
-            crate::api::auth::person_access::person_access,
+            crate::api::auth::access::removal::person_access,
         )
         .delete(
             "/v1/principals/{id}/access",
             &ops::PERSON_REMOVE,
-            crate::api::auth::person_access::remove_person,
+            crate::api::auth::access::removal::remove_person,
         )
         .post(
             "/v1/principals/{id}/access/restore",
             &ops::PERSON_RESTORE,
-            crate::api::auth::person_access::restore_person,
+            crate::api::auth::access::removal::restore_person,
         )
         .get(
             "/v1/removed-people",
             &ops::ACCESS_READ,
-            crate::api::auth::person_access::removed_people,
+            crate::api::auth::access::removal::removed_people,
         )
         .get(
             "/v1/access-review",
             &ops::ACCESS_REVIEW_READ,
-            crate::api::auth::access_review::access_review,
+            crate::api::auth::access::review::access_review,
         )
         // The roles people hold on all orgs (ADR-0111 §2).
         .put(

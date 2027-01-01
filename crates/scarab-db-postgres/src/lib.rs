@@ -84,10 +84,10 @@ pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::{run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
+pub use identity::access::review::{AccessGrant, AccessReview, OwnerCandidate, ReviewedPerson};
 pub use identity::access::{
     AccessChange, AccessEnded, AccessHeld, NamedIn, OrgAccessEnded, Place, RemovedPerson,
 };
-pub use identity::access_review::{AccessGrant, AccessReview, OwnerCandidate, ReviewedPerson};
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`

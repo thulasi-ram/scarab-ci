@@ -28284,7 +28284,7 @@
               "string",
               "null"
             ],
-            "description": "Why it was refused: `provider_denied`, `no_login_started`,\n`state_mismatch`, `link_only_provider`, `code_refused` or\n`provider_failed`."
+            "description": "Why it was refused: `provider_denied`, `no_login_started`,\n`state_mismatch`, `link_only_provider`, `code_refused`,\n`access_removed` or `provider_failed`."
           },
           "seq": {
             "type": "integer",

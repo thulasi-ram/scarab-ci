@@ -22,7 +22,7 @@ use scarab_identity::{
     StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
 };
 
-use super::access::refuse_removed;
+use super::refuse_removed;
 use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, PostgresDb};
 

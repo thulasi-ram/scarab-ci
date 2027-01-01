@@ -724,7 +724,7 @@ impl ChartItemStore for PostgresDb {
                 approver.name
             )));
         }
-        crate::identity::access::refuse_removed(&mut tx, &[principal])
+        crate::identity::refuse_removed(&mut tx, &[principal])
             .await
             .map_err(|e| match e {
                 scarab_identity::IdentityError::AccessRemoved => ChartItemError::Conflict(format!(

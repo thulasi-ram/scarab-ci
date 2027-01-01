@@ -12,7 +12,7 @@ use scarab_identity::{
 };
 use scarab_plugin::PluginManifest;
 
-use super::oauth::end_grants_at_path;
+use crate::identity::oauth::end_grants_at_path;
 use crate::security_events::insert_security_event;
 use crate::PostgresDb;
 

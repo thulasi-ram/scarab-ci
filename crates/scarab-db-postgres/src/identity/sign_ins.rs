@@ -12,7 +12,7 @@ use scarab_identity::{
     SignInRecord,
 };
 
-use super::access::refuse_removed;
+use super::refuse_removed;
 use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
 use crate::{identity_err, PostgresDb};
 

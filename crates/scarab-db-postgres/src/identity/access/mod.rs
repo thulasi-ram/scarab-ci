@@ -3,13 +3,16 @@
 //!
 //! A removal marks the Principal and deletes or revokes everything they sign
 //! in or act with, in one transaction. Whatever makes a credential or gives a
-//! role takes a share lock on the Principal first ([`refuse_removed`]), so it
+//! role takes a share lock on the Principal first ([`super::refuse_removed`]), so it
 //! either commits before the removal, which then finds it, or sees the mark
 //! and is refused. The lookups of a session and of a token read the mark too:
 //! a server from before it writes without that lock.
 //!
 //! Locks are taken in one order everywhere: the orgs' role locks, the
 //! Principals by id, then everything else.
+
+/// Who has access to what, for an access review.
+pub(crate) mod review;
 
 use std::collections::BTreeMap;
 
@@ -31,26 +34,6 @@ const NAMES: &str = "WITH RECURSIVE folded(id) AS (
          SELECT p.id FROM principals p JOIN folded f ON p.merged_into = f.id
      )
      SELECT id, handle FROM principals WHERE id IN (SELECT id FROM folded)";
-
-/// Refuse with [`IdentityError::AccessRemoved`] when any of `principals` was
-/// removed, and hold off a removal of each until the transaction ends. An id
-/// with no record is nobody's that could have been removed.
-pub(crate) async fn refuse_removed(
-    conn: &mut PgConnection,
-    principals: &[&str],
-) -> Result<(), IdentityError> {
-    let removed: Vec<Option<i64>> = sqlx::query_scalar(
-        "SELECT removed_at FROM principals WHERE id = ANY($1) ORDER BY id FOR SHARE",
-    )
-    .bind(principals)
-    .fetch_all(conn)
-    .await
-    .map_err(identity_err)?;
-    if removed.iter().any(Option::is_some) {
-        return Err(IdentityError::AccessRemoved);
-    }
-    Ok(())
-}
 
 /// What ended in one org.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
