@@ -11,6 +11,7 @@ use std::future::Future;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_engine::{Db, DbError, RunId, RunStartKey, RunStatus};
+use scarab_identity::PrincipalTokenKind;
 use serde::Serialize;
 use serde_json::{json, Value};
 use utoipa::ToSchema;
@@ -57,8 +58,8 @@ pub(crate) struct KeyScope<'a> {
 ///
 /// It belongs to the caller: the person, and the OAuth app or the Plugin
 /// installation acting for them, so an app cannot ask about the keys the
-/// person's own client used. A person's browser, CLI and personal API tokens
-/// are one caller, and so is an app before and after it refreshes its token.
+/// person's own client used. A person's browser, CLI and the API tokens they
+/// use themselves are one caller, the tokens they made for agents another, and so is an app before and after it refreshes its token.
 ///
 /// `request` gives what the request asks for, with every field at its default
 /// left out: a field a later server adds then changes no digest of a request
@@ -83,17 +84,23 @@ pub(crate) fn start_key(
     let project = scope
         .project
         .map(|(org, name)| [org.to_string(), scarab_forge::project_name_key(name)]);
-    Ok(Some(digests(
-        json!({
-            "route": scope.route,
-            "principal": caller.principal.subject,
-            "oauth_client": caller.grant.as_ref().and_then(|t| t.oauth_client.as_ref()),
-            "plugin_installation": caller.plugin_installation,
-            "project": project,
-            "key": key,
-        }),
-        &request(),
-    )))
+    let mut key = json!({
+        "route": scope.route,
+        "principal": caller.principal.subject,
+        "oauth_client": caller.grant.as_ref().and_then(|t| t.oauth_client.as_ref()),
+        "plugin_installation": caller.plugin_installation,
+        "project": project,
+        "key": key,
+    });
+    // Written only when it holds, so every key stored before keeps its digest.
+    if caller
+        .grant
+        .as_ref()
+        .is_some_and(|t| t.kind == PrincipalTokenKind::Agent)
+    {
+        key["agent"] = json!(true);
+    }
+    Ok(Some(digests(key, &request())))
 }
 
 /// The two digests of a key. The request's covers the key as well: a request

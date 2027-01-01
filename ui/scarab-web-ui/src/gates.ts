@@ -782,7 +782,7 @@ export type Delegation =
   | { through: "plugin"; name: string }
   | { through: "removed plugin"; installation: string }
   | { through: "oauth"; client: string | null }
-  | { through: "token"; name: string };
+  | { through: "token" | "agent token"; name: string };
 
 export function delegation(via: DelegationTrailLike | null | undefined): Delegation | null {
   if (!via) return null;
@@ -792,7 +792,7 @@ export function delegation(via: DelegationTrailLike | null | undefined): Delegat
       : { through: "removed plugin", installation: via.plugin_installation };
   }
   if (via.token_kind === "oauth") return { through: "oauth", client: via.oauth_client ?? null };
-  return { through: "token", name: via.token_name || via.token_id };
+  return { through: via.token_kind === "agent" ? "agent token" : "token", name: via.token_name || via.token_id };
 }
 
 /** "for <person> through <plugin>" and its kin. */
@@ -815,6 +815,8 @@ export function agentForSegments(by: string | null | undefined, via: DelegationT
         : [{ text: "for " }, who, { text: " through an app's token" }];
     case "token":
       return [{ text: "for " }, who, { text: " with the API token " }, { text: d.name, role: "mono" }];
+    case "agent token":
+      return [{ text: "for " }, who, { text: " with an agent's API token " }, { text: d.name, role: "mono" }];
   }
 }
 

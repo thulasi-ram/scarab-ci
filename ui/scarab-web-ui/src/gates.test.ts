@@ -593,6 +593,9 @@ describe("failed gates", () => {
     });
     expect(delegation(trail({ token_name: "ci-bot" }))).toEqual({ through: "token", name: "ci-bot" });
     expect(delegation(trail())).toEqual({ through: "token", name: "tok_1" });
+    expect(segmentsText(agentForSegments("j.lee", trail({ token_kind: "agent", token_name: "reviewer" })))).toBe(
+      "for j.lee with an agent's API token reviewer",
+    );
   });
 
   it("says each row's outcome: who rejected it, through which agent, or that it expired", () => {

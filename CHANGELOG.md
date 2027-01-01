@@ -18,35 +18,32 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Documentation
+
+- **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
+  original, and no longer compete with it. A page the latest release does not have still names itself.
+
+## [0.37.0] - 2027-01-01
+
 ### Breaking changes
 
-- **On a new install, signing in gives no role.** A person who signs in can read nothing until somebody gives them a role. An install
-  where people have signed in keeps what it has: everyone who signs in reads every org. For an install anyone may look around in, set
-  `scarab.oauth.signInReads: everyone`.
 - **Minting an API token needs `used_by`.** A request to `POST /v1/me/tokens` or `POST /v1/orgs/{org}/tokens` says who uses the
   token: `"used_by": "me"`, or `"agent"` for an agent or a service that acts for you. Without it the answer is 400. Change scripts
-  that mint tokens when every server runs this release: 0.36 refuses the field. Tokens that exist keep working as they are.
-- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0190_revert.sql`,
-  `0189_revert.sql`, `0188_revert.sql`, `0187_revert.sql` and `0186_revert.sql` in this order. The last one deletes the service accounts, and revokes
-  their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36 refuses both kinds of token. Create
-  the first service account when every server runs this release.
+  that mint tokens when every server runs this release: 0.36 refuses the field. Reload open browser tabs then too: until both the
+  tab and the server are of this release, **New token** fails. Tokens that exist keep working as they are.
+- **To roll back to 0.36**, scale the servers to zero, back up the database and run the revert scripts in
+  `crates/scarab-db-postgres/rollback/` newest first: 0188, 0187, 0186. Take `display_category` out of your Pipeline files: 0.36
+  starts no Run of a file that has it. 0186 deletes the service accounts, and revokes their tokens and the API tokens made
+  for an agent. Their names stay taken, and after the rollback and a later upgrade they are listed among the people, though
+  nobody can sign in as one. During a rolling upgrade, a server of 0.36 refuses both kinds of token. Create the first
+  service account when every server runs this release.
 - **The first start builds two indexes on the table of Runs.** Runs can be written while that goes on, and a server is not ready
   before it is done, so it starts later on an install with many Runs.
 - **A login provider with the id `service` stops the server at startup**, as does an entry of `SCARAB_OAUTH_OWNERS` that starts with
   `service:`. Service accounts use that name.
 
-### Security
-
-- **Reading can need a role.** `scarab.oauth.signInReads: roles` ends the Reader role that signing in gave on every org. The server stores
-  it, so it stays when the line is lost from your values, and records it in the install-wide security log. Before you set it, give roles to
-  the people who should keep reading.
-  [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
-
 ### Features
 
-- **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
-  page under Members. It covers orgs added later, and its holder is not an approver through it.
-  [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
 - **Service accounts.** An agent that a whole team asks, or a service such as a monitor, gets a name, a role and tokens of its own, and no
   longer uses a person's. An org admin creates it, and it goes on working when a person leaves. In this release it can only read.
   `GET /v1/orgs/{org}/tokens` lists its tokens too, with the kind `service`.
@@ -55,7 +52,8 @@ release.yml uses that version's section as the GitHub Release text. See
   input, uploads no file and sends you nothing to confirm.
   [A token for an agent](https://thulasi-ram.github.io/scarab-ci/usage/api-tokens/#a-token-for-an-agent).
 - **A pipeline can name its category.** A top-level `display_category: Deploys` sets the heading it is listed under on the Run
-  pipeline page, and changes nothing else. Scarab 0.36 refuses a file that has the key, so upgrade every server before you add it.
+  pipeline page, and changes nothing else. Scarab 0.36 refuses a file that has the key, so upgrade every server, and the
+  `scarab` CLI that runs `scarab validate`, before you add it.
   [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#the-model-in-brief).
 - **A new Run pipeline page.** It lists the pipelines you ran last and the others by category, with their recent Runs, and shows the
   Steps that will run and the inputs side by side with the list. The branch picker searches branches and tags, starts with the
@@ -6578,7 +6576,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.33.0...v0.34.0

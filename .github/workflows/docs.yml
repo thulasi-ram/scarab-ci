@@ -135,6 +135,8 @@ jobs:
             cp -R dist/. "$SITE/"
           fi
           node scripts/docs-version.mjs manifest "$SITE/versions.json" "$TAG" "$LATEST"
+          # Every line, old ones too: search engines are sent to the latest stable docs.
+          node scripts/canonical.mjs "$SITE"
 
       # `--allow-empty`: every publish has a commit of its own, which names its
       # deployment below.
