@@ -1,4 +1,5 @@
 mod identity_links;
+mod leavers;
 mod left_org;
 mod login;
 mod oauth_flow;

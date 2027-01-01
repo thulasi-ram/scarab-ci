@@ -118,6 +118,39 @@ pub async fn seed_principal(
     handle.to_string()
 }
 
+/// End `principal`'s access in the store, as an owner's removal does, without
+/// the lists that name them.
+pub async fn end_access(pg: &scarab_db_postgres::PostgresDb, principal: &str) {
+    let event = |kind: &str, org: Option<&str>| scarab_identity::SecurityEvent {
+        seq: 0,
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        org: org.map(Into::into),
+        at: 1,
+        kind: kind.into(),
+        subject: "root".into(),
+        caller: "test".into(),
+        op: None,
+        target: Some(principal.into()),
+        confirmation_id: None,
+        request_id: None,
+        passkey_id: None,
+        session_hash: None,
+        detail: serde_json::json!({}),
+    };
+    let install = |_: &scarab_db_postgres::AccessEnded| event("person.removed", None);
+    let change = scarab_db_postgres::AccessChange {
+        principal,
+        by: "root",
+        at: 1,
+        event: &install,
+    };
+    pg.remove_access(&change, &|org, _| {
+        event("left_org.access_removed", Some(org))
+    })
+    .await
+    .expect("end their access");
+}
+
 /// Replace the database path in a connection URL, preserving query params.
 fn swap_db(url: &str, dbname: &str) -> String {
     let (base, query) = match url.split_once('?') {

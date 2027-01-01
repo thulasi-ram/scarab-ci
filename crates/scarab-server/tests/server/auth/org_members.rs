@@ -1058,10 +1058,12 @@ async fn a_failed_listing_keeps_the_orgs_rows() {
     assert!(member_ids(&app, &boss, "org3").await.is_empty());
 }
 
-/// Five GitHub orgs on the host: no background listing, and each sign-in
-/// asks GitHub about every org, so a 404 drops the row at once.
+/// Five GitHub orgs on the host: each sign-in asks GitHub about every org, so
+/// a 404 drops the row at once, and the background listing runs too.
+/// Kills: a listing that leaves out the hosts with few orgs, where somebody who
+/// left and never signs in again kept everything.
 #[tokio::test]
-async fn up_to_five_orgs_are_checked_at_each_sign_in() {
+async fn up_to_five_orgs_are_checked_at_each_sign_in_and_listed() {
     let f = forge().await;
     let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 5)).await;
     let boss = boss(&f, &app).await;
@@ -1079,9 +1081,13 @@ async fn up_to_five_orgs_are_checked_at_each_sign_in() {
     assert_eq!(f.checks.load(Ordering::SeqCst) - before, 5);
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
 
-    let pass = listing("replica-a").pass(|| 5_000).await;
-    assert_eq!((pass.listed, pass.failed), (0, 0));
-    assert_eq!(f.lists.load(Ordering::SeqCst), 0);
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await.len(), 1);
+    f.lists("acme", vec![Ok(vec![12])]);
+    let pass = listing("replica-a").pass(|| wall_ms() + 60_000).await;
+    assert_eq!((pass.listed, pass.failed), (5, 0));
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
 }
 
 /// Six GitHub orgs on the host: a person with no row for any of them is
@@ -1294,13 +1300,11 @@ async fn a_sign_in_drops_the_row_of_an_org_whose_app_is_not_installed() {
 }
 
 /// The same org, and Ada, who left acme, never signs in again: the next
-/// listing pass removes acme's rows, on a host with up to five orgs (where
-/// nothing else is listed) and on a busier one. globex, which has an
-/// installation, keeps her: listed on the busy host, untouched on the
-/// small one.
+/// listing pass removes acme's rows, on a host with few orgs and on a busier
+/// one. globex, which has an installation and lists her, keeps her.
 #[tokio::test]
 async fn a_listing_pass_drops_the_rows_of_an_org_whose_app_is_not_installed() {
-    for (n, listed) in [(2, 0), (6, 5)] {
+    for (n, listed) in [(2, 1), (6, 5)] {
         let f = forge().await;
         let (app, listing, db) =
             served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, n)).await;

@@ -98,6 +98,21 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
         "all_orgs_role.revoke",
         "EX", "GUARD",
     ),
+    ("GET", "/v1/principals/{id}/access", "access.read", "READ", "NO"),
+    (
+        "DELETE",
+        "/v1/principals/{id}/access",
+        "person.remove",
+        "COND-A", "TX",
+    ),
+    (
+        "POST",
+        "/v1/principals/{id}/access/restore",
+        "person.restore",
+        "COND-A", "TX",
+    ),
+    ("GET", "/v1/removed-people", "access.read", "READ", "NO"),
+    ("GET", "/v1/access-review", "access_review.read", "READ", "OWN"),
     ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (
