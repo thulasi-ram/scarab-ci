@@ -471,6 +471,10 @@ impl ShowsPeople for scarab_engine::EventKind {
                 {
                     started_by.remove("id");
                 }
+                // Ids, for the count of approvals only.
+                if let Some(record) = record.as_object_mut() {
+                    record.remove(crate::base::run_facts::ASKED_BY);
+                }
             }
             _ => {}
         }
@@ -614,6 +618,7 @@ mod tests {
                 released_at: Some(1_000),
                 met: Some((met, None)),
                 approvals: None,
+                asked: Default::default(),
                 uncounted: vec![],
             }];
             launch_recheck(LaunchFacts {

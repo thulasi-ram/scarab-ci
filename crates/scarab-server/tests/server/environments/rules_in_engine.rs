@@ -378,6 +378,36 @@ async fn gate_resolve_records_the_release_rule() {
     assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
 }
 
+/// Where self-approval is refused, the recorded decision names whose approval
+/// is left out.
+/// Kills: a gate that waits on, with a record that does not say why.
+#[tokio::test]
+async fn gate_resolve_records_whose_approval_is_left_out() {
+    let mut protection = rules(&[ME, "amy", "carl"]);
+    protection.approval_gate.required_approvals = Some(2);
+    protection.approval_gate.self_approval = scarab_project::SelfApproval::Refuse;
+    let s = Stack::new(protection).await;
+    let run = s.dispatch_as("amy", GATED).await.expect("admitted");
+    s.tick(&run, 4).await;
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let decisions = s.decisions(&run, Checkpoint::GateResolve).await;
+    let PolicyOutcome::Requires { messages } =
+        builtin(&decisions[0], "builtin:environment_approval_release")
+    else {
+        panic!("the gate waits: {decisions:?}");
+    };
+    let said = messages.join("; ");
+    assert!(
+        said.contains("the approval of `amy` does not count"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("missing required approval from `amy`"),
+        "{said}"
+    );
+}
+
 /// A Run's decisions name approvers by handle (flow audit 0.14.0 L11): the
 /// release rule compares ids, so the message it records quotes amy's id,
 /// and `GET /v1/runs/{id}/policy-decisions` shows her handle in its place.

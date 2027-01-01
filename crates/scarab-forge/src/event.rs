@@ -295,6 +295,11 @@ pub enum Event {
         /// the Run had none, and on events recorded before it existed.
         #[serde(default)]
         check_lanes: BTreeMap<String, String>,
+        /// Who made the upstream Run run again, as ids: who asked for this
+        /// event beside its starter. `None` is somebody who was not recorded.
+        /// Never in [`Event::context()`].
+        #[serde(default)]
+        rerun_by: Vec<Option<String>>,
     },
 }
 
@@ -843,6 +848,7 @@ mod tests {
                     skipped_by_condition: Vec::new(),
                     skipped_by_condition_truncated: false,
                     check_lanes: Default::default(),
+                    rerun_by: Vec::new(),
                 },
                 TriggerKind::Upstream,
             ),
@@ -1122,6 +1128,7 @@ mod tests {
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
             check_lanes: Default::default(),
+            rerun_by: Vec::new(),
         };
         assert_eq!(
             upstream("refs/heads/main").protection_ref().as_deref(),

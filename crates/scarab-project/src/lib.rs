@@ -19,10 +19,11 @@ pub use org_environment::{
     normalize_display_name, ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility,
     EnvironmentProtectionRules, MissingGateMode, NewEnvironmentProjectEligibility,
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
-    OrgEnvironmentStore, ReplaceWaitingRuns, WritePrecondition, DEFAULT_MAX_APPROVAL_AGE_S,
-    DUPLICATE_DISPLAY_NAME_SUFFIX, ENVIRONMENT_ID_PREFIX, ENVIRONMENT_ID_RANDOM_CHARS,
-    MAX_INSTALLATION_NAME_CHARS, MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS,
-    MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS, RESERVED_ORG_ENVIRONMENT_NAME,
+    OrgEnvironmentStore, ReplaceWaitingRuns, SelfApproval, WritePrecondition,
+    DEFAULT_MAX_APPROVAL_AGE_S, DUPLICATE_DISPLAY_NAME_SUFFIX, ENVIRONMENT_ID_PREFIX,
+    ENVIRONMENT_ID_RANDOM_CHARS, MAX_INSTALLATION_NAME_CHARS,
+    MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS, MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS,
+    RESERVED_ORG_ENVIRONMENT_NAME,
 };
 
 /// The org-level Environment's governance model and its pure resolution
@@ -46,8 +47,14 @@ pub use environment_maintainers::{
 /// people are known (ADR-0098): the only code that counts approvals.
 mod approvers;
 pub use approvers::{
-    ApprovalProgress, ApproverGroup, ApproverRules, DeployNeeds, NoLongerMet, Release, UnreadGroup,
+    ApprovalProgress, ApproverGroup, ApproverRules, DeployNeeds, LeftOut, NoLongerMet, Release,
+    UnreadGroup,
 };
+
+/// Who asked for what an approval releases (ADR 0112 §2), for an Environment
+/// where their own approval does not count.
+mod asked_by;
+pub use asked_by::{AskedBy, Asker};
 
 /// Which Environment governance edits loosen it (ADR-0073 §3): the pure,
 /// fail-closed rules that decide whether a conditional write needs a step-up.

@@ -162,12 +162,14 @@ pub(super) async fn at_gate(
     pipeline: &str,
     title: &str,
 ) -> RunId {
-    at_gate_after(w, org, repo, pipeline, title, ExecState::Succeeded).await
+    at_gate_after(w, "carol", org, repo, pipeline, title, ExecState::Succeeded).await
 }
 
-/// [`at_gate`], the steps before the gate ending in `outcome`.
+/// [`at_gate`], started by `who`, the steps before the gate ending in
+/// `outcome`.
 async fn at_gate_after(
     w: &World,
+    who: &str,
     org: &str,
     repo: &str,
     pipeline: &str,
@@ -188,7 +190,7 @@ async fn at_gate_after(
         w.h.db.as_ref(),
         w.h.clock.as_ref(),
         AdmissionPorts::governance(Some(w.governance.as_ref())),
-        "carol".into(),
+        who.into(),
         RepoRef {
             owner: org.into(),
             name: repo.into(),
@@ -290,7 +292,16 @@ async fn a_gate_behind_an_allowed_failure_is_waited_on() {
         class: scarab_engine::ports::FailureClass::Step,
         cause: None,
     };
-    let run = at_gate_after(&w, "acme", "web", "allowed", "lint is noisy", failed).await;
+    let run = at_gate_after(
+        &w,
+        "carol",
+        "acme",
+        "web",
+        "allowed",
+        "lint is noisy",
+        failed,
+    )
+    .await;
     let bob = w.h.browser_session(scoped("bob")).await;
 
     let (st, list) = w.h.cookie("GET", "/v1/runs", None, &bob).await;
@@ -882,6 +893,56 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     );
     let page = waiting(&bob).await;
     assert!(!run_ids(&page).contains(&run.0), "{page}");
+}
+
+/// amy, who started the Run, is one of its two approvers, and the Environment
+/// refuses self-approval.
+/// Kills: a gate on the list of someone whose approval is then refused, one
+/// that is on nobody's, and a list that asks the store once for each gate.
+#[tokio::test]
+async fn a_gate_is_not_listed_for_the_approver_who_started_the_run() {
+    let w = world().await;
+    let mut baseline = EnvironmentProtectionRules::default();
+    baseline.approval_gate.self_approval = scarab_project::SelfApproval::Refuse;
+    w.governance
+        .change_environment_governance(
+            scarab_project::EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &baseline,
+                expected: None,
+            },
+            "seed",
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+    let done = ExecState::Succeeded;
+    let run = at_gate_after(
+        &w,
+        "amy",
+        "acme",
+        "api",
+        "deploy",
+        "ship the api",
+        done.clone(),
+    )
+    .await;
+    let next = at_gate_after(&w, "amy", "acme", "api", "deploy", "ship it again", done).await;
+    for (who, waits, reads) in [("amy", false, 1), ("dan", true, 2)] {
+        let s = w.h.browser_session(scoped(who)).await;
+        let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &s).await;
+        assert_eq!(st, StatusCode::OK, "{page}");
+        for r in [&run, &next] {
+            assert_eq!(run_ids(&page).contains(&r.0), waits, "{who}: {page}");
+        }
+        assert_eq!(w.h.db.ask_reads(), reads, "{who}");
+        if waits {
+            let approvals = json!({ "given": 0, "needed": 1 });
+            assert_eq!(row(&page, &run)["approvals"], approvals, "{page}");
+        }
+    }
 }
 
 /// amy and dan both approved, but the gate was not released: the approval

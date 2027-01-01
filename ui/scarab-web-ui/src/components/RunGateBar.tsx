@@ -21,10 +21,12 @@ import {
   gateNoteOn,
   gateWaitHint,
   isApprovable,
+  isOwnRun,
   isRejectable,
   openWait,
   pluginGateLeft,
   rejectReasonError,
+  selfApprovalText,
   stepGateEnvironment,
   stepGateKind,
   type GateNote,
@@ -178,6 +180,7 @@ export default function RunGateBar(props: {
                 <span class="gate-hint" title={gateWaitHint(g(), needOf)}>
                   {gateWaitHint(g(), needOf)}
                 </span>
+                <Show when={selfApprovalText(g())}>{(text) => <span class="gate-note">{text()}</span>}</Show>
                 {/* Its approve_when did not approve it when it was reached:
                     the condition, what it read, and why. A value too long
                     for the line (a whole list) goes below, indented, in a
@@ -266,8 +269,14 @@ export default function RunGateBar(props: {
                           onClick={() => onApprove(g().id)}
                           busy={gateActs.busy(g().id)}
                           busyLabel="Approving…"
-                          disabled={blockersOf(g()).length > 0}
-                          title={blockersOf(g()).length > 0 ? blockedTitle(g()) : `approve ${g().id}`}
+                          disabled={blockersOf(g()).length > 0 || isOwnRun(g())}
+                          title={
+                            blockersOf(g()).length > 0
+                              ? blockedTitle(g())
+                              : isOwnRun(g())
+                                ? "you started or reran this run"
+                                : `approve ${g().id}`
+                          }
                         >
                           Approve
                         </BusyButton>

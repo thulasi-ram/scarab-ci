@@ -9,6 +9,8 @@ use scarab_engine::{
 use serde::Deserialize;
 use utoipa::ToSchema;
 
+use crate::base::approvers::asked_by::RecordedAsk;
+use crate::base::run_facts::ASKED_BY;
 use crate::launch::given::GivenInputs;
 use crate::launch::governance::{
     admit_step_privileges, cache_config, AdmittedFacts, PlacementAdmission, RunGovernance,
@@ -412,12 +414,14 @@ where
 
 /// The Run's trigger record: the trigger context, and beside it the actor
 /// and the Principal who started the Run (`started_by`, its id and handle)
-/// when there is one.
+/// when there is one. Also who asked for it (`asked_by`), which a schedule's
+/// Run says is nobody and one started by an unlinked account says is unknown.
 fn trigger_record(
     event: &scarab_forge::Event,
     started_by: Option<&crate::govern::policy_checkpoints::Named>,
+    asked_by: &RecordedAsk,
 ) -> serde_json::Value {
-    let mut record = serde_json::json!({ "trigger": event.context() });
+    let mut record = serde_json::json!({ "trigger": event.context(), ASKED_BY: asked_by });
     if let Some(actor) = event.actor() {
         record["actor"] = serde_json::json!(actor);
     }
@@ -656,7 +660,11 @@ async fn write_run_from_ir(
         // keep who started the chain (git-bug 149b4db). So does the
         // Principal who started the Run, which the `gate.resolve` Policies
         // read.
-        kind: EventPayload::Raw(trigger_record(event, admitted.started_by)),
+        kind: EventPayload::Raw(trigger_record(
+            event,
+            admitted.started_by,
+            admitted.asked_by,
+        )),
         at: now,
     })
     .await?;

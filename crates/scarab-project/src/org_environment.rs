@@ -554,6 +554,36 @@ impl ReplaceWaitingRuns {
     }
 }
 
+/// Whether whoever asked for a Run counts as an approver of its Environment
+/// approval gates (ADR 0112 §1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SelfApproval {
+    /// They count like any other approver (the default).
+    #[default]
+    Allow,
+    /// Their approval does not count ([`AskedBy`](crate::AskedBy)).
+    Refuse,
+}
+
+impl SelfApproval {
+    /// The wire and column name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Refuse => "refuse",
+        }
+    }
+
+    /// The setting a wire or column name names; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "allow" => Some(Self::Allow),
+            "refuse" => Some(Self::Refuse),
+            _ => None,
+        }
+    }
+}
+
 /// An Environment's settings for its **Environment approval gate**
 /// (ADR-0078 §3), and for the Runs waiting at it (ADR-0092 §3), set on the
 /// baseline only.
@@ -575,6 +605,8 @@ pub struct ApprovalGateRules {
     /// Whether a newer Run of a `replace-waiting` group may replace a Run of
     /// this Environment before its commit point (ADR-0092 §3).
     pub replace_waiting_runs: ReplaceWaitingRuns,
+    /// Whether whoever asked for a Run may approve it (ADR 0112 §1).
+    pub self_approval: SelfApproval,
 }
 
 impl Default for ApprovalGateRules {
@@ -585,6 +617,7 @@ impl Default for ApprovalGateRules {
             required_approvals: None,
             max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
             replace_waiting_runs: ReplaceWaitingRuns::Allow,
+            self_approval: SelfApproval::Allow,
         }
     }
 }

@@ -334,6 +334,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// recorded with its trigger context, where the `gate.resolve`
     /// Policies read it.
     pub(crate) started_by: Option<&'a policy_checkpoints::Named>,
+    /// Who asked for the Run, recorded beside it: an Environment may not count
+    /// their approval (ADR 0112).
+    pub(crate) asked_by: &'a crate::base::approvers::asked_by::RecordedAsk,
     /// Each plugin gate's chosen connections, which the Run stores on the
     /// gate ([`gate_connections`](super::connections::gate_connections)).
     pub(crate) connections: &'a super::connections::GateConnections,

@@ -57,7 +57,7 @@ shows it.
 | `approvers` | required; `[]` is no approvers |
 | `protection.allowed_refs` | required; `[]` is any ref |
 | `protection.wait_timer_s`, `protection.require_reason` | no wait, no reason |
-| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
+| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`), `self_approval` (`allow` or `refuse`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
 | `eligibility`: `all_projects: true`, or a list of `projects` | no Project may use it |
 | `display_name`, `description` | none |
 | `privileges`: a list with `project`, `permit_k8s_overlay` and `privileged_images` | no grants |
@@ -277,6 +277,14 @@ nothing: the items keep the newer settings and stay read-only. A revision with o
 and gives the items it does not list back to the UI, as a revision with `orgSettings: []` does with all of
 them. The next upgrade that lists such an item again is then refused without `take_over: true`. Keep that line
 in the values; it has no effect on an item the chart owns.
+
+### To 0.37
+
+Take every `self_approval` out of the values before you go back to 0.37. That version does not know the key and does not start with it: the
+new Pods stop with an error that names it. `helm rollback` to a release made with 0.37 brings back its values, which do not have it.
+
+On 0.37 an Environment that refused it lets people approve their own Runs. Put the key back in the values of the next
+upgrade. Without it, the chart then sets its Environments to `allow`.
 
 ### To 0.27
 

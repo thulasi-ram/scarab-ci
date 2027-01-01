@@ -502,3 +502,69 @@ contract_test!(
     gate_wait_approvers,
     gate_wait_approvers_reads_the_current_wait_s_approvals
 );
+
+/// What tells who asked for the gates of several Runs, in one read: each Run's
+/// trigger record, its Reruns and Retries, and the starts of the gates asked
+/// about, in order, and nothing else.
+/// Kills: a store that drops one of them, which leaves an asker out of the
+/// count, mixes up two Runs, or reads the whole journal.
+async fn the_asks_of_gates_are_read_for_every_run_at_once(db: &dyn Db) {
+    let step = |s: &str| StepId(s.into());
+    let started = |s: &str| EventPayload::AttemptStarted {
+        step: step(s),
+        attempt: AttemptId("a1".into()),
+    };
+    let trigger = |by: &str| {
+        EventPayload::Raw(serde_json::json!({
+            "trigger": { "event": { "kind": "push" } }, "asked_by": by,
+        }))
+    };
+    let rerun = EventPayload::RunRerunRequested {
+        target: step("approve"),
+        invalidated: vec![step("approve")],
+        by: Some("bob".into()),
+        widened: Vec::new(),
+        via: None,
+    };
+    let retry = EventPayload::StepRetryRequested {
+        target: step("lint"),
+        invalidated: vec![step("lint")],
+        by: None,
+        widened: Vec::new(),
+        via: None,
+    };
+    let noise = || {
+        let other = EventPayload::Raw(serde_json::json!({ "followups": [] }));
+        [started("build"), other]
+    };
+    let runs = ["asks-1", "asks-2", "asks-3"].map(|r| RunId(r.into()));
+    let told = [
+        vec![trigger("alice"), started("approve"), rerun, retry],
+        vec![trigger("carl")],
+        vec![trigger("dan")],
+    ];
+    for (run, told) in runs.iter().zip(&told) {
+        db.create_run(run, 1, 1, Timestamp(0)).await.unwrap();
+        for kind in told.iter().cloned().chain(noise()) {
+            db.append_event(&EventKind {
+                version: EVENT_VERSION,
+                run: run.clone(),
+                kind,
+                at: Timestamp(1),
+            })
+            .await
+            .unwrap();
+        }
+    }
+    let gates = [0, 1].map(|i: usize| (runs[i].clone(), step("approve")));
+    let read = db.asks_of_gates(&gates).await.unwrap();
+    assert_eq!(read.len(), 2, "the third Run was not asked about");
+    for (run, told) in runs.iter().zip(&told).take(2) {
+        let read: Vec<String> = read[run].iter().map(|e| format!("{:?}", e.kind)).collect();
+        let told: Vec<String> = told.iter().map(|k| format!("{k:?}")).collect();
+        assert_eq!(read, told, "{run:?}");
+    }
+    assert!(db.asks_of_gates(&[]).await.unwrap().is_empty());
+}
+
+contract_test!(asks, the_asks_of_gates_are_read_for_every_run_at_once);

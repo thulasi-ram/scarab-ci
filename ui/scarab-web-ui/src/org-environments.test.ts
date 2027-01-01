@@ -245,6 +245,7 @@ describe("planSave", () => {
               required_approvals: null,
               max_approval_age_s: 86400,
               replace_waiting_runs: "allow",
+              self_approval: "allow",
             },
           },
         },
@@ -299,6 +300,7 @@ describe("planSave: approval gate settings", () => {
         required_approvals: 1,
         max_approval_age_s: 86400,
         replace_waiting_runs: "refuse",
+        self_approval: "refuse",
       },
     },
     eligibility: { all_projects: true, projects: [] },
@@ -312,6 +314,7 @@ describe("planSave: approval gate settings", () => {
       requiredApprovals: "1",
       maxApprovalAgeS: "86400",
       replaceWaitingRuns: "refuse",
+      selfApproval: "refuse",
     });
     expect(planSave(stored, form)).toEqual({ writes: [] });
   });
@@ -325,6 +328,7 @@ describe("planSave: approval gate settings", () => {
       requiredApprovals: "",
       maxApprovalAgeS: "86400",
       replaceWaitingRuns: "allow",
+      selfApproval: "allow",
     });
     expect(planSave(bare, form)).toEqual({ writes: [] });
   });
@@ -348,6 +352,7 @@ describe("planSave: approval gate settings", () => {
             max_approval_age_s: 86400,
             // A stored `refuse` is sent back: the PUT replaces the baseline.
             replace_waiting_runs: "refuse",
+            self_approval: "refuse",
           },
         },
       },
@@ -389,6 +394,7 @@ describe("toBaselineBody", () => {
     requiredApprovals: "",
     maxApprovalAgeS: "",
     replaceWaitingRuns: "allow" as const,
+    selfApproval: "allow" as const,
   };
 
   it("takes blank as the default: no expiry, every approver, 24 hours", () => {

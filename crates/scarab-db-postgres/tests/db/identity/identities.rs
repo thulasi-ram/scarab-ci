@@ -909,3 +909,61 @@ async fn a_merge_keeps_the_higher_role_on_all_orgs() {
     }
     tdb.cleanup().await;
 }
+
+/// Every account of one person is found from any of them, by id or handle, each
+/// with the one they sign in as first; somebody else has only their own.
+/// Kills: a starter who approves as the account they linked after the Run
+/// began, from either side of the link or through a chain of two.
+#[tokio::test]
+async fn linked_accounts_are_one_person_from_any_of_them() {
+    use scarab_identity::FoldedPasskey;
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let on = |provider: &str, id: &str, handle: &str| ProviderIdentity {
+        provider: provider.into(),
+        ..ident(id, handle)
+    };
+    let (github, forgejo) = (on("github", "1", "alice"), on("forgejo", "2", "alice"));
+    let mut ids = Vec::new();
+    for (identity, handle) in [
+        (&github, "github:alice"),
+        (&forgejo, "forgejo:alice"),
+        (&on("google", "3", "alice"), "google:alice"),
+        (&on("github", "4", "bob"), "github:bob"),
+    ] {
+        let signed_in = db.sign_in(identity, handle, Placeholder::Never, 0).await;
+        ids.push(signed_in.unwrap().id);
+    }
+    let bob = ids.pop().unwrap();
+    db.link(&ids[0], &forgejo, 1, &FoldedPasskey::Unproven)
+        .await
+        .unwrap();
+    // The third is folded into the second, which the first took over.
+    sqlx::query("UPDATE principals SET merged_into = $1 WHERE id = $2")
+        .bind(&ids[1])
+        .bind(&ids[2])
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let mut refs = ids.clone();
+    refs.extend(["forgejo:alice", "github:nobody"].map(String::from));
+    refs.push(bob.clone());
+    let people = db.same_people(&refs).await.unwrap();
+    assert!(!people.contains_key("github:nobody"));
+    let of = |r: &String| -> Vec<String> { people[r].iter().map(|p| p.id.clone()).collect() };
+    assert_eq!(of(&bob), [bob.as_str()]);
+    for r in &refs[..4] {
+        let mut found = of(r);
+        assert_eq!(found[0], ids[0], "{r}: the one they sign in as");
+        found.sort();
+        let mut all = ids.clone();
+        all.sort();
+        assert_eq!(found, all, "{r}");
+    }
+    tdb.cleanup().await;
+}

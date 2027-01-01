@@ -17,6 +17,7 @@ const env = {
       added_gate_expiry_s: 86400,
       max_approval_age_s: 86400,
       replace_waiting_runs: "allow" as const,
+      self_approval: "allow" as const,
     },
   },
   eligibility: { all_projects: true, projects: [] },
@@ -55,6 +56,12 @@ describe("the rows", () => {
 
   it("cut a long list, and count the rest", () => {
     expect(row("approvers", (f) => void (f.baseline.approvers = "a, b, c, d, e"))).toMatch(/^a, b, c and 2 more \|/);
+  });
+
+  it("say whose approval does not count", () => {
+    expect(row("approvers", (f) => void (f.gate.selfApproval = "refuse"))).toBe(
+      "ops-lead | All required · 1 person can approve now · not by whoever started the run",
+    );
   });
 
   it("show a half-typed number as typed", () => {
@@ -101,6 +108,7 @@ describe("changedRules and planSave", () => {
     ["a leading zero", (f) => void (f.baseline.waitTimerS = "0300"), false],
     ["the wait left blank", (f) => void (f.baseline.waitTimerS = ""), true],
     ["the expiry left blank", (f) => void (f.gate.addedGateExpiryS = ""), true],
+    ["who may approve their own run", (f) => void (f.gate.selfApproval = "refuse"), true],
     ["a count of every approver", (f) => void (f.gate.requiredApprovals = "1"), true],
   ];
   it.each(edits)("agree on %s", (_, edit, changes) => {

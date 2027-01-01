@@ -1,11 +1,12 @@
 //! `impl JournalStore for InMemoryDb`: the event log and the outbox.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
 use scarab_engine::{
-    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, REFUSAL_STATUS,
+    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, StepId, REFUSAL_STATUS,
 };
 
 use super::{InMemoryDb, InMemoryState};
@@ -72,6 +73,26 @@ impl InMemoryState {
                 }
                 _ => None,
             }))
+    }
+
+    fn asks_of_gates(
+        &mut self,
+        gates: &[(RunId, StepId)],
+    ) -> Result<HashMap<RunId, Vec<EventKind>>, DbError> {
+        let steps: Vec<&StepId> = gates.iter().map(|(_, step)| step).collect();
+        let mut out = HashMap::<RunId, Vec<EventKind>>::new();
+        for (run, _) in gates {
+            self.run_trigger_record(run)?;
+            let told = self.events.iter().filter(|e| &e.run == run);
+            let told: Vec<EventKind> = told
+                .filter(|e| e.kind.tells_who_asked(&steps))
+                .cloned()
+                .collect();
+            if !told.is_empty() {
+                out.insert(run.clone(), told);
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn append_event(&mut self, event: &EventKind) -> Result<(), DbError> {
@@ -234,6 +255,14 @@ impl JournalStore for InMemoryDb {
 
     async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
         self.state().run_trigger_record(run)
+    }
+
+    async fn asks_of_gates(
+        &self,
+        gates: &[(RunId, StepId)],
+    ) -> Result<HashMap<RunId, Vec<EventKind>>, DbError> {
+        self.ask_reads.fetch_add(1, Ordering::Relaxed);
+        self.state().asks_of_gates(gates)
     }
 
     async fn append_event(&self, event: &EventKind) -> Result<(), DbError> {

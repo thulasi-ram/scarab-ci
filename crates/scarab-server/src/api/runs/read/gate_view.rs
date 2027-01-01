@@ -32,6 +32,46 @@ use scarab_engine::{EventKind, EventPayload, GateWaitState, StepRun, StepStatus}
 
 use crate::state::AppState;
 
+/// Whose approval a waiting Environment approval gate does not count, because
+/// the Environment's `self_approval` is `refuse`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SelfApprovalDto {
+    /// The handles of the people who started the Run or reran it up to this
+    /// gate. Their approval does not count.
+    pub asked_by: Vec<String>,
+    /// Whoever reads this answer is one of them, by any account of theirs.
+    pub you_asked: bool,
+    /// Scarab does not know who started the Run, or a Run it follows: two
+    /// different people must approve, also where one is enough otherwise.
+    pub starter_unknown: bool,
+    /// Everyone else on the approver list together is not enough: the gate
+    /// waits until an admin adds somebody, or it is rejected.
+    pub nobody_left: bool,
+}
+
+/// [`SelfApprovalDto`] of gate `step` under `rules`, for `viewer` (an id);
+/// `None` when who asked cannot be read now.
+pub(crate) async fn self_approval(
+    st: &AppState,
+    rules: &scarab_project::ApproverRules,
+    events: &[EventKind],
+    step: &StepRun,
+    viewer: &str,
+) -> Option<SelfApprovalDto> {
+    let rules = st
+        .asked_in(rules.clone(), &step.run, events, &step.step)
+        .await
+        .inspect_err(|e| tracing::warn!(run = %step.run.0, error = %e, "a Run page does not say whose approval is left out"))
+        .ok()?;
+    let left_out = rules.left_out(viewer)?;
+    Some(SelfApprovalDto {
+        asked_by: left_out.people,
+        you_asked: left_out.viewer,
+        starter_unknown: left_out.starter_unknown,
+        nobody_left: left_out.nobody_left,
+    })
+}
+
 /// The gate facts of one step. Every field is `None` for a step with nothing
 /// to say.
 #[derive(Default)]

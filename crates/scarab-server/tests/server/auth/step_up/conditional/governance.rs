@@ -278,6 +278,7 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
                 "required_approvals": 2,
                 "max_approval_age_s": 3600,
                 "replace_waiting_runs": "refuse",
+                "self_approval": "refuse",
             },
         })
     };
@@ -301,6 +302,7 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
             "required_approvals": 2,
             "max_approval_age_s": 3600,
             "replace_waiting_runs": "refuse",
+            "self_approval": "refuse",
         }),
         "{b}"
     );
@@ -349,13 +351,20 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
         "environment.protection.put",
         "lets a newer Run replace Runs that have not started deploying",
     );
+    let (st, b) = put(with("self_approval", json!("allow"))).await;
+    assert_refused_for(
+        st,
+        &b,
+        "environment.protection.put",
+        "lets the person who started a Run approve it",
+    );
     // A body without the setting (a client from before it) keeps it: no
     // loosening, so no step-up, and `refuse` stays.
     let mut omitted = strict();
-    omitted["approval_gate"]
-        .as_object_mut()
-        .unwrap()
-        .remove("replace_waiting_runs");
+    for setting in ["replace_waiting_runs", "self_approval"] {
+        let gate = omitted["approval_gate"].as_object_mut().unwrap();
+        gate.remove(setting);
+    }
     let (st, b) = put(omitted).await;
     assert_ok(st, &b);
     assert_eq!(
@@ -364,6 +373,10 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
             .approval_gate
             .replace_waiting_runs,
         scarab_project::ReplaceWaitingRuns::Refuse
+    );
+    assert_eq!(
+        stored_protection(pg).await.approval_gate.self_approval,
+        scarab_project::SelfApproval::Refuse
     );
     assert_eq!(
         stored_protection(pg).await.approval_gate.max_approval_age_s,

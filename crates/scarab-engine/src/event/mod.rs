@@ -696,6 +696,21 @@ pub enum EventPayload {
     Raw(serde_json::Value),
 }
 
+impl EventPayload {
+    /// Does this say who asked for a Run, or for one of the waits of `gates`:
+    /// the Run's trigger record, a Rerun, a Retry, or the start of such a wait?
+    pub fn tells_who_asked(&self, gates: &[&StepId]) -> bool {
+        match self {
+            EventPayload::Raw(v) => v["trigger"]["event"].is_object(),
+            EventPayload::RunRerunRequested { .. } | EventPayload::StepRetryRequested { .. } => {
+                true
+            }
+            EventPayload::AttemptStarted { step, .. } => gates.contains(&step),
+            _ => false,
+        }
+    }
+}
+
 /// The condition that holds `attempt` of `step` back at the end of `events`,
 /// and when it began: the last [`EventPayload::StepInfraCondition`] of the
 /// attempt, when that is an onset.

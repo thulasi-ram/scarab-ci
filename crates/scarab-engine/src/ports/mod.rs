@@ -1625,6 +1625,30 @@ pub trait JournalStore: Send + Sync {
             }))
     }
 
+    /// What the journals of `gates` (each a Run and a gate Step of it) say of
+    /// who asked for their waits, for every Run in one read: the events
+    /// [`tells_who_asked`](crate::EventPayload::tells_who_asked) is true of,
+    /// in append order. A Run with none has no entry. This default reads each
+    /// whole log.
+    async fn asks_of_gates(
+        &self,
+        gates: &[(RunId, StepId)],
+    ) -> Result<std::collections::HashMap<RunId, Vec<EventKind>>, DbError> {
+        let steps: Vec<&StepId> = gates.iter().map(|(_, step)| step).collect();
+        let mut out = std::collections::HashMap::new();
+        for (run, _) in gates {
+            if out.contains_key(run) {
+                continue;
+            }
+            let mut events = self.events(run).await?;
+            events.retain(|e| e.kind.tells_who_asked(&steps));
+            if !events.is_empty() {
+                out.insert(run.clone(), events);
+            }
+        }
+        Ok(out)
+    }
+
     /// Append one entry to the run's append-only event log.
     async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
 

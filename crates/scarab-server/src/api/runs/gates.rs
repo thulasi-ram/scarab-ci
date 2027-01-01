@@ -82,7 +82,9 @@ pub struct RejectGateRequest {
 /// approvals satisfy the Environment's effective rules for the run's Project
 /// (`admits`) and its wait timer has run out on the gate's wait
 /// clock. Only its approvers approve it: anyone else is refused (403
-/// `not_an_approver`) before a step-up is asked, and the approvals a 202
+/// `not_an_approver`) before a step-up is asked, and so is whoever started or
+/// reran the Run where the Environment's `self_approval` is `refuse` (403
+/// `self_approval_refused`). The approvals a 202
 /// lists are the approvers' only. When its approvers name a forge team, the
 /// forge is asked who is in it first, unless it was under a minute ago; while
 /// it does not say, nobody's approval counts through the team. Approvals that
@@ -106,7 +108,7 @@ pub struct RejectGateRequest {
     responses(
         (status = 202, body = GateApprovalDto, description = "approval recorded: the gate released, or it waits for more approvals or for its wait timer"),
         (status = 400, description = "a body without `attempt`, or with another key"),
-        (status = 403, description = "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
+        (status = 403, description = "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), started or reran the Run where the Environment does not count that (`self_approval_refused`, JSON; the same), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
         (status = 404, description = "no such run or step"),
         (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project; or the caller could count only through a forge team whose members the forge did not say just now (`approver_group_unread`, JSON; asked before any step-up, nothing recorded)"),
         (status = 429, description = "the caller had Scarab ask the forge about teams too often; `Retry-After` says when to try again")
@@ -219,7 +221,11 @@ pub(crate) async fn approve_gate(
                 .rules_for_approval(org, &p, &judged, &principal.subject)
                 .await?;
             asked_too_often = too_often;
-            Ok(Some(rules))
+            Ok(Some(
+                st.for_whoever_asked(rules, &run, &step)
+                    .await
+                    .map_err(ApiError::Db)?,
+            ))
         }
         Ok(_) => Ok(None),
         Err(e) => Err(e),
@@ -234,7 +240,14 @@ pub(crate) async fn approve_gate(
     // the reason, before a passkey is asked of them, and is not recorded. So
     // is one that could count only through a forge team nobody can check now.
     let mut note = None;
-    if let (ApprovalRule::Approvers(p), Some(c)) = (&rule, &ctx) {
+    if let (ApprovalRule::Approvers(p) | ApprovalRule::SomebodyElse(p), Some(c)) = (&rule, &ctx) {
+        if p.leaves_out(&principal.subject) {
+            return Err(self_approval_refused(
+                principal.handle(),
+                &c.environment,
+                p.nobody_left(),
+            ));
+        }
         let unread: Vec<&str> = p.unread().collect();
         if !p.counts_approval_of(&principal.subject) {
             return Err(match asked_too_often {
@@ -1011,7 +1024,7 @@ async fn counted_handles(
     let counted: Vec<String> = approvals
         .iter()
         .filter(|a| match rule {
-            ApprovalRule::Approvers(p) => p.counts_approval_of(a),
+            ApprovalRule::Approvers(p) | ApprovalRule::SomebodyElse(p) => p.counts_approval_of(a),
             ApprovalRule::Plain | ApprovalRule::Held => true,
         })
         .cloned()
@@ -1030,6 +1043,25 @@ fn not_an_approver(who: &str, environment: &str) -> ApiError {
         code: "not_an_approver",
         message: format!(
             "`{who}` is not an approver of `{environment}`, so their approval would not count"
+        ),
+    }
+}
+
+/// The refusal of an approval from `who`, who started or reran the Run, where
+/// `environment` does not count that (ADR 0112): 403 `self_approval_refused`.
+/// `nobody_left` says that no other approver can release the gate.
+fn self_approval_refused(who: &str, environment: &str, nobody_left: bool) -> ApiError {
+    let next = if nobody_left {
+        "No other approver can release this gate: ask an admin to add one, or reject it"
+    } else {
+        "Somebody else must approve"
+    };
+    ApiError::Coded {
+        status: StatusCode::FORBIDDEN,
+        code: "self_approval_refused",
+        message: format!(
+            "`{who}` started or reran this Run, so their approval of `{environment}` does not \
+             count. {next}"
         ),
     }
 }

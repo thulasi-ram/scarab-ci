@@ -3535,7 +3535,9 @@ export interface paths {
          *     approvals satisfy the Environment's effective rules for the run's Project
          *     (`admits`) and its wait timer has run out on the gate's wait
          *     clock. Only its approvers approve it: anyone else is refused (403
-         *     `not_an_approver`) before a step-up is asked, and the approvals a 202
+         *     `not_an_approver`) before a step-up is asked, and so is whoever started or
+         *     reran the Run where the Environment's `self_approval` is `refuse` (403
+         *     `self_approval_refused`). The approvals a 202
          *     lists are the approvers' only. When its approvers name a forge team, the
          *     forge is asked who is in it first, unless it was under a minute ago; while
          *     it does not say, nobody's approval counts through the team. Approvals that
@@ -4562,6 +4564,11 @@ export interface components {
              *     one. A Project overlay's approvers are each required as well.
              */
             required_approvals?: number | null;
+            /**
+             * @description `allow` (default) or `refuse`: whether whoever started a Run counts as
+             *     an approver of it.
+             */
+            self_approval: components["schemas"]["SelfApprovalSettingDto"];
         };
         /**
          * @description `POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval
@@ -9613,6 +9620,7 @@ export interface components {
              *     one of them is a group; omitted = every one.
              */
             required_approvals?: number | null;
+            self_approval?: null | components["schemas"]["SelfApprovalSettingDto"];
         };
         /**
          * @description A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -10705,6 +10713,35 @@ export interface components {
             /** @description Pass as `cursor` for the next page; absent on the last. */
             next_cursor?: string | null;
         };
+        /**
+         * @description Whose approval a waiting Environment approval gate does not count, because
+         *     the Environment's `self_approval` is `refuse`.
+         */
+        SelfApprovalDto: {
+            /**
+             * @description The handles of the people who started the Run or reran it up to this
+             *     gate. Their approval does not count.
+             */
+            asked_by: string[];
+            /**
+             * @description Everyone else on the approver list together is not enough: the gate
+             *     waits until an admin adds somebody, or it is rejected.
+             */
+            nobody_left: boolean;
+            /**
+             * @description Scarab does not know who started the Run, or a Run it follows: two
+             *     different people must approve, also where one is enough otherwise.
+             */
+            starter_unknown: boolean;
+            /** @description Whoever reads this answer is one of them, by any account of theirs. */
+            you_asked: boolean;
+        };
+        /**
+         * @description Whether whoever started a Run, or reran it up to the gate, counts as an
+         *     approver of it.
+         * @enum {string}
+         */
+        SelfApprovalSettingDto: "allow" | "refuse";
         /** @description Whom to ask about a service account. */
         ServiceAccountContactDto: components["schemas"]["ApproverDto"] & {
             /**
@@ -11228,6 +11265,7 @@ export interface components {
              *     `withheld` entry of kind `secrets` and cause `fork_code`.
              */
             secrets_withheld?: boolean;
+            self_approval?: null | components["schemas"]["SelfApprovalDto"];
             /**
              * @description Co-located sidecar services this step declares — rendered as
              *     sidecar nodes attached to the step, each with its own log stream (fetched
@@ -22604,7 +22642,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
+            /** @description the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), started or reran the Run where the Environment does not count that (`self_approval_refused`, JSON; the same), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
             403: {
                 headers: {
                     [name: string]: unknown;

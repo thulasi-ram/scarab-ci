@@ -449,6 +449,11 @@ pub struct PutApprovalGateRules {
     /// needs a step-up. Omitted keeps what is stored.
     #[serde(default)]
     pub replace_waiting_runs: Option<super::ReplaceWaitingRunsDto>,
+    /// `allow` (default) or `refuse`: whether whoever started a Run counts as
+    /// an approver of it. `refuse` → `allow` needs a step-up. Omitted keeps
+    /// what is stored.
+    #[serde(default)]
+    pub self_approval: Option<super::SelfApprovalSettingDto>,
 }
 
 /// A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -642,6 +647,11 @@ pub(crate) async fn put_environment_protection(
                     .replace_waiting_runs
                     .map(Into::into)
                     .unwrap_or(current.protection.approval_gate.replace_waiting_runs),
+                self_approval: body
+                    .approval_gate
+                    .self_approval
+                    .map(Into::into)
+                    .unwrap_or(current.protection.approval_gate.self_approval),
             },
         },
         &[],

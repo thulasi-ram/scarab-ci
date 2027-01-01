@@ -331,6 +331,37 @@ impl From<ReplaceWaitingRunsDto> for scarab_project::ReplaceWaitingRuns {
     }
 }
 
+/// Whether whoever started a Run, or reran it up to the gate, counts as an
+/// approver of it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SelfApprovalSettingDto {
+    /// They do, like any other approver.
+    #[default]
+    Allow,
+    /// Their approval does not count. A Run whose starter Scarab does not know
+    /// needs two different approvers.
+    Refuse,
+}
+
+impl From<scarab_project::SelfApproval> for SelfApprovalSettingDto {
+    fn from(m: scarab_project::SelfApproval) -> Self {
+        match m {
+            scarab_project::SelfApproval::Allow => Self::Allow,
+            scarab_project::SelfApproval::Refuse => Self::Refuse,
+        }
+    }
+}
+
+impl From<SelfApprovalSettingDto> for scarab_project::SelfApproval {
+    fn from(m: SelfApprovalSettingDto) -> Self {
+        match m {
+            SelfApprovalSettingDto::Allow => Self::Allow,
+            SelfApprovalSettingDto::Refuse => Self::Refuse,
+        }
+    }
+}
+
 /// An Environment's settings for its Environment approval gate: the `manual` gate that has a Step using the Environment's
 /// authority after it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -353,6 +384,9 @@ pub struct ApprovalGateRulesDto {
     /// `replace-waiting` concurrency group may replace a Run of this
     /// Environment that has not started deploying.
     pub replace_waiting_runs: ReplaceWaitingRunsDto,
+    /// `allow` (default) or `refuse`: whether whoever started a Run counts as
+    /// an approver of it.
+    pub self_approval: SelfApprovalSettingDto,
 }
 
 impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
@@ -363,6 +397,7 @@ impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
             required_approvals: r.required_approvals,
             max_approval_age_s: r.max_approval_age_s,
             replace_waiting_runs: r.replace_waiting_runs.into(),
+            self_approval: r.self_approval.into(),
         }
     }
 }

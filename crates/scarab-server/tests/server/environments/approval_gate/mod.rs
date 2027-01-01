@@ -18,6 +18,7 @@
 
 mod forge_teams;
 mod groups;
+mod self_approval;
 
 use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
@@ -108,6 +109,9 @@ struct Stack {
     /// Where the launch records its `step.admit` decisions.
     policies: Arc<scarab_testkit::InMemoryPolicies>,
     app: axum::Router,
+    /// Who the people are, for a test that links accounts; `None` compares
+    /// the names as they are.
+    identities: Option<Arc<dyn scarab_identity::IdentityStore>>,
     /// The snapshot oracle the scheduler resolves cache key files through;
     /// `None` turns every Cache off.
     snapshots: Option<Arc<FilesOracle>>,
@@ -181,6 +185,7 @@ impl Stack {
             exec: Arc::new(FakeExecutor::new()),
             policies: Arc::new(scarab_testkit::InMemoryPolicies::new()),
             app,
+            identities: None,
             snapshots: None,
             standing: None,
         }
@@ -204,6 +209,11 @@ impl Stack {
     }
 
     async fn dispatch(&self, yaml: &str) -> Result<RunId, DispatchError> {
+        self.dispatch_as("bob", yaml).await
+    }
+
+    /// [`dispatch`](Self::dispatch), started by `who`.
+    async fn dispatch_as(&self, who: &str, yaml: &str) -> Result<RunId, DispatchError> {
         dispatch_run(
             &FakeForge::new()
                 .with_file(".scarab/deploy.yaml", yaml)
@@ -214,7 +224,7 @@ impl Stack {
             self.db.as_ref(),
             self.clock.as_ref(),
             scarab_server::AdmissionPorts::governance(Some(self.governance.as_ref())),
-            "bob".into(),
+            who.into(),
             RepoRef {
                 owner: "acme".into(),
                 name: "web".into(),
@@ -278,6 +288,10 @@ impl Stack {
         .with_environment_governance(self.governance.clone())
         .with_policies(self.policies.clone())
         .with_clock(self.clock.clone());
+        let exec = match &self.identities {
+            Some(identities) => exec.with_identities(identities.clone()),
+            None => exec,
+        };
         match &self.standing {
             Some(st) => {
                 let exec = exec
@@ -358,6 +372,23 @@ impl Stack {
             .find(|s| s["id"] == step)
             .cloned()
             .unwrap_or_else(|| panic!("no step `{step}` in {body}"))
+    }
+
+    /// `step` of `run` as the Run page shows it to `who`, signed in by
+    /// [`sign_in_approvers`].
+    async fn step_dto_as(&self, run: &RunId, step: &str, who: &str) -> Value {
+        let session = session_of(self, who).await;
+        let req = Request::get(format!("/v1/runs/{}", run.0))
+            .header("authorization", format!("Bearer {session}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX);
+        let body: Value = serde_json::from_slice(&bytes.await.unwrap()).unwrap();
+        let steps = body["steps"].as_array().unwrap();
+        let found = steps.iter().find(|s| s["id"] == step);
+        found.expect("the step").clone()
     }
 
     /// The Config refusal of `step`'s only attempt.
@@ -902,6 +933,9 @@ async fn sign_in_with_teams(
     if let Some(teams) = &teams {
         state = state.with_forge_teams(teams.reads.clone());
     }
+    if let Some(identities) = &s.identities {
+        state = state.with_identities(identities.clone());
+    }
     s.app = router(state);
     s.standing = Some(Standing {
         rbac,
@@ -912,9 +946,8 @@ async fn sign_in_with_teams(
     });
 }
 
-/// `who` (signed in by [`sign_in_approvers`]) approves gate `approve` of
-/// `run` through the route.
-async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
+/// The session `who` (signed in by [`sign_in_approvers`]) gets.
+async fn session_of(s: &Stack, who: &str) -> String {
     let login = s
         .app
         .clone()
@@ -933,29 +966,39 @@ async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
         .await
         .unwrap();
     let session: Value = serde_json::from_slice(&bytes).unwrap();
+    session["session"].as_str().unwrap().to_string()
+}
+
+/// `who` (signed in by [`sign_in_approvers`]) approves gate `approve` of
+/// `run` through the route.
+async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
     let body = crate::common::approve_body(s.db.as_ref(), run, "approve").await;
-    let resp = s
-        .app
-        .clone()
-        .oneshot(
-            Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
-                .header("content-type", "application/json")
-                .header(
-                    "authorization",
-                    format!("Bearer {}", session["session"].as_str().unwrap()),
-                )
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
+    post_as(s, run, "gates/approve/approve", who, body.to_string()).await
+}
+
+/// `who` posts `body` to `action` of `run`.
+async fn post_as(
+    s: &Stack,
+    run: &RunId,
+    action: &str,
+    who: &str,
+    body: String,
+) -> (StatusCode, Value) {
+    let session = session_of(s, who).await;
+    let req = Request::post(format!("/v1/runs/{}/{action}", run.0))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {session}"))
+        .body(Body::from(body))
         .unwrap();
+    let resp = s.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
-    (status, body)
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX);
+    let bytes = bytes.await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())),
+    )
 }
 
 /// flow audit 0.14.0 L9, at an approval: with authentication on, ada and

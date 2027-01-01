@@ -50,18 +50,16 @@ pub(crate) struct GateResolveFacts {
     stored: Vec<StoredPolicy>,
 }
 
-/// The Principal who started `run`, as Run creation recorded it beside the
-/// trigger context: who dispatched it, or the Principal the forge account
-/// that triggered it is linked to. `None` when it named none, and for a Run
+/// The Principal who started the Run of trigger record `record`, as Run
+/// creation recorded it beside the trigger context: who dispatched it, or the
+/// Principal the forge account that triggered it is linked to. `None` when it named none, and for a Run
 /// created before it was recorded.
-pub(crate) async fn run_started_by(db: &dyn Db, run: &RunId) -> Result<Option<Named>, DbError> {
-    Ok(db.run_trigger_record(run).await?.and_then(|v| {
-        let p = &v["started_by"];
-        Some(Named {
-            id: p["id"].as_str()?.to_string(),
-            handle: p["handle"].as_str()?.to_string(),
-        })
-    }))
+pub(crate) fn started_by(record: &serde_json::Value) -> Option<Named> {
+    let p = &record["started_by"];
+    Some(Named {
+        id: p["id"].as_str()?.to_string(),
+        handle: p["handle"].as_str()?.to_string(),
+    })
 }
 
 /// Who asked for the latest Rerun in `events`, the one that began the
@@ -118,7 +116,8 @@ impl GateResolveFacts {
             )),
             Some((ir, spec)) => gate_of(ir, spec, approval_gate).map_err(|e| e.to_string()),
         };
-        let started_by = run_started_by(db, run).await?;
+        let record = db.run_trigger_record(run).await?;
+        let started_by = record.as_ref().and_then(started_by);
         let restarted_by = match latest_rerun_by(&db.events(run).await?) {
             Some(by) => {
                 let people = crate::base::people::People::lookup(identities, [by.as_str()]).await;

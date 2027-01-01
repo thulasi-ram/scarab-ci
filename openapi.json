@@ -13976,7 +13976,7 @@
           "Runs"
         ],
         "summary": "Approve a `manual` gate. The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).",
-        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. When its approvers name a forge team, the\nforge is asked who is in it first, unless it was under a minute ago; while\nit does not say, nobody's approval counts through the team. Approvals that\ncomplete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
+        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and so is whoever started or\nreran the Run where the Environment's `self_approval` is `refuse` (403\n`self_approval_refused`). The approvals a 202\nlists are the approvers' only. When its approvers name a forge team, the\nforge is asked who is in it first, unless it was under a minute ago; while\nit does not say, nobody's approval counts through the team. Approvals that\ncomplete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
         "operationId": "approve_gate",
         "parameters": [
           {
@@ -14023,7 +14023,7 @@
             "description": "a body without `attempt`, or with another key"
           },
           "403": {
-            "description": "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)",
+            "description": "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), started or reran the Run where the Environment does not count that (`self_approval_refused`, JSON; the same), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)",
             "content": {
               "application/json": {
                 "schema": {
@@ -16749,7 +16749,8 @@
         "required": [
           "missing_gate_mode",
           "max_approval_age_s",
-          "replace_waiting_runs"
+          "replace_waiting_runs",
+          "self_approval"
         ],
         "properties": {
           "added_gate_expiry_s": {
@@ -16783,6 +16784,10 @@
             "format": "int32",
             "description": "How many of the baseline's approvers must approve; absent = every\none. A Project overlay's approvers are each required as well.",
             "minimum": 0
+          },
+          "self_approval": {
+            "$ref": "#/components/schemas/SelfApprovalSettingDto",
+            "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it."
           }
         }
       },
@@ -26056,6 +26061,17 @@
             "format": "int32",
             "description": "How many of `approvers` must approve, 1 to their number, or more when\none of them is a group; omitted = every one.",
             "minimum": 0
+          },
+          "self_approval": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SelfApprovalSettingDto",
+                "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it. `refuse` → `allow` needs a step-up. Omitted keeps\nwhat is stored."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -27996,6 +28012,45 @@
           }
         }
       },
+      "SelfApprovalDto": {
+        "type": "object",
+        "description": "Whose approval a waiting Environment approval gate does not count, because\nthe Environment's `self_approval` is `refuse`.",
+        "required": [
+          "asked_by",
+          "you_asked",
+          "starter_unknown",
+          "nobody_left"
+        ],
+        "properties": {
+          "asked_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The handles of the people who started the Run or reran it up to this\ngate. Their approval does not count."
+          },
+          "nobody_left": {
+            "type": "boolean",
+            "description": "Everyone else on the approver list together is not enough: the gate\nwaits until an admin adds somebody, or it is rejected."
+          },
+          "starter_unknown": {
+            "type": "boolean",
+            "description": "Scarab does not know who started the Run, or a Run it follows: two\ndifferent people must approve, also where one is enough otherwise."
+          },
+          "you_asked": {
+            "type": "boolean",
+            "description": "Whoever reads this answer is one of them, by any account of theirs."
+          }
+        }
+      },
+      "SelfApprovalSettingDto": {
+        "type": "string",
+        "description": "Whether whoever started a Run, or reran it up to the gate, counts as an\napprover of it.",
+        "enum": [
+          "allow",
+          "refuse"
+        ]
+      },
       "ServiceAccountContactDto": {
         "allOf": [
           {
@@ -28891,6 +28946,17 @@
           "secrets_withheld": {
             "type": "boolean",
             "description": "This Step declares `secrets:` and gets none of them, because the Run\nis treated as code from a fork. Omitted when false. The same as a\n`withheld` entry of kind `secrets` and cause `fork_code`."
+          },
+          "self_approval": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SelfApprovalDto",
+                "description": "On a waiting Environment approval gate: whose approval does not count.\nAbsent where the Environment's `self_approval` is `allow`."
+              }
+            ]
           },
           "services": {
             "type": "array",

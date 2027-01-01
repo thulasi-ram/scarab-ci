@@ -298,7 +298,7 @@ impl PostgresDb {
         let readable: bool = sqlx::query_scalar(
             "SELECT count(*) = 3 FROM information_schema.columns
               WHERE table_schema = current_schema()
-                AND (table_name, column_name) IN (('org_environments', 'replace_waiting_runs'),
+                AND (table_name, column_name) IN (('org_environments', 'self_approval'),
                                                   ('forge_groups', 'path'),
                                                   ('policies', 'source_hash'))",
         )

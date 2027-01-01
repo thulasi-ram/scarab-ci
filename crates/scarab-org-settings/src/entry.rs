@@ -12,7 +12,7 @@ use scarab_policy::policy::Policy;
 use scarab_project::{
     normalize_display_name, ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, MissingGateMode,
-    NewEnvironmentProjectEligibility, OrgEnvironment, ReplaceWaitingRuns,
+    NewEnvironmentProjectEligibility, OrgEnvironment, ReplaceWaitingRuns, SelfApproval,
     DEFAULT_MAX_APPROVAL_AGE_S, ENVIRONMENT_ID_RANDOM_CHARS,
 };
 use serde::Deserialize;
@@ -214,6 +214,7 @@ struct RawApprovalGate {
     required_approvals: Option<u32>,
     max_approval_age_s: Option<u32>,
     replace_waiting_runs: Option<RawReplaceWaitingRuns>,
+    self_approval: Option<RawSelfApproval>,
 }
 
 #[derive(Deserialize)]
@@ -226,6 +227,13 @@ enum RawMissingGateMode {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RawReplaceWaitingRuns {
+    Allow,
+    Refuse,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawSelfApproval {
     Allow,
     Refuse,
 }
@@ -477,6 +485,10 @@ fn protection(
         replace_waiting_runs: match gate.replace_waiting_runs {
             None | Some(RawReplaceWaitingRuns::Allow) => ReplaceWaitingRuns::Allow,
             Some(RawReplaceWaitingRuns::Refuse) => ReplaceWaitingRuns::Refuse,
+        },
+        self_approval: match gate.self_approval {
+            None | Some(RawSelfApproval::Allow) => SelfApproval::Allow,
+            Some(RawSelfApproval::Refuse) => SelfApproval::Refuse,
         },
     };
     // Held to the count it would have with everyone found: a person counts

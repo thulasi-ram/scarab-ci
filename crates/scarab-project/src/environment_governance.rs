@@ -20,7 +20,7 @@ use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules, EnvironmentId,
     EnvironmentProjectEligibility, EnvironmentProtectionRules, GrantRequest, ImageGrant,
     NewEnvironmentProjectEligibility, NewOrgEnvironmentName, OrgEnvironment,
-    OrgEnvironmentDisplayName, OrgEnvironmentError,
+    OrgEnvironmentDisplayName, OrgEnvironmentError, SelfApproval,
 };
 
 /// What [`EnvironmentGovernanceStore::delete_environment_cascade`] deleted
@@ -251,6 +251,12 @@ impl EffectiveProtection {
         }
     }
 
+    /// Whether the approval of whoever asked for a Run does not count
+    /// (ADR 0112 §1).
+    pub fn refuses_self_approval(&self) -> bool {
+        self.approval_gate.self_approval == SelfApproval::Refuse
+    }
+
     /// The approver set an Environment approval gate's release is recorded
     /// with, and every launch compares against: the approvers, sorted, and
     /// how many of the baseline's are required.
@@ -264,9 +270,11 @@ impl EffectiveProtection {
     /// person named twice counts once. `None` with no approvers, and where
     /// the number depends on who approves: every entry must be met and one
     /// is a group, whose member may meet another entry too; or a count from
-    /// the baseline beside overlay approvers, who may be counted in it.
+    /// the baseline beside overlay approvers, who may be counted in it. Also
+    /// where whoever asks for the Run does not count: the number depends on
+    /// who that is.
     pub fn approvals_known_before_a_run(&self) -> Option<u32> {
-        if self.approvers.is_empty() {
+        if self.approvers.is_empty() || self.refuses_self_approval() {
             return None;
         }
         let has_group = self.approvers.iter().any(|a| names_a_group(a));

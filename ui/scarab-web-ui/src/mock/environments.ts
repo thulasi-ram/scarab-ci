@@ -63,6 +63,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
         added_gate_expiry_s: 86400,
         max_approval_age_s: 86400,
         replace_waiting_runs: "allow",
+        self_approval: "allow",
       },
     },
     eligibility: { all_projects: true, projects: [] },
@@ -136,10 +137,22 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
   },
 ];
 
-/** `?environments=none`: an org with no Environments yet. */
+/** `?environments=none`: an org with no Environments yet. `own-run`: in
+ *  production, whoever started a Run does not approve it. */
 export function setEnvironmentsScene(scene: string | null) {
   if (scene === "none") orgEnvironments.length = 0;
+  const gate = production()?.protection.approval_gate;
+  if (scene === "own-run" && gate) gate.self_approval = "refuse";
 }
+
+const production = () => orgEnvironments.find((e) => e.name === "production");
+
+/** What a waiting approval gate of a Run a.kim, the viewer, started in
+ *  production says of who may approve it. */
+export const ownRunInProduction = () =>
+  production()?.protection.approval_gate?.self_approval === "refuse"
+    ? { asked_by: ["a.kim"], you_asked: true, starter_unknown: false, nobody_left: false }
+    : undefined;
 
 /** `POST …/environments/{env}/approvers/confirm`: the person counts from now;
  *  `false` when the chart does not wait for them. */
@@ -209,6 +222,7 @@ export function effectiveOf(
       missing_gate_mode: "add" as const,
       max_approval_age_s: 86400,
       replace_waiting_runs: "allow" as const,
+      self_approval: "allow" as const,
     },
   };
 }

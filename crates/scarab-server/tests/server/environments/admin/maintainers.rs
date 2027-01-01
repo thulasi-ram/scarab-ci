@@ -145,6 +145,29 @@ async fn a_maintainer_confirms_every_change_of_the_rules() {
     let (st, b) = put_rules(&w, his, &bob).await;
     assert_step_up(st, &b, "action");
     assert_eq!(changes(&b), ["adds group `deployers`, which you are in"]);
+
+    // Who may approve their own Run, both ways.
+    let own = |setting: &str| {
+        Some(json!({
+            "approvers": ["ada"], "wait_timer_s": 60,
+            "approval_gate": { "self_approval": setting },
+        }))
+    };
+    let (st, b) = put_rules(&w, own("refuse"), &bob).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        changes(&b),
+        ["no longer lets the person who started a Run approve it"]
+    );
+    w.h.answer(&bob, &mut key, &b["challenge"]).await;
+    let (st, b) = put_rules(&w, own("refuse"), &bob).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let (st, b) = put_rules(&w, own("allow"), &bob).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        changes(&b),
+        ["lets the person who started a Run approve it"]
+    );
 }
 
 /// Bob confirms adding vic; amy adds rita before he sends it again. His body

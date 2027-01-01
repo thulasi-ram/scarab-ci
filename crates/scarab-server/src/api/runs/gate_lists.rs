@@ -39,6 +39,7 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -50,6 +51,7 @@ use utoipa::{IntoParams, ToSchema};
 use scarab_engine::{GateFailure, GateRunLabel, GateWait, RunId, StepId, TenantScope, Timestamp};
 use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
+use scarab_project::ApproverRules;
 
 use crate::api::runs::gates::is_environment_approval_gate;
 use crate::api::runs::read::gate_view::{
@@ -608,7 +610,7 @@ pub(crate) async fn list_waiting_gates(
         st.libraries.as_deref(),
         st.approvers(),
     );
-    let mut listed = Vec::new();
+    let mut candidates = Vec::new();
     for w in waits {
         if !access.writes(&w.label).await? {
             continue;
@@ -618,10 +620,13 @@ pub(crate) async fn list_waiting_gates(
         let deploy_run = w.label.environment.is_some();
         let approval_gate = deploy_run
             && is_environment_approval_gate(true, specs.spec(&st, &w.run, &w.step).await?);
-        if let Some(approvals) =
-            awaited_approvals(&st, &mut releases, &caller, &w, approval_gate).await?
-        {
-            listed.push((w, approvals));
+        candidates.extend(Candidate::of(&st, &mut releases, &caller, w, approval_gate).await?);
+    }
+    let person = &caller.principal.subject;
+    let mut listed = Vec::new();
+    for c in Candidate::told_who_asked(&st, candidates).await? {
+        if let Some(approvals) = c.awaited(&st, person).await? {
+            listed.push((c.wait, approvals));
         }
     }
     let key = |(w, _): &(GateWait, GateApprovalsDto)| wait_key(w);
@@ -676,51 +681,108 @@ pub(crate) async fn list_waiting_gates(
     }))
 }
 
-/// The approvals of `w`'s current wait and how many release it, when the
-/// wait waits on the caller's approval; `None` when it does not. The caller's
-/// person has write in the repository (checked before); what is left is the
-/// approve route's: a Step inlined from a yanked library version takes no
-/// approval, no gate of a Run whose Environment cannot be resolved releases
-/// (the gate is held: a reject on its Run's page is the way out), and the
-/// gate's [`ApprovalRule`] under the Environment's rules resolved now
-/// decides whom it waits on ([`ApprovalRule::waiting_on`]). One whose
-/// approvals are enough and that nothing releases waits on every approver
-/// ([`Awaits::Again`]), or it would be on nobody's list.
-async fn awaited_approvals(
-    st: &AppState,
-    releases: &mut GateReleaseChecks<'_>,
-    caller: &Caller,
-    w: &GateWait,
+/// An open wait that may wait on the caller's approval, with what decides it.
+struct Candidate {
+    wait: GateWait,
+    /// Who approved it so far, as ids.
+    given: Vec<String>,
     approval_gate: bool,
-) -> Result<Option<GateApprovalsDto>, ApiError> {
-    let ctx = match w.label.environment {
-        Some(_) => st.db.run_deploy_context(&w.run).await?,
-        None => None,
-    };
-    let Some(environment) = releases
-        .releasable(&w.label.org, ctx.as_ref(), &w.run, &w.step)
-        .await
-    else {
-        return Ok(None);
-    };
-    let given = people::canonical_ids(
-        st.identities.as_deref(),
-        &st.db.gate_wait_approvers(&w.run, &w.step).await?,
-    )
-    .await;
-    let rule = ApprovalRule::of(approval_gate, Some(environment.as_deref()));
-    let person = &caller.principal.subject;
-    let progress = match rule.waiting_on(&given, person) {
-        None => return Ok(None),
-        // The scheduler releases it when the timer runs out.
-        Some(Awaits::Again(_)) if wait_timer_runs(st, w).await? => return Ok(None),
-        Some(Awaits::Approval(progress) | Awaits::Again(progress)) => progress,
-    };
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    Ok(Some(GateApprovalsDto {
-        given: count(progress.counted),
-        needed: count(progress.needed),
-    }))
+    /// The Environment's rules, resolved now.
+    rules: Option<Arc<ApproverRules>>,
+}
+
+impl Candidate {
+    /// `w`, or `None` when nobody's approval releases it, or not the caller's
+    /// whoever asked for the Run. The caller's person has write in the
+    /// repository (checked before); what is left is the approve route's: a
+    /// Step inlined from a yanked library version takes no approval, and no
+    /// gate of a Run whose Environment cannot be resolved releases (the gate is
+    /// held: a reject on its Run's page is the way out).
+    async fn of(
+        st: &AppState,
+        releases: &mut GateReleaseChecks<'_>,
+        caller: &Caller,
+        w: GateWait,
+        approval_gate: bool,
+    ) -> Result<Option<Self>, ApiError> {
+        let ctx = match w.label.environment {
+            Some(_) => st.db.run_deploy_context(&w.run).await?,
+            None => None,
+        };
+        let Some(rules) = releases
+            .releasable(&w.label.org, ctx.as_ref(), &w.run, &w.step)
+            .await
+        else {
+            return Ok(None);
+        };
+        let given = st.db.gate_wait_approvers(&w.run, &w.step).await?;
+        let c = Self {
+            given: people::canonical_ids(st.identities.as_deref(), &given).await,
+            wait: w,
+            approval_gate,
+            rules,
+        };
+        // Who asked is read only for a person whose approval would count.
+        if let Some(rules) = c.leaves_out_who_asked() {
+            let anyone = rules.whoever_asked();
+            if anyone.has_approvers() && !anyone.counts_approval_of(&caller.principal.subject) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(c))
+    }
+
+    /// The rules, where they do not count whoever asked for the Run.
+    fn leaves_out_who_asked(&self) -> Option<&ApproverRules> {
+        self.rules
+            .as_deref()
+            .filter(|p| self.approval_gate && p.refuses_self_approval())
+    }
+
+    /// `candidates`, those whose Environment leaves out whoever asked for the Run
+    /// with who that is, all read together.
+    async fn told_who_asked(
+        st: &AppState,
+        mut candidates: Vec<Self>,
+    ) -> Result<Vec<Self>, ApiError> {
+        let untold: Vec<&mut Self> = candidates
+            .iter_mut()
+            .filter(|c| c.leaves_out_who_asked().is_some())
+            .collect();
+        let gates: Vec<(RunId, StepId)> = untold
+            .iter()
+            .map(|c| (c.wait.run.clone(), c.wait.step.clone()))
+            .collect();
+        for (c, asked) in untold.into_iter().zip(st.who_asked(&gates).await?) {
+            let rules = c.rules.take();
+            c.rules = rules.map(|r| Arc::new(ApproverRules::clone(&r).asked_by(asked)));
+        }
+        Ok(candidates)
+    }
+
+    /// The approvals of the wait and how many release it, when it waits on
+    /// `person`'s approval by the gate's [`ApprovalRule`]
+    /// ([`ApprovalRule::waiting_on`]); `None` when it does not. One whose
+    /// approvals are enough and that nothing releases waits on every approver
+    /// ([`Awaits::Again`]), or it would be on nobody's list.
+    async fn awaited(
+        &self,
+        st: &AppState,
+        person: &str,
+    ) -> Result<Option<GateApprovalsDto>, ApiError> {
+        let rule = ApprovalRule::of(self.approval_gate, Some(self.rules.as_deref()));
+        let progress = match rule.waiting_on(&self.given, person) {
+            None => return Ok(None),
+            // The scheduler releases it when the timer runs out.
+            Some(Awaits::Again(_)) if wait_timer_runs(st, &self.wait).await? => return Ok(None),
+            Some(Awaits::Approval(progress) | Awaits::Again(progress)) => progress,
+        };
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(Some(GateApprovalsDto {
+            given: count(progress.counted),
+            needed: count(progress.needed),
+        }))
+    }
 }
 
 /// Whether `w`'s approvals met the Environment's rules when one was given, so

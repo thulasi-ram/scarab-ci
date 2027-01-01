@@ -1078,6 +1078,48 @@ impl scarab_identity::IdentityStore for PostgresDb {
         Ok(rows.iter().map(principal_from_row).collect())
     }
 
+    async fn same_people(
+        &self,
+        refs: &[String],
+    ) -> Result<
+        std::collections::HashMap<String, Vec<scarab_identity::PrincipalRecord>>,
+        scarab_identity::IdentityError,
+    > {
+        let mut out = std::collections::HashMap::<String, Vec<_>>::new();
+        if refs.is_empty() {
+            return Ok(out);
+        }
+        // Up to the Principal each was folded into, then down to all folded
+        // into it. UNION drops a row it has, so a merge cycle ends.
+        let rows = sqlx::query(&format!(
+            "WITH RECURSIVE up(reference, member) AS (
+                 SELECT r.reference, p.id FROM unnest($1::TEXT[]) AS r(reference)
+                 JOIN principals p ON p.id = r.reference OR p.handle = r.reference
+                 UNION
+                 SELECT up.reference, p.merged_into FROM up
+                 JOIN principals p ON p.id = up.member
+                 WHERE p.merged_into IS NOT NULL
+             ), family(reference, member) AS (
+                 SELECT reference, member FROM up
+                 UNION
+                 SELECT family.reference, p.id FROM family
+                 JOIN principals p ON p.merged_into = family.member
+             )
+             SELECT family.reference, {PRINCIPAL_COLS}
+             FROM family JOIN principals ON principals.id = family.member
+             ORDER BY family.reference, merged_into IS NOT NULL, handle"
+        ))
+        .bind(refs)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        for r in &rows {
+            let person = out.entry(r.get("reference")).or_default();
+            person.push(principal_from_row(r));
+        }
+        Ok(out)
+    }
+
     async fn principal(
         &self,
         id: &str,

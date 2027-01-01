@@ -1277,6 +1277,51 @@ impl AppState {
         }
     }
 
+    /// `rules` for gate `step` of `run`: where they refuse self-approval, with
+    /// who asked for it (ADR 0112). Nothing is read where they allow it.
+    pub(crate) async fn for_whoever_asked(
+        &self,
+        rules: scarab_project::ApproverRules,
+        run: &scarab_engine::RunId,
+        step: &scarab_engine::StepId,
+    ) -> Result<scarab_project::ApproverRules, scarab_engine::DbError> {
+        if !rules.refuses_self_approval() {
+            return Ok(rules);
+        }
+        let gate = (run.clone(), step.clone());
+        let asked = self.who_asked(std::slice::from_ref(&gate)).await?;
+        Ok(asked.into_iter().fold(rules, |r, asked| r.asked_by(asked)))
+    }
+
+    /// Who asked for each of `gates`, in order, read together.
+    pub(crate) async fn who_asked(
+        &self,
+        gates: &[(scarab_engine::RunId, scarab_engine::StepId)],
+    ) -> Result<Vec<scarab_project::AskedBy>, scarab_engine::DbError> {
+        let identities = self.identities.as_deref();
+        crate::base::approvers::asked_by::asked_at_gates(self.db.as_ref(), identities, gates).await
+    }
+
+    /// [`for_whoever_asked`](Self::for_whoever_asked) with the Run's `events`
+    /// at hand, for rules that refuse self-approval.
+    pub(crate) async fn asked_in(
+        &self,
+        rules: scarab_project::ApproverRules,
+        run: &scarab_engine::RunId,
+        events: &[scarab_engine::EventKind],
+        step: &scarab_engine::StepId,
+    ) -> Result<scarab_project::ApproverRules, scarab_engine::DbError> {
+        let identities = self.identities.as_deref();
+        let asked = crate::base::approvers::asked_by::asked_at_gate(
+            self.db.as_ref(),
+            identities,
+            run,
+            events,
+            step,
+        );
+        Ok(rules.asked_by(asked.await?))
+    }
+
     /// The Principals `refs` (ids or handles, mixed) name, looked up once
     /// (ADR-0080 §3).
     pub(crate) async fn people<'a>(

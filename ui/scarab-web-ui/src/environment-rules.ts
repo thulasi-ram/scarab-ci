@@ -53,12 +53,14 @@ function typedDuration(raw: string): string {
 const plain = (text: string): Seg[] => [{ text }];
 
 function approversText(form: EnvironmentEditForm, entries: readonly Entry[]): RuleText {
-  if (entries.length === 0) return { value: plain("None") };
+  const others = form.gate.selfApproval === "refuse";
+  if (entries.length === 0) {
+    return { value: plain("None"), ...(others ? { note: "Whoever started a run can not approve it" } : {}) };
+  }
   const required = form.gate.requiredApprovals.trim();
-  return {
-    value: named(entries.map((e) => ({ text: e.name }))),
-    note: `${required === "" ? "All" : required} required · ${rosterHeading(entries)}`,
-  };
+  const note = [`${required === "" ? "All" : required} required`, rosterHeading(entries)];
+  if (others) note.push("not by whoever started the run");
+  return { value: named(entries.map((e) => ({ text: e.name }))), note: note.join(" · ") };
 }
 
 function refsText(form: EnvironmentEditForm): RuleText {
@@ -136,7 +138,10 @@ export function changedRules(stored: EnvironmentEditForm, form: EnvironmentEditF
   const b = [stored.baseline, form.baseline] as const;
   const g = [stored.gate, form.gate] as const;
   const same: Record<RuleKey, boolean> = {
-    approvers: sameNames(b[0].approvers, b[1].approvers) && sameNumber(g[0].requiredApprovals, g[1].requiredApprovals, null),
+    approvers:
+      sameNames(b[0].approvers, b[1].approvers) &&
+      sameNumber(g[0].requiredApprovals, g[1].requiredApprovals, null) &&
+      g[0].selfApproval === g[1].selfApproval,
     refs: sameNames(b[0].allowedRefs, b[1].allowedRefs),
     wait:
       b[0].requireReason === b[1].requireReason &&

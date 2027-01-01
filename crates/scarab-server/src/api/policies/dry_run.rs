@@ -353,6 +353,7 @@ fn test_event(
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
             check_lanes: Default::default(),
+            rerun_by: Vec::new(),
         },
     })
 }

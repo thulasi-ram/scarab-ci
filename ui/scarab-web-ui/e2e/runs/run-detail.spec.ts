@@ -204,6 +204,18 @@ test("an environment approval gate says so, names who added it, and its wait tim
   await expect(page.locator(".gate-env-line")).toContainText("Environment approval gate · added by Production (production)");
 });
 
+// Production does not count the approval of whoever started the run, and the
+// viewer started this one: the gate says so and offers only Reject.
+test("the viewer can not approve a run they started", async ({ page }) => {
+  await page.goto(`/acme/scarab/runs/${ENV_GATE_RUN_ID}?environments=own-run`);
+  const row = page
+    .locator(".rh-notices .gate-row")
+    .filter({ has: page.locator(".gate-step", { hasText: /^environment-approval$/ }) });
+  await expect(row).toContainText("You started or reran this run, so your approval does not count.");
+  await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "Reject" })).toBeEnabled();
+});
+
 // The header on a phone: one column, the pipeline shown, the actions after
 // the facts, and nothing past the right edge.
 test("on a phone the run header stacks and keeps the pipeline", async ({ page }) => {

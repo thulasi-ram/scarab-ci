@@ -21,7 +21,8 @@
 //!   Environment approval gate upstream has released, with the approver set
 //!   its release recorded unchanged, within the maximum approval age, and,
 //!   where the approvers name a member group, approved by people who still
-//!   meet the rules.
+//!   meet the rules. Where the Environment refuses self-approval (ADR 0112),
+//!   nobody who asked for the Run or for this launch is among them.
 //!   Any Step, authority or not, that no such gate admits gets no
 //!   credentials for its cloud identities: they are themselves authority
 //!   over the Environment's cloud roles. A cloud identity an org admin marked
@@ -34,7 +35,7 @@
 
 use scarab_pipeline::{GuardedOff, PipelineIr};
 use scarab_project::{
-    ApproverRules, DeployNeeds, EffectiveProtection, MissingGateMode, NoLongerMet,
+    ApproverRules, AskedBy, DeployNeeds, EffectiveProtection, MissingGateMode, NoLongerMet,
 };
 
 use crate::approval_gate as ag;
@@ -326,10 +327,14 @@ pub struct UpstreamGateFacts {
     /// has none).
     pub met: Option<(Vec<String>, Option<u32>)>,
     /// Whose approvals of the gate's last wait still count (ids), to ask
-    /// whether they still meet rules that name a member group. `None` leaves that unasked: a
-    /// Step that is already running keeps its credentials when its approver
-    /// leaves a group (ADR-0098 §5).
+    /// whether they still meet rules that name a member group or refuse
+    /// self-approval. `None` leaves that unasked: a Step that is already
+    /// running keeps its credentials when its approver leaves a group
+    /// (ADR-0098 §5) or asks for the Run.
     pub approvals: Option<Vec<String>>,
+    /// Who asked for the gate's wait and for this launch (ADR 0112 §2). Read
+    /// only where the Environment refuses self-approval.
+    pub asked: AskedBy,
     /// Why each other approval does not count, naming its approver.
     pub uncounted: Vec<String>,
 }
@@ -382,7 +387,10 @@ pub struct LaunchCheck {
 /// ref is still allowed and an Environment approval gate upstream of it has
 /// released, recorded the approver set the Environment has now, is no older
 /// than the maximum approval age, and was approved by people who still meet
-/// rules that name a member group. One such gate is enough; when none
+/// rules that name a member group or refuse self-approval. In an Environment
+/// with no approvers that refuses self-approval, a Step with no such gate
+/// launches, and one behind a released gate needs the approval of somebody who
+/// did not ask for it. One such gate is enough; when none
 /// qualifies, the refusal is the one for the gate latest in the Pipeline.
 /// External, timer and plugin gates are never approval gates, so a Step
 /// behind only those is refused whatever released them.
@@ -408,7 +416,16 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
     let ref_allowed = match needs {
         DeployNeeds::Approval { ref_allowed, .. } => ref_allowed,
         DeployNeeds::AllowedRef => false,
+        DeployNeeds::NotTheirOwn => true,
     };
+    let judges_gates = needs != DeployNeeds::NotTheirOwn || !f.approval_gates.is_empty();
+    if !judges_gates {
+        return LaunchCheck {
+            result: None,
+            refusal: None,
+            before_approval: false,
+        };
+    }
     let unqualified = refusal(f, needs);
     let before_approval = unqualified.is_some();
     // A Step the stored pipeline does not describe is refused, as the
@@ -485,6 +502,7 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
         // Asked last, below: an approval that does not count has its own
         // reason.
         approvals: None,
+        asked: AskedBy::default(),
         uncounted: Vec::new(),
     }];
     let launch = LaunchFacts {
@@ -496,15 +514,18 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
         approval_gates: &gates,
         now_ms: f.now_ms,
     };
-    refusal(launch, f.protection.deploy_needs(f.git_ref)?)
+    f.protection
+        .deploy_needs(f.git_ref)
+        .and_then(|needs| refusal(launch, needs))
         .or_else(|| timer_not_run_out(f))
         .or_else(|| approvals_no_longer_count(f))
         .or_else(|| members_changed(f.protection, f.environment, f.gate, f.counted, &[]))
 }
 
 /// The refusal when the people who approved `gate` no longer meet rules that
-/// name a member group: someone left the group, who is in it has not been
-/// read for too long, or an approval stopped counting, for the reasons in `uncounted`.
+/// name a member group or refuse self-approval: someone left the group, who is
+/// in it has not been read for too long, an approval stopped counting, for the
+/// reasons in `uncounted`, or somebody who approved also asked for the Run.
 fn members_changed(
     rules: &ApproverRules,
     environment: &str,
@@ -526,6 +547,12 @@ fn members_changed(
             "the approvals of Environment approval gate `{gate}` cannot be checked again: {}; \
              rerun the gate for a fresh approval",
             why.join("; ")
+        ),
+        NoLongerMet::Asked(lacks) => format!(
+            "environment `{environment}` does not count the approval of whoever asked for a \
+             Run, and without it Environment approval gate `{gate}` lacks: {}; rerun the gate, \
+             so that somebody else approves",
+            lacks.join("; ")
         ),
     })
 }
@@ -579,13 +606,14 @@ fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
 /// Why no approval gate upstream gives the Step what the deploy `needs`.
 fn refusal(f: LaunchFacts<'_>, needs: DeployNeeds) -> Option<String> {
     let (env, id) = (f.environment, f.step);
-    let DeployNeeds::Approval {
-        ref_allowed,
-        approver_set,
-        max_age_s,
-    } = needs
-    else {
-        return Some(ref_no_longer_allowed(f));
+    let (ref_allowed, approver_set, max_age_s) = match needs {
+        DeployNeeds::AllowedRef => return Some(ref_no_longer_allowed(f)),
+        DeployNeeds::NotTheirOwn => return own_approval(f),
+        DeployNeeds::Approval {
+            ref_allowed,
+            approver_set,
+            max_age_s,
+        } => (ref_allowed, approver_set, max_age_s),
     };
     if f.approval_gates.is_empty() {
         return Some(format!(
@@ -627,14 +655,38 @@ fn refusal(f: LaunchFacts<'_>, needs: DeployNeeds) -> Option<String> {
                         gate.gate
                     )
                 } else {
-                    let changed = gate.approvals.as_ref().and_then(|a| {
-                        members_changed(f.protection, env, &gate.gate, a, &gate.uncounted)
-                    });
-                    changed?
+                    approvals_changed(f, gate)?
                 }
             }
         };
         refusal.get_or_insert(why);
+    }
+    refusal
+}
+
+/// Why the approvals of `gate` do not meet the rules for this launch, where
+/// they are asked about ([`UpstreamGateFacts::approvals`]).
+fn approvals_changed(f: LaunchFacts<'_>, gate: &UpstreamGateFacts) -> Option<String> {
+    let approvals = gate.approvals.as_ref()?;
+    let rules = f.protection.clone().asked_by(gate.asked.clone());
+    members_changed(
+        &rules,
+        f.environment,
+        &gate.gate,
+        approvals,
+        &gate.uncounted,
+    )
+}
+
+/// The refusal of a launch into an Environment with no approvers that refuses
+/// self-approval: every gate in front of the Step was released by somebody who
+/// asked for it. One gate somebody else approved is enough.
+fn own_approval(f: LaunchFacts<'_>) -> Option<String> {
+    let mut refusal = None;
+    for gate in f.approval_gates.iter().rev() {
+        if gate.released_at.is_some() {
+            refusal.get_or_insert(approvals_changed(f, gate)?);
+        }
     }
     refusal
 }
@@ -849,6 +901,7 @@ steps:
             released_at,
             met: Some(recorded(&p)),
             approvals: None,
+            asked: AskedBy::default(),
             uncounted: vec![],
         };
         let check = |gates: &[UpstreamGateFacts]| {
@@ -926,6 +979,7 @@ steps:
                 released_at,
                 met: Some(met),
                 approvals: None,
+                asked: AskedBy::default(),
                 uncounted: vec![],
             }]
         };
@@ -1064,6 +1118,51 @@ steps:
         );
     }
 
+    /// Where self-approval is refused and there are no approvers, a Step with no
+    /// gate in front of it launches as before. Behind one, somebody who did not
+    /// ask must have approved one of them, and a Step that already runs
+    /// (`approvals: None`) is not asked.
+    /// Kills: an Environment nobody approves for made unusable by the setting,
+    /// and a running deploy that loses its credentials when it is turned on.
+    #[test]
+    fn with_no_approvers_only_a_gate_in_front_is_judged_by_who_asked() {
+        let mut p = protection(&[], false);
+        p.approval_gate.self_approval = scarab_project::SelfApproval::Refuse;
+        let p = people(&p);
+        let amy = AskedBy {
+            people: vec![scarab_project::Asker {
+                ids: ["amy".to_string()].into(),
+                shown: "amy".into(),
+            }],
+            unknown: false,
+        };
+        let gate = |by: Option<&str>| UpstreamGateFacts {
+            gate: "approve".into(),
+            released_at: Some(1_000),
+            met: None,
+            approvals: by.map(|b| vec![b.to_string()]),
+            asked: amy.clone(),
+            uncounted: vec![],
+        };
+        let refused = |gates: &[UpstreamGateFacts]| {
+            let launch = launch_recheck(LaunchFacts {
+                environment: "prod",
+                git_ref: "refs/heads/main",
+                protection: &p,
+                step: "deploy",
+                uses: Some(EnvironmentUse::NeedsApproval),
+                approval_gates: gates,
+                now_ms: 2_000,
+            });
+            launch.refusal.is_some()
+        };
+        assert!(!refused(&[]));
+        assert!(!refused(&[gate(Some("bob"))]));
+        assert!(!refused(&[gate(None)]));
+        assert!(!refused(&[gate(Some("bob")), gate(Some("amy"))]));
+        assert!(refused(&[gate(Some("amy"))]));
+    }
+
     /// ADR-0098 §5: at a launch and at the wait timer's release, people who
     /// approved through a member group must still be in it. A list of people
     /// is judged as before. A launch takes any gate upstream that passes, so
@@ -1095,6 +1194,7 @@ steps:
             released_at: Some(1_000),
             met: Some(recorded(p)),
             approvals: by.map(|b| vec![b.to_string()]),
+            asked: AskedBy::default(),
             uncounted: vec![],
         };
         let launch = |p: &ApproverRules, gates: &[UpstreamGateFacts]| {

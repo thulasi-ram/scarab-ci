@@ -179,6 +179,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
         EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
         ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility, ReplaceWaitingRuns,
+        SelfApproval,
     };
 
     let Some((tdb, db)) = migrated().await else {
@@ -197,7 +198,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
 
     // Baseline protection.
     // Every approval gate setting off its default, so each column is
-    // written and read back (migrations 0079, 0140).
+    // written and read back (migrations 0079, 0140, 0191).
     let strict = EnvironmentProtectionRules {
         approvers: vec!["amy".into(), "bob".into()],
         allowed_refs: vec!["refs/heads/main".into()],
@@ -209,6 +210,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             required_approvals: Some(1),
             max_approval_age_s: 600,
             replace_waiting_runs: ReplaceWaitingRuns::Refuse,
+            self_approval: SelfApproval::Refuse,
         },
     };
     let permissive = EnvironmentProtectionRules::default();

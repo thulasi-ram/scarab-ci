@@ -42,6 +42,7 @@ use scarab_engine::{Db, ExecError, InfraCondition, LaunchHold, StepRun, StepSpec
 use scarab_secrets::{SecretProvider, SecretScope};
 
 use crate::base::approvers::approval_standing::{ApproverStandingStores, RecordedApprovals};
+use crate::base::approvers::asked_by::{asked_at_gate, RecordedAsk};
 use crate::exec::cloud_identity::{NotAdmitted, Occasion};
 use crate::exec::library_identity;
 use crate::exec::withheld::{self, attempt_number};
@@ -341,8 +342,11 @@ async fn step_admit(
                 .iter()
                 .any(|a| scarab_identity::names_a_group(a))
         });
+    // Nor whether that approver asked for the Run (ADR 0112).
+    let asks_who_asked = use_of == AdmitDecision::Attempt
+        && governed.is_some_and(|(_, p)| p.refuses_self_approval());
     let ref_disallowed = governed.is_some_and(|(ctx, p)| !p.ref_allowed(&ctx.git_ref));
-    if !has_approvers && !ref_disallowed && stored.is_empty() {
+    if !has_approvers && !ref_disallowed && !asks_who_asked && stored.is_empty() {
         return Ok(StepAdmission::default());
     }
     let ir = stored_pipeline(db, &step.run).await?;
@@ -360,6 +364,13 @@ async fn step_admit(
                 db.events(&step.run)
                     .await
                     .map_err(|e| ExecError::Other(e.to_string()))?
+            };
+            let started = if asks_who_asked && !gates.is_empty() {
+                db.run_trigger_record(&step.run)
+                    .await
+                    .map_err(|e| ExecError::Other(e.to_string()))?
+            } else {
+                None
             };
             let mut facts = Vec::with_capacity(gates.len());
             for g in &gates {
@@ -379,14 +390,29 @@ async fn step_admit(
                     let counted = recorded.counted(&events, &gate, ctx).await;
                     let (counted, uncounted) = counted.map_err(ExecError::Other)?;
                     (Some(counted), uncounted)
+                } else if asks_who_asked {
+                    // As recorded: a list of people does not ask at a launch
+                    // whether each still holds Write.
+                    let given = scarab_engine::gate_approvers(&events, &gate);
+                    let given = crate::base::people::canonical_ids(identities, &given).await;
+                    (Some(given), Vec::new())
                 } else {
                     (None, Vec::new())
+                };
+                let asked = if asks_who_asked {
+                    RecordedAsk::at_gate(started.as_ref(), &events, &gate, Some(&step.step))
+                        .people(identities)
+                        .await
+                        .map_err(ExecError::Other)?
+                } else {
+                    scarab_project::AskedBy::default()
                 };
                 facts.push(UpstreamGateFacts {
                     gate: g.id.clone(),
                     released_at: scarab_engine::gate_released_at(&events, &gate).map(|t| t.0),
                     met,
                     approvals,
+                    asked,
                     uncounted,
                 });
             }
@@ -1137,6 +1163,13 @@ impl SecretInjectingExecutor {
             .rules(&ctx.org, &g.effective_protection(), &counted)
             .await
             .map_err(|e| ExecError::Other(format!("the approver groups: {e}")))?;
+        let protection = if protection.refuses_self_approval() {
+            let db = self.db.as_ref();
+            let asked = asked_at_gate(db, identities, &gate.run, &events, &gate.step);
+            protection.asked_by(asked.await.map_err(|e| other(&e))?)
+        } else {
+            protection
+        };
         let refusal = scarab_policy::environment_rules::release_recheck(
             scarab_policy::environment_rules::ReleaseFacts {
                 environment: &ctx.environment,
