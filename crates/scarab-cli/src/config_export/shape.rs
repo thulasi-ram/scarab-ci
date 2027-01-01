@@ -385,6 +385,7 @@ const APPROVAL_GATE: Shape = Shape {
         ("max_approval_age_s", "max_approval_age_s", As::Plain),
         ("added_gate_expiry_s", "added_gate_expiry_s", As::Plain),
         ("replace_waiting_runs", "replace_waiting_runs", As::Plain),
+        ("self_approval", "self_approval", As::Plain),
     ],
     leave: &[],
 };

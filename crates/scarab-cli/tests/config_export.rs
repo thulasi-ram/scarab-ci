@@ -627,6 +627,7 @@ async fn values_for_the_chart_put_back_change_nothing() {
                 "added_gate_expiry_s": 3600,
                 "max_approval_age_s": 7200,
                 "replace_waiting_runs": "refuse",
+                "self_approval": "refuse",
             },
         }),
     )

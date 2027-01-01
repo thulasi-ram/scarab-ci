@@ -440,7 +440,7 @@ pub(crate) async fn write_baseline(
              approvers = $3, allowed_refs = $4, wait_timer_s = $5, require_reason = $6,
              updated_at = $7, updated_by = $8, missing_gate_mode = $9,
              added_gate_expiry_s = $10, required_approvals = $11, max_approval_age_s = $12,
-             replace_waiting_runs = $13
+             replace_waiting_runs = $13, self_approval = $14
          WHERE org = $1 AND name = $2
          RETURNING {ORG_ENVIRONMENT_COLUMNS}"
     ))
@@ -457,6 +457,7 @@ pub(crate) async fn write_baseline(
     .bind(required_approvals)
     .bind(max_approval_age_s)
     .bind(gate.replace_waiting_runs.as_str())
+    .bind(gate.self_approval.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(org_environment_store_err)?

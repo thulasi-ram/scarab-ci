@@ -22,6 +22,7 @@ pub(crate) const ENVIRONMENT_PARTS: &[&str] = &[
     "/protection/approval_gate/required_approvals",
     "/protection/approval_gate/max_approval_age_s",
     "/protection/approval_gate/replace_waiting_runs",
+    "/protection/approval_gate/self_approval",
     "/privileges",
 ];
 
@@ -81,6 +82,7 @@ pub fn environment_settings(
                 "required_approvals": gate.required_approvals,
                 "max_approval_age_s": gate.max_approval_age_s,
                 "replace_waiting_runs": gate.replace_waiting_runs.as_str(),
+                "self_approval": gate.self_approval.as_str(),
             },
         },
         "privileges": privileges,
