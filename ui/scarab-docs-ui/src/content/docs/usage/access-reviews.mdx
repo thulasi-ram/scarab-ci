@@ -26,13 +26,13 @@ more. The rules are those for [someone who leaves the org on the forge](/scarab-
 its list, because an Environment with no approvers lets anyone with Writer approve. Their approval counts for nothing, so add another approver.
 
 If one of the lists cannot be changed, the person has no access anyway. Their page says **Not finished** and names the list; **Finish**
-tries again.
+tries again. A chart whose values still name the person puts them back on the list at each start, until you take them out of the values.
 
 What goes on:
 
 - **Service accounts**, also those the person made or answers for. Choose another contact on the service account's page.
 - **Runs** they started, and gates that released already. On a gate that still waits, their approval stops counting, and the gate says why.
-- **An open debug shell** and a log they are following, until they are closed. Both are checked when they open. To close a shell now, cancel its Step.
+- **An open debug shell** and a log they are following, for about 30 seconds more. Then the server sees that they have no access and closes them.
 
 While a person is removed, a sign-in is refused and recorded in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records)
 with the reason `access_removed`. Nobody can give them a role, name them as an approver, group member or maintainer, or link one of their
@@ -51,7 +51,8 @@ The only Owner of an org can be removed. Owners of the server still administer t
 
 **Removed people**, a view on the Members page that only owners see, lists everyone who was removed, by whom, and the lists that still name them. Open the
 person and choose **Restore**; it asks for a passkey. They can sign in again, with no role, no token and no passkey. Nothing comes back by
-itself, and a role that was taken from them is not given back by a re-sync of collaborators.
+itself. The next re-sync of collaborators gives them the roles the forge still has for them, except a role that an admin had taken from them
+in Scarab.
 
 ### With the API
 
@@ -68,7 +69,8 @@ restore as `person.restored`. Each org where a role or token ended has a `left_o
 ## When somebody leaves the GitHub org
 
 Scarab asks GitHub every 6 hours who is in each org, for every connection through a GitHub App, and takes away what the forge gave to
-somebody who left. An admin does nothing for that. [Who is a member](/scarab-ci/get-started/deploy-helm/#who-is-a-member) says what goes and what stays: a role that an
+somebody who left. A person the list leaves out is asked about by name first, and keeps everything if GitHub does not answer. Scarab asks up to 200 times
+each time, and goes on with the rest 6 hours later. An admin does nothing for that. [Who is a member](/scarab-ci/get-started/deploy-helm/#who-is-a-member) says what goes and what stays: a role that an
 admin gave in Scarab stays. The App needs the permission **Members: read**; without it the connection's page says that Scarab cannot tell who left.
 On Forgejo, and with a GitHub connection that uses a token, Scarab notices at the person's next sign-in only.
 
@@ -87,6 +89,9 @@ scarab access export --format json > access.json
 
 An API token belongs to one org, so it cannot read the list of every org. Each read is in the security log as `access_review.read`, because the
 list names everyone.
+
+JSON has at most 50,000 rows. Above that the answer is 413: ask for CSV, which has no limit, or for one org. A CSV download that breaks off is not
+whole. Each server makes two reviews at a time, and answers 503 to another one.
 
 `kind` says what a row is:
 

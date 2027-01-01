@@ -77,11 +77,11 @@ open their account page, link an account, register a passkey and sign out. A Run
 **Admins still learn who asked.** An org's "Signed in, no role" list comes from visits (252c7cf13). A refused visit by a signed-in browser
 session to an org Scarab knows is recorded the same way, and the answer does not change. Without that, the list would be empty for the people who need a role. At most one write for each person and org in 15 minutes on each replica, as today.
 
-**Who loses access at the upgrade.** The access review has a row `reads_without_role` for each person who
-opened an org in the last 90 days and holds no role in it, and for each person whose linked account last signed in during the last 90 days
-and who holds no role anywhere. The second kind covers people who use only the CLI, whose visits are not recorded. Until the access review is
-built, each org's "Signed in, no role" list answers the first kind.
-Access older than 90 days is not in the list. "Re-sync collaborators" on a repository gives roles from the forge in bulk.
+**Who loses access at the upgrade.** Each org's "Signed in, no role" list names the people who opened the org in the last 90 days and hold no
+role in it. People who use only the CLI make no visits; they are in the sign-in records. The access review says who reads now: under
+`everyone` it has a row `reads_without_role` for each person who has signed in, however long ago, and holds no role on all orgs or in the
+org asked about. Under `roles` nobody reads that way, so it has no such row. "Re-sync collaborators" on a repository gives roles from the
+forge in bulk.
 
 ### 2. Admin and Reader on all orgs
 
@@ -178,14 +178,14 @@ become empty. Then, in one transaction:
 1. mark the Principal as removed (`principals.removed_at`, `removed_by`);
 2. end their sessions, with the usual sign-out records;
 3. revoke their API tokens, tokens made for agents, and connected apps with the access tokens of those apps;
-4. delete their all-orgs role, their roles in every org and repository, and their passkeys. A revoked role stays recorded as revoked, so an
-   import after a restore does not give it back;
+4. delete their all-orgs role, their roles in every org and repository, and their passkeys. A role that an admin had revoked stays
+   recorded as revoked, so an import after a restore does not give it back. It does give the roles the forge still has for the person;
 5. write one install-wide security event with the counts.
 
 After that, for each org, the steps that run today when a person leaves an org on the forge (`LeftOrg`, a24559e54) take them off approver
 lists, member groups and maintainer lists. They keep their rules: the last approver of an Environment stays on the list, because an empty
 list would mean that no approval is needed, and the security log says so. Each org's log has the same `left_org.*` events, with "removed by an
-Owner" as the reason. If a step fails, the answer names the org, and pressing again does the rest. The list of removed people shows where a
+Owner" as the reason. If a step fails, the answer says that it is not finished and names the org, and pressing again does the rest. The list of removed people shows where a
 person is still named, read when the page opens. The person has no access from the first transaction on, whatever happens later.
 
 **Races.** The lookups of a session and of a token read `removed_at` in the query they already make and refuse. A sign-in that commits at
@@ -211,8 +211,9 @@ the one for Owners listed by email, which passes anyone when such an entry exist
 stays. Runs that the person started go on.
 
 **What stays.** Service accounts stay, as decided; one whose contact was removed shows the existing warning. A log that is open in the
-person's browser goes on until it is closed, and so does an open debug shell. Both are checked when opened, which is a limit today too.
-The docs tell the operator to cancel an open shell's Step.
+person's browser and an open debug shell end within about 30 seconds: while one is open, the server that holds it asks every 30 seconds
+whether the session or token it was opened with still allows it. That covers every replica, and a sign-out or a lost role as well. It costs
+one or two lookups by key for each open log or shell.
 
 ### 4. Every GitHub App host is asked who left
 
@@ -220,11 +221,15 @@ Scarab asks GitHub for the members of each org every 6 hours. Today it does so o
 every GitHub host that has a connection through a GitHub App, with no threshold and no setting. The check at sign-in on hosts with few
 connections stays, so a new member is known at once. The existing guards stay: an empty answer changes nothing, and a rate limit ends the pass.
 
+GitHub pages its list by position, so a person can fall between two pages when others leave while it is read. Before anything is taken
+from a person the list leaves out, GitHub is asked about them by name. They lose it only when the answer is that they are no member; an error
+keeps them until the next pass. A pass asks at most 200 times, and the next one goes on.
+
 The first pass after the upgrade takes roles, tokens and approver entries from people who left long ago, and nothing restores them. That is
 what the listing is for. The release notes say so.
 
 Forgejo, and GitHub connections with a token, are still checked at sign-in only. The App needs the permission Members: read. Without it the
-org's page and the log say that Scarab cannot tell who left.
+connection's page and the log say that Scarab cannot tell who left.
 
 ### 5. One export for an access review
 
@@ -238,6 +243,10 @@ linked accounts, last sign-in, removed or not, org, repository, environment, rol
 empty cell means that Scarab does not store it. The time a role was given is not stored in `rbac_bindings`; the security log has it. An
 owners entry that nobody has signed in with is a row with the entry as written. A forge team in an approver group is listed with its last
 known members and the time they were read.
+
+The review is read from the database 1,000 rows at a time, and the CSV is sent as it is read, so its size is not limited by the server's
+memory. JSON is made whole and has at most 50,000 rows; above that the answer is 413 and says to ask for CSV or for one org. A server makes
+two reviews at a time, since each holds a database connection.
 
 The server writes both formats; the CLI prints what it gets. A row of a removed person is marked as removed. The CSV quotes every cell. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, because a person chooses
 their own display name and a spreadsheet would run it as a formula. JSON has the values as they are. Both are sent as attachments with
@@ -268,7 +277,7 @@ There is no idle limit, and no session longer than 24 hours.
 | All-orgs role | no extra query; one primary key lookup inside the query that reads roles. For lists, that query also returns the orgs, for a person who holds the role | |
 | Removal | no extra query; one column of a row found by primary key | one transaction of some tens of rows for each removal |
 | Listing | none | about one GitHub call for 100 members of each org every 6 hours, one replica; for 5 orgs, 5 to 20 short queries |
-| Export | none | about 10 queries for each org, when asked |
+| Export | none | about 10 queries, and one more for each 1,000 rows, when asked |
 
 Migrations: one new table and two nullable columns on `principals`. Adding them takes the exclusive lock on `principals` for a moment, with no
 rewrite and `lock_timeout = '5s'`. No index is built on an existing table.

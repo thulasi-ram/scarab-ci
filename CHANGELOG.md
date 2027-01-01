@@ -32,7 +32,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
   [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
 - **People who left a GitHub org long ago lose what the forge gave them within about six hours of the upgrade.** Scarab now asks GitHub
-  every 6 hours who is in each org, also on a host with 5 or fewer org connections, where it asked only when a person signed in. Somebody
+  every 6 hours who is in each org, and about each person who is missing by name, also on a host with 5 or fewer org connections, where it asked only when a person signed in. Somebody
   who is no longer in the org loses the roles a re-sync gave them there, their API tokens for the org and their places on approver lists
   and in groups. Roles an admin gave stay. Nothing gives these back by itself. The org's security events list each one.
   [Who is a member](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#who-is-a-member).
@@ -45,7 +45,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Remove a person everywhere.** When somebody leaves, an owner of the server ends their access in one step, with a passkey: sessions, API
   tokens, connected apps, passkeys and roles in every org, and then their places on approver lists and in groups. They cannot sign in
-  until an owner restores them. Service accounts go on.
+  until an owner restores them. An open debug shell or followed log closes within about 30 seconds, as it now does after a sign-out or a
+  lost role too. Service accounts go on.
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
 - **List who has access.** **Download access review** on the Members page, or `scarab access export`, gives one row for each role,
   approver, group member, token, connected app and service account of an org, or of the whole server, as CSV or JSON.

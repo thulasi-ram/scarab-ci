@@ -584,7 +584,8 @@ the column and the switch are not shown.
 
 Every 6 hours one server replica lists the members of each GitHub org with the org's installation
 token (`GET /orgs/{org}/members`, the same **Members: read** permission) and replaces the org's
-rows from the list, so someone who left drops off without signing in again. Without that permission Scarab
+rows from the list, so someone who left drops off without signing in again. It first asks GitHub about each person the list
+leaves out, up to 200 times, and keeps those GitHub does not say are gone. Without that permission Scarab
 cannot tell who left: the log has a warning at each listing, and the connection's page says so.
 When a GitHub host has more than 5 org connections, sign-in does not ask about each org, and the
 listing is the only check. Someone with no row
