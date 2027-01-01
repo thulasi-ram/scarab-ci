@@ -99,6 +99,7 @@ export const EVENT_KINDS: readonly string[] = [
   "forge_group.members_changed",
   "plugin_address.set",
   "plugin_address.stopped",
+  "sign_in_reads.roles",
   "chart_item.applied",
   "chart_item.taken_over",
   "chart_item.released",
@@ -150,6 +151,7 @@ const KIND_LABELS: Record<string, string> = {
   "forge_group.members_changed": "Members of a forge team changed",
   "plugin_address.set": "Plugin address set or moved",
   "plugin_address.stopped": "Plugin address no longer used",
+  "sign_in_reads.roles": "Reading now needs a role",
   "chart_item.applied": "Set by the Helm chart",
   "chart_item.taken_over": "Taken over by the Helm chart",
   "chart_item.released": "No longer in the Helm chart",
@@ -185,7 +187,8 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
 
 /** Who did something, for a page: a person's handle as it is, and the Helm
  *  chart by its name. */
-export const actorName = (actor: string) => (actor === "server:chart" ? "Helm chart" : actor);
+export const actorName = (actor: string) =>
+  actor === "server:chart" ? "Helm chart" : actor === "server:config" ? "Server configuration" : actor;
 
 const TOKEN_CALLERS = [
   ["api_token:", "API token"],
@@ -199,7 +202,7 @@ export function callerLabel(caller: string): string {
   if (caller === "session:bearer") return "CLI session";
   if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
   if (caller === "server:forge_membership") return "forge membership check";
-  if (caller === "server:chart") return "server start";
+  if (caller === "server:chart" || caller === "server:config") return "server start";
   if (caller === "server:identity_link") return "account link";
   for (const [prefix, holder] of TOKEN_CALLERS) {
     if (caller.startsWith(prefix)) return `${holder} ${caller.slice(prefix.length)}`;

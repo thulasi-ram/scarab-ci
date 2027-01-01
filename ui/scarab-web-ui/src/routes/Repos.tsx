@@ -5,7 +5,8 @@
 // status cards kept in this browser (src/visited.ts), each card with a
 // pass/fail bar strip of its last runs; (3) the full repo list,
 // most-recently-active first, with a search for orgs with many repos. The star
-// on a card or a list row pins and unpins.
+// on a card or a list row pins and unpins. Someone who holds no role sees whom
+// to ask for one instead.
 import { For, Show, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import { A } from "@solidjs/router";
 import { listProjects, listRepoRuns, type Project } from "../api/client";
@@ -19,6 +20,7 @@ import RunBars from "../components/RunBars";
 import AsciiScene from "../components/AsciiScene";
 import dungroller from "../../../brand/ascii/generated/dungroller-bare.json";
 import GateInbox from "../components/GateInbox";
+import NoAccess from "../components/NoAccess";
 import { HomeCrumb } from "../components/PageCrumbs";
 
 // The empty repo list: where repositories come from. An org admin enables
@@ -212,75 +214,78 @@ export default function Repos() {
             first block at the height of the tabs on the other pages. */}
         <div class="page-toolbar" />
 
-        {/* ── Waiting on you: the gates waiting for a decision, and the
-            gates rejected in the last 7 days. It polls on its own, so the
-            repo list's loading never hides it. ── */}
-        <GateInbox />
+        {/* Someone with no role anywhere has nothing below to read. */}
+        <Show when={!me()?.no_role} fallback={<NoAccess refused={{ kind: "nothing" }} />}>
+          {/* ── Waiting on you: the gates waiting for a decision, and the
+              gates rejected in the last 7 days. It polls on its own, so the
+              repo list's loading never hides it. ── */}
+          <GateInbox />
 
-        <Show when={projects.error}>
-          <p class="error">Could not load repositories. Is the server up?</p>
-        </Show>
+          <Show when={projects.error}>
+            <p class="error">Could not load repositories. Is the server up?</p>
+          </Show>
 
-        <Show when={!projects.loading} fallback={<p class="empty">loading…</p>}>
-          {/* ── Pinned, then recently visited (status cards) ─────────────────── */}
-          <CardRow label="Pinned" repos={pinned()} isPinned={isPinned} onTogglePin={onTogglePin} />
-          <CardRow
-            label={usingFallback() ? "Most active" : "Recently visited"}
-            repos={cards()}
-            isPinned={isPinned}
-            onTogglePin={onTogglePin}
-          />
+          <Show when={!projects.loading} fallback={<p class="empty">loading…</p>}>
+            {/* ── Pinned, then recently visited (status cards) ─────────────────── */}
+            <CardRow label="Pinned" repos={pinned()} isPinned={isPinned} onTogglePin={onTogglePin} />
+            <CardRow
+              label={usingFallback() ? "Most active" : "Recently visited"}
+              repos={cards()}
+              isPinned={isPinned}
+              onTogglePin={onTogglePin}
+            />
 
-          {/* ── All repos (recency-sorted, searchable) ───────────────────────── */}
-          <div class="dash-label repos-label">
-            Repos <span class="count">· {projects()?.length ?? 0}</span>
-            <Show when={(projects()?.length ?? 0) > 6}>
-              <div class="repo-search">
-                <Icon icon="search" size={13} />
-                <input
-                  type="text"
-                  placeholder="Filter repos…"
-                  value={query()}
-                  onInput={(e) => setQuery(e.currentTarget.value)}
-                />
+            {/* ── All repos (recency-sorted, searchable) ───────────────────────── */}
+            <div class="dash-label repos-label">
+              Repos <span class="count">· {projects()?.length ?? 0}</span>
+              <Show when={(projects()?.length ?? 0) > 6}>
+                <div class="repo-search">
+                  <Icon icon="search" size={13} />
+                  <input
+                    type="text"
+                    placeholder="Filter repos…"
+                    value={query()}
+                    onInput={(e) => setQuery(e.currentTarget.value)}
+                  />
+                </div>
+              </Show>
+            </div>
+            <Show
+              when={filtered().length > 0}
+              fallback={<p class="empty">{query() ? "No repos match." : <NoRepos />}</p>}
+            >
+              <div class="repo-list">
+                <For each={filtered()}>
+                  {(p) => (
+                    <div class="repo-item">
+                      <A href={`/${p.org}/${p.project}`} class="repo-row">
+                        <Icon icon="git-branch" size={14} class="rr-ico" />
+                        <span class="repo-name">
+                          <span class="repo-org">{p.org} /</span> {p.project}
+                        </span>
+                        {/* The forge repo the project is bound to; only worth a
+                            second line when it is not named like the project. */}
+                        <Show
+                          when={
+                            `${p.owner}/${p.name}`.toLowerCase() !==
+                            `${p.org}/${p.project}`.toLowerCase()
+                          }
+                        >
+                          <span class="rr-coord mono">
+                            {p.owner}/{p.name}
+                          </span>
+                        </Show>
+                        <span class="rr-when mono">
+                          {p.last_run_at ? relTime(p.last_run_at) : "never run"}
+                        </span>
+                        <Icon icon="chevron-right" size={15} class="repo-go" />
+                      </A>
+                      <PinStar p={p} pinned={isPinned(p)} onToggle={onTogglePin} />
+                    </div>
+                  )}
+                </For>
               </div>
             </Show>
-          </div>
-          <Show
-            when={filtered().length > 0}
-            fallback={<p class="empty">{query() ? "No repos match." : <NoRepos />}</p>}
-          >
-            <div class="repo-list">
-              <For each={filtered()}>
-                {(p) => (
-                  <div class="repo-item">
-                    <A href={`/${p.org}/${p.project}`} class="repo-row">
-                      <Icon icon="git-branch" size={14} class="rr-ico" />
-                      <span class="repo-name">
-                        <span class="repo-org">{p.org} /</span> {p.project}
-                      </span>
-                      {/* The forge repo the project is bound to; only worth a
-                          second line when it is not named like the project. */}
-                      <Show
-                        when={
-                          `${p.owner}/${p.name}`.toLowerCase() !==
-                          `${p.org}/${p.project}`.toLowerCase()
-                        }
-                      >
-                        <span class="rr-coord mono">
-                          {p.owner}/{p.name}
-                        </span>
-                      </Show>
-                      <span class="rr-when mono">
-                        {p.last_run_at ? relTime(p.last_run_at) : "never run"}
-                      </span>
-                      <Icon icon="chevron-right" size={15} class="repo-go" />
-                    </A>
-                    <PinStar p={p} pinned={isPinned(p)} onToggle={onTogglePin} />
-                  </div>
-                )}
-              </For>
-            </div>
           </Show>
         </Show>
       </section>

@@ -21,6 +21,7 @@ export const me = {
   roles: ["Owner"],
   can_administer: true,
   global_admin: true,
+  no_role: false,
   admin_orgs: ["acme", "globex"],
   maintained_environments: [] as { org: string; environment: string }[],
   token_mint_orgs: ["acme"],
@@ -67,8 +68,17 @@ export const bindings: MockBinding[] = [
   { id: pid("okta:s.patel@acme.example"), handle: "okta:s.patel@acme.example", role: "viewer", project: "", display_name: "Sam Patel", claimed: true, origin: "native" },
 ];
 /** `?org_role=admin`: the caller is an admin of acme and nothing on the whole
- *  server, Morgan owns acme, and Jordan owns its `scarab` repository. */
+ *  server, Morgan owns acme, and Jordan owns its `scarab` repository.
+ *  `?org_role=none`: the caller holds no role anywhere. */
 export function setOrgRoleScene(scene: string | null) {
+  if (scene === "none") {
+    me.roles = [];
+    me.can_administer = false;
+    me.global_admin = false;
+    me.no_role = true;
+    me.admin_orgs = [];
+    me.token_mint_orgs = [];
+  }
   if (scene !== "admin") return;
   me.roles = [];
   me.global_admin = false;
@@ -258,6 +268,9 @@ const forgeAccountsOf = (id: string) =>
     (i) => i.provider === "default",
   );
 
+/** The roles held on all orgs, by person: none until the page gives one. */
+export const allOrgsRoles = new Map<string, string>();
+
 /** `GET /v1/orgs/{org}/members`: one row per person who holds a role, plus
  * the forge's members of the org, by handle. */
 export function orgMembers(org: string): OrgMember[] {
@@ -272,6 +285,7 @@ export function orgMembers(org: string): OrgMember[] {
         display_name: who?.display_name ?? null,
         claimed: who?.claimed ?? true,
         org_role: null,
+        all_orgs_role: allOrgsRoles.get(id) ?? null,
         repositories: [],
         via: [],
         forge_accounts: forgeAccountsOf(id),
@@ -286,6 +300,7 @@ export function orgMembers(org: string): OrgMember[] {
     if (!b.project) r.org_role = b.role;
     else if (!r.repositories.includes(b.project)) r.repositories.push(b.project);
   }
+  for (const id of allOrgsRoles.keys()) row(id, "all_orgs_role");
   for (const m of forgeMembers[org] ?? []) row(m.id, "forge_membership").seen_at = m.seenAt;
   return [...rows.values()].sort((a, b) => a.handle.localeCompare(b.handle));
 }

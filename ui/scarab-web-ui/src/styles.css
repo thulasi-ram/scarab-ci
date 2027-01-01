@@ -4267,6 +4267,12 @@ button.rh-lane:focus-visible { outline: 2px solid var(--emerald); outline-offset
    in with no role, and the filter beside it, above the table. */
 .mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; }
 /* A member's org role: the dropdown and the button that grants it. */
+/* What a page shows to someone who may not read it, with their handle to pass
+   on. */
+.no-access { padding: 18px 20px; }
+.no-access > p { margin: 8px 0 0; max-width: 70ch; }
+.no-access-title { margin: 0; font: var(--t-label); color: var(--soft-white); }
+.no-access-handle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .mem-role { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mem-role .f-sel { width: 160px; }
 .mem-switch {

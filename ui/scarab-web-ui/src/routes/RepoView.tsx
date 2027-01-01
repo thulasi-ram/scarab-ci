@@ -50,6 +50,7 @@ import {
   type RefusedRun,
   listSchedules,
   type Schedule,
+  isForbidden,
 } from "../api/client";
 import { relTime, absTime, untilTime, duration } from "../fmt";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
@@ -90,6 +91,7 @@ import SearchSelect, { type SelectOption } from "../components/SearchSelect";
 import RepoEnvironments from "../components/RepoEnvironments";
 import RepoSettings from "../components/RepoSettings";
 import Doodle from "../components/Doodle";
+import NoAccess from "../components/NoAccess";
 import AsciiScene from "../components/AsciiScene";
 import {
   filterChips,
@@ -114,7 +116,14 @@ import Pill from "../components/Pill";
 
 /** One loaded list and when: `items` is null until a load succeeds, and
  *  a failed poll keeps the last items of the same request (`key`). */
-type Feed<T> = { key: string; items: T[] | null; at: number | null; failedAt: number | null };
+type Feed<T> = {
+  key: string;
+  items: T[] | null;
+  at: number | null;
+  failedAt: number | null;
+  /** The server refused it: the person may not read this repository. */
+  refused?: boolean;
+};
 /** A row of the list: a Run, or a trigger that was refused. */
 type Row = RunListRow<RunSummary, RefusedRun>;
 /** One entry of the flattened list: a day header, a row, a strip of
@@ -255,7 +264,8 @@ export default function RepoView() {
       try {
         const items = await listRepoRuns(k.org, k.repo, RUNS_LIMIT, runListFilter(k.env, k.deploys));
         return { key, items, at: Date.now(), failedAt: null };
-      } catch {
+      } catch (e) {
+        if (isForbidden(e)) return { key, items: null, at: null, failedAt: null, refused: true };
         const prev = info.value?.key === key ? info.value : null;
         return { key, items: prev?.items ?? null, at: prev?.at ?? null, failedAt: Date.now() };
       }
@@ -488,6 +498,9 @@ export default function RepoView() {
   // show, never ran, no match, or the list.
   const failedAt = () => current()?.failedAt ?? null;
   const loadedAt = () => current()?.at ?? null;
+  // The server refused the Runs: then no tab of the repository can be read.
+  const noAccess = () => current()?.refused === true;
+  const shown = (t: RepoTab) => tab() === t && !noAccess();
   const loading = () => rows() === null && !failedAt();
   const neverRan = () =>
     (rows() ?? []).length === 0 && refused().length === 0 && !envFilter() && !deploysOnly();
@@ -551,8 +564,12 @@ export default function RepoView() {
         </For>
       </div>
 
+      <Show when={noAccess()}>
+        <NoAccess refused={{ kind: "repo", org: org(), repo: repo() }} />
+      </Show>
+
       {/* ---- Runs ---- */}
-      <Show when={tab() === "runs"}>
+      <Show when={shown("runs")}>
         <div class="rl-bar">
           <div class="rl-segs" role="group" aria-label="Status">
             <For each={SEGMENTS}>
@@ -797,17 +814,17 @@ export default function RepoView() {
       </Show>
 
       {/* ---- Schedules ---- */}
-      <Show when={tab() === "schedules"}>
+      <Show when={shown("schedules")}>
         <RepoSchedules org={org()} repo={repo()} />
       </Show>
 
       {/* ---- Environments ---- */}
-      <Show when={tab() === "environments"}>
+      <Show when={shown("environments")}>
         <RepoEnvironments org={org()} repo={repo()} />
       </Show>
 
       {/* ---- Settings ---- */}
-      <Show when={tab() === "settings"}>
+      <Show when={shown("settings")}>
         <RepoSettings
           org={org()}
           repo={repo()}

@@ -9,12 +9,13 @@
 // it is changed next to the forge re-sync that seeds them. Someone with no
 // role gets the same page, with Grant role. The roles offered go up to the
 // viewer's own; a role above it is shown and cannot be changed here. A global
-// administrator can also sign the person out everywhere; for oneself that is
-// on Account › Security.
+// administrator can also sign the person out everywhere (for oneself that is
+// on Account › Security), and give or take a role on all orgs; an org admin
+// sees that role and cannot change it.
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { endSessionsOf, getMember, grantRole, revokeRole } from "../api/client";
-import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, roleName, type MemberRow } from "../identities";
+import { endSessionsOf, getMember, giveAllOrgsRole, grantRole, revokeRole, takeAllOrgsRole } from "../api/client";
+import { ALL_ORGS_ROLES, grantableRoles, memberRepoRoles, memberRows, repoAccessHref, roleName, type MemberRow } from "../identities";
 import { sessionsEnded } from "../security";
 import { me } from "../session";
 import { decodeParam, orgHref } from "../settings-nav";
@@ -49,16 +50,15 @@ function Manage(props: { org: string; id: string }) {
   const row = (): MemberRow | undefined => {
     const m = member();
     if (!m) return undefined;
-    return (
-      memberRows(bindings())[0] ?? {
-        id: m.id,
-        handle: m.handle,
-        display: m.display_name || m.handle,
-        pending: m.claimed === false,
-        orgRole: null,
-        repos: [],
-      }
-    );
+    const held = memberRows(bindings())[0] ?? {
+      id: m.id,
+      handle: m.handle,
+      display: m.display_name || m.handle,
+      pending: m.claimed === false,
+      orgRole: null,
+      repos: [],
+    };
+    return { ...held, allOrgsRole: m.all_orgs_role };
   };
   // The viewer's own roles in the org, which cap the ones they may give.
   const [own, { refetch: refetchOwn }] = createResource(
@@ -70,6 +70,7 @@ function Manage(props: { org: string; id: string }) {
     grantableRoles([
       ...(me()?.roles ?? []),
       ...(own()?.bindings ?? []).filter((b) => !b.project).map((b) => b.role),
+      own()?.all_orgs_role,
     ]);
 
   return (
@@ -237,6 +238,9 @@ function Member(props: {
               <p class="error">{error()}</p>
             </Show>
           </DetailRow>
+          <Show when={r().allOrgsRole || (me()?.global_admin && !r().pending)}>
+            <AllOrgsRole row={r()} onChanged={props.onChanged} />
+          </Show>
         </DetailRows>
       </div>
 
@@ -298,15 +302,98 @@ function Member(props: {
           busyLabel="Revoking role…"
           onConfirm={async () => {
             await revokeRole(props.org, r().id);
-            // With no repository role left they are no longer a member: back
-            // to the list.
-            if (props.repos.length === 0) nav(orgHref(props.org, "members"));
+            // With no other role left they are no longer a member: back to
+            // the list.
+            if (props.repos.length === 0 && !r().allOrgsRole) nav(orgHref(props.org, "members"));
             else {
               setNotice(`${r().display} no longer holds an org role in ${props.org}.`);
               await props.onChanged();
             }
           }}
           onClose={() => setRevoking(false)}
+        />
+      </Show>
+    </>
+  );
+}
+
+/** The role the person holds on all orgs: an owner of the server gives,
+ *  changes and takes it here, and an org admin reads it. */
+function AllOrgsRole(props: { row: MemberRow; onChanged: () => unknown }) {
+  const r = () => props.row;
+  const held = () => r().allOrgsRole ?? null;
+  const mayChange = () => me()?.global_admin === true;
+  const [role, setRole] = createSignal(held() ?? ALL_ORGS_ROLES[0]!);
+  const [error, setError] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const [taking, setTaking] = createSignal(false);
+
+  const giving = useAction(async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      await giveAllOrgsRole(r().id, role());
+      setNotice(`${r().display} is ${roleName(role())} on all orgs.`);
+      await props.onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The server refused the role.");
+    }
+  });
+
+  return (
+    <>
+      <DetailRow
+        label="Role on all orgs"
+        note={held() ? "Every org on this server, and each one added later" : "None"}
+        locked={!mayChange()}
+        why="Only an owner of this server can change or take this role."
+        action={
+          held() && mayChange() ? (
+            <button class="btn btn-danger btn-sm" disabled={giving.busy()} onClick={() => setTaking(true)}>
+              Take away
+            </button>
+          ) : undefined
+        }
+      >
+        <Show when={mayChange()} fallback={roleName(held() ?? "")}>
+          <div class="mem-role">
+            <Select aria-label="Role on all orgs" value={role()} onValue={setRole}>
+              <For each={ALL_ORGS_ROLES}>{(x) => <option value={x}>{roleName(x)}</option>}</For>
+            </Select>
+            <BusyButton
+              class="btn btn-primary btn-sm"
+              busy={giving.busy()}
+              busyLabel={held() ? "Changing role…" : "Giving role…"}
+              disabled={role() === held()}
+              onClick={() => void giving.run()}
+            >
+              {held() ? "Change role" : "Give role"}
+            </BusyButton>
+          </div>
+        </Show>
+        <Show when={notice()}>
+          <p class="notice-ok" role="status">
+            {notice()}
+          </p>
+        </Show>
+        <Show when={error()}>
+          <p class="error">{error()}</p>
+        </Show>
+      </DetailRow>
+
+      <Show when={taking()}>
+        <ConfirmAction
+          title={`Take ${r().display}'s role on all orgs?`}
+          purpose="The roles they were given in an org or a repository stay. Their API tokens lose what rested on this role."
+          confirmLabel="Take role"
+          busyLabel="Taking role…"
+          danger
+          onConfirm={async () => {
+            await takeAllOrgsRole(r().id);
+            setNotice(`${r().display} no longer holds a role on all orgs.`);
+            await props.onChanged();
+          }}
+          onClose={() => setTaking(false)}
         />
       </Show>
     </>
