@@ -135,7 +135,7 @@ export default function FileParamField(props: {
   return (
     <Field
       class={`rpd-cell${card() ? " rpd-wide" : ""}`}
-      label={<span class="mono">{props.spec.name}</span>}
+      label={props.spec.name}
       required={props.spec.required}
       help={help()}
       error={props.error}

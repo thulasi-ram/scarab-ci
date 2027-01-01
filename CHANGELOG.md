@@ -23,6 +23,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A pipeline can name its category.** A top-level `display_category: Deploys` sets the heading it is listed under on the Run
   pipeline page, and changes nothing else. Scarab 0.36 refuses a file that has the key, so upgrade every server before you add it.
   [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#the-model-in-brief).
+- **A new Run pipeline page.** It lists the pipelines you ran last and the others by category, with their recent Runs, and shows the
+  Steps that will run and the inputs side by side with the list. The branch picker searches branches and tags, starts with the
+  default branch and yours, and takes a pasted commit.
+  [Starting a Run by hand](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-by-hand).
 
 ## [0.36.0] - 2027-01-01
 

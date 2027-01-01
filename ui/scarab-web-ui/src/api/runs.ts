@@ -303,7 +303,12 @@ export type PipelineInterface = {
   inputs: ParamSpec[];
   /** The steps each secret input goes to, by input name. */
   secret_steps?: Record<string, SecretStep[]>;
+  /** The steps and gates a run started now would have. */
+  steps: PlannedStep[];
+  environment?: components["schemas"]["PipelineEnvironmentDto"] | null;
 };
+export type PlannedStep = components["schemas"]["PipelineStepDto"];
+export type PipelineRecentRuns = components["schemas"]["PipelineRecentRunsResponse"];
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a
  * refusal. `unreached` when no answer came, or a gateway's 5xx (no text, or an
@@ -365,6 +370,20 @@ export async function listPipelines(
   // tag and must be named in full.
   if (error !== undefined || !data) throw refusal(error, response, "list pipelines");
   return data as PipelineCatalog;
+}
+
+/** Each pipeline's recent runs, and the pipelines and refs the viewer used
+ * last (`GET …/pipelines/recent-runs`). Null when they cannot be read: the Run
+ * pipeline page works without them. */
+export async function recentPipelineRuns(org: string, repo: string): Promise<PipelineRecentRuns | null> {
+  try {
+    const { data } = await api.GET("/v1/repos/{org}/{repo}/pipelines/recent-runs", {
+      params: { path: { org, repo } },
+    });
+    return data ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The compiled, typed parameter schema for one pipeline at a ref

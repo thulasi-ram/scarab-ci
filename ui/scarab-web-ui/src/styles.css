@@ -1846,8 +1846,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   background: var(--emerald-surface); transition: left 0.12s var(--ease-out);
 }
 .rl-switch[aria-checked="true"] { color: var(--soft-white); }
-.rl-switch[aria-checked="true"] .rl-track { background: var(--emerald); }
-.rl-switch[aria-checked="true"] .rl-track::after { left: 14px; }
+[aria-checked="true"] > .rl-track { background: var(--emerald); }
+[aria-checked="true"] > .rl-track::after { left: 14px; }
 
 .rl-live { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; font: var(--t-body); color: var(--muted-sage); }
 .rl-pulse {
@@ -2656,77 +2656,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* cross-repo activity: the repo prefix on the commit message */
 .rr-repo { color: var(--sage); font: var(--t-label); margin-right: 5px; }
 
-/* ---- Run-Pipeline flow ------------------------------------- */
-.rp-rerun-note { display: flex; align-items: center; gap: 7px; margin: 0 0 14px; }
-
-.rp-ref {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 16px 18px;
-}
-.rp-ref-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-.rp-ref-field { flex: 1; min-width: 220px; }
-.rp-sha { display: inline-flex; align-items: center; gap: 5px; font: var(--t-mono); color: var(--copper); }
-.rp-sha svg { color: var(--muted-sage); }
-
-/* ref combobox: a live-filtered branch/tag menu under the free-text ref input.
-   Absent refs (no forge / error) => no menu, and the input stays plain text. */
-/* The base `.panel` clips with overflow:hidden (rounded corners); this panel
-   must let the dropdown spill past its bottom edge, so re-round the filled
-   header itself since it can no longer rely on the panel's clip.
-   `.page > *` stamps every page child with `z-index: 1`, making each panel its
-   own stacking context — so the ref dropdown (z-index:20) was trapped inside
-   this panel and painted BEHIND the later, opaque pipelines panel (also z:1, so
-   it won on tree order). Lift the whole combo panel above its siblings so the
-   spilling dropdown floats on top. */
-.panel-combo { overflow: visible; z-index: 5; }
-.panel-combo .panel-h {
-  border-top-left-radius: var(--radius);
-  border-top-right-radius: var(--radius);
-}
-.rp-combo { position: relative; }
-.rp-combo-menu {
-  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20;
-  margin: 0; padding: 4px; list-style: none;
-  background: var(--emerald-elevated); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  max-height: 268px; overflow-y: auto;
-}
-.rp-combo-opt {
-  display: flex; align-items: center; gap: 10px;
-  padding: 7px 9px; border-radius: 4px; cursor: pointer;
-  font: var(--t-body); color: var(--soft-white);
-}
-.rp-combo-opt.on { background: color-mix(in srgb, var(--emerald) 15%, transparent); }
-.rp-ref-kind {
-  flex: none; width: 42px; font: var(--t-label);
-  color: var(--muted-sage);
-}
-.rp-ref-kind.tag { color: var(--copper); }
-.rp-ref-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rp-ref-osha { flex: none; color: var(--muted-sage); font: var(--t-mono); }
-.rp-combo-hint {
-  padding: 7px 9px; margin-top: 3px; border-top: 1px solid var(--border);
-  color: var(--muted-sage);
-}
-
-.rp-catalog { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
-.rp-pipe {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-  padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--radius-sm);
-  background: var(--emerald-surface); color: var(--soft-white); cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease;
-}
-.rp-pipe:not(:disabled):hover { border-color: var(--emerald); }
-.rp-pipe.on {
-  border-color: var(--emerald);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--emerald) 20%, transparent);
-}
-.rp-pipe.err { cursor: not-allowed; opacity: 0.72; }
-.rp-pipe:disabled { cursor: not-allowed; }
-.rp-pipe-name { font: var(--t-mono); }
-.rp-pipe-err { color: var(--danger); }
-
-.rp-form { padding: 16px 18px; display: flex; flex-direction: column; gap: 16px; }
+/* ---- Run pipeline page -----------------------------------------------
+   The pipelines on the left, the picked one on the right; one column on a
+   narrow window. Code font only for branches, commits and typed values. */
 .rp-notice {
   display: flex; align-items: center; gap: 7px; margin: 0;
   padding: 9px 12px; border-radius: var(--radius-sm);
@@ -2735,21 +2667,139 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .rp-notice b { font: var(--t-label); }
 
-.rp-field { gap: 6px; }
-.rp-field-label {
-  display: flex; align-items: center; gap: 8px;
+.rp-cols { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 28px; align-items: start; margin-top: 22px; }
+.rp-list, .rp-main { min-width: 0; }
+.rp-main { display: grid; gap: 22px; scroll-margin-top: 16px; }
+.rp-main > * { min-width: 0; }
+.rp-n, .rp-none, .rp-last { color: var(--muted-sage); font: var(--t-body); }
+.rp-none, .rp-last { margin: 0; }
+.rp-list .rp-none { padding: 16px 12px; }
+.rp-key {
+  flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font: var(--t-body); color: var(--muted-sage);
 }
-.rp-field-label .mono { font: var(--t-mono); color: var(--soft-white); }
-.rp-req { font: var(--t-label); color: var(--copper); }
-.rp-opt { color: var(--muted-sage); }
-.rp-help { color: var(--muted-sage); }
-.rp-err-msg { color: var(--danger); }
-.rp-field.has-err .input { border-color: var(--danger); }
-.rp-form-error { margin: 0; white-space: pre-wrap; }
 
-.rp-actions { display: flex; gap: 10px; margin-top: 2px; }
-.rp-hint { margin: 0; }
-.rp-hint code { color: var(--copper); }
+/* The search box of the list and of the branch picker. */
+.rp-search {
+  display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 11px; cursor: text;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--emerald-surface); color: var(--muted-sage);
+}
+.rp-search:focus-within { border-color: var(--emerald); }
+.rp-search svg { flex: none; }
+.rp-search input {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; outline: none;
+  font: var(--t-body); color: var(--soft-white);
+}
+.rp-search input::placeholder { color: var(--muted-sage); opacity: 1; }
+.rp-search input:focus-visible { outline: none; }
+
+.rp-scroll { max-height: calc(100vh - 230px); min-height: 360px; overflow-y: auto; padding: 0 3px 3px; margin: 0 -3px; }
+.rp-group-h { margin: 0; padding: 16px 13px 6px; font: var(--t-label); color: var(--soft-white); }
+.rp-group-h.closes { padding: 0; }
+.rp-group-h button {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 42px; padding: 12px 12px 4px 9px;
+  border: 0; background: none; font: var(--t-label); color: var(--soft-white); text-align: left; cursor: pointer;
+}
+.rp-group-h button:hover { color: var(--sage); }
+.rp-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 12px;
+  border: 1px solid transparent; border-radius: var(--radius-sm); background: none;
+  font: var(--t-body); color: var(--soft-white); text-align: left; cursor: pointer;
+}
+.rp-row:hover, .rp-row.hi { background: var(--pine-deep); }
+.rp-row.on { background: var(--emerald-surface); border-color: var(--border); font: var(--t-label); }
+.rp-row:focus-visible, .rp-group-h button:focus-visible, .rp-tabs button:focus-visible, .rp-link:focus-visible {
+  outline: 2px solid var(--emerald); outline-offset: 0; border-radius: var(--radius-sm);
+}
+.rp-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-row .runbars { flex: none; width: 58px; height: 18px; gap: 2px; justify-content: flex-end; }
+.rp-row .runbar { width: 4px; border-radius: 1px; }
+.rp-row-age { flex: none; width: 40px; text-align: right; font: var(--t-body); color: var(--muted-sage); font-variant-numeric: tabular-nums; }
+.rp-bad { padding: 2px 13px 12px; color: var(--soft-white); }
+.rp-bad .error { margin: 2px 0 0; overflow-wrap: anywhere; }
+
+.rp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.rp-what { flex: 1 1 180px; min-width: 0; }
+.rp-name { margin: 0; font: var(--t-title); color: var(--display-ink); overflow-wrap: anywhere; }
+.rp-run { min-height: 40px; }
+.rp-run .rp-key { margin-left: 4px; border-color: transparent; background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; }
+.rp-run-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The branch picker. */
+.rp-ref { position: relative; min-width: 0; }
+.rp-ref-btn {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 320px; min-height: 40px; padding: 0 13px;
+  background: var(--emerald-surface); color: var(--soft-white);
+}
+.rp-ref-btn svg { flex: none; color: var(--muted-sage); }
+.rp-ref-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-pop {
+  position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(430px, calc(100vw - 32px)); padding: 10px;
+  background: var(--emerald-elevated); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+.rp-tabs { display: flex; gap: 18px; padding: 8px 4px 0; border-bottom: 1px solid var(--border-soft); }
+.rp-tabs button {
+  padding: 6px 0 8px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none;
+  font: var(--t-body); color: var(--muted-sage); cursor: pointer;
+}
+.rp-tabs button[aria-selected="true"] { font: var(--t-label); color: var(--soft-white); border-color: var(--emerald); }
+.rp-opts { padding-top: 6px; }
+.rp-opts:empty { display: none; }
+.rp-opt { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--soft-white); cursor: pointer; }
+.rp-opt.hi { background: var(--pine-deep); }
+.rp-opt svg { flex: none; }
+.rp-opt-note { margin-left: auto; flex: none; color: var(--muted-sage); }
+.rp-pop-note { margin: 0; padding: 8px 12px 2px; color: var(--muted-sage); overflow-wrap: anywhere; }
+.rp-pop-note.error { color: var(--danger); }
+
+.rp-pane { display: grid; gap: 22px; }
+.rp-pane > * { min-width: 0; }
+/* Another ref is being read: what shows is the one before. */
+.rp-pane.reading { opacity: 0.55; }
+.rp-notes { display: grid; gap: 8px; justify-items: start; }
+.rp-notes:empty { display: none; }
+.rp-notes .rpd-notice { padding: 0; align-items: flex-start; flex-wrap: nowrap; }
+.rp-notes .rpd-notice svg { flex: none; margin-top: 4px; }
+.rp-notes .error, .rp-failed { margin: 0; overflow-wrap: anywhere; }
+.run-head + .rp-notes { margin-top: 14px; }
+.rp-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rp-sub h3 { margin: 0; font: var(--t-label); color: var(--soft-white); }
+.rp-sub .sp { flex: 1; }
+.rp-sha { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-sage); }
+.rp-steps { display: grid; gap: 8px; }
+.rp-steps > * { min-width: 0; }
+.rp-graph { border: 1px solid var(--terminal-line); border-radius: var(--radius); overflow: hidden; background: var(--terminal); }
+.rp-graph .dag { padding: 0; }
+.rp-graph .dag.pannable { cursor: grab; }
+.rp-graph .dag.dragging { cursor: grabbing; }
+.rp-graph .dag:focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: -2px; }
+.rp-card { display: grid; gap: 18px; padding: 22px 26px 26px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--emerald-surface); }
+.rp-fields { display: grid; gap: 22px; max-width: 620px; }
+.rp-fields > * { min-width: 0; }
+.rp-fields .rp-none { padding: 0; }
+.rp-link { padding: 0; border: 0; background: none; font: var(--t-body); color: var(--sage); cursor: pointer; }
+.rp-link .btn-act-face { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 3px; }
+.rp-link:hover { color: var(--soft-white); }
+.rp-link:hover .btn-act-face { text-decoration-color: currentColor; }
+
+@media (max-width: 860px) {
+  .rp-cols { grid-template-columns: minmax(0, 1fr); }
+  .rp-scroll { max-height: 320px; min-height: 0; }
+  .rp-what { flex-basis: 100%; }
+  /* The list spans the head, whichever side of it the button is on. */
+  .rp-head { position: relative; }
+  .rp-ref { position: static; }
+  .rp-pop { left: 0; right: 0; width: auto; }
+  .rp-card { padding: 18px 16px 20px; }
+  .rp-key { display: none; }
+}
+/* The page's own name is not cut off on a phone: it goes to the next line. */
+@media (max-width: 560px) {
+  .rp-crumbs { flex-wrap: wrap; }
+  .rp-crumbs .crumb-head-title { flex: none; }
+}
 
 /* The page heading row takes the deepest ink. */
 h1, .crumb-head, .run-title {
@@ -2980,6 +3030,17 @@ h1, .crumb-head, .run-title {
 .dnode.running { border-color: var(--warn); }
 .dnode.failed { border-color: color-mix(in srgb, var(--danger) 60%, var(--terminal-line)); }
 .dnode.reused { border-style: dashed; }
+/* A step that has not run (the Run pipeline page): nothing to press. Its
+   name is words here, and a gate is dashed. */
+.dnode.planned { grid-template-columns: auto 1fr; min-height: 40px; cursor: default; }
+.dnode.planned:hover { border-color: var(--terminal-line); }
+.dnode.planned > svg { color: var(--terminal-dim); }
+.dnode.planned .dnode-id, .dnode.planned .dnode-meta { font: var(--t-body); }
+.dnode.planned .dnode-meta { color: var(--terminal-dim); }
+/* --warn is for paper: on the terminal it is mixed with the terminal's ink. */
+.dnode.planned.gate { --gate: color-mix(in srgb, var(--warn) 65%, var(--terminal-ink)); }
+.dnode.planned.gate, .dnode.planned.gate:hover { border: 1px dashed var(--gate); }
+.dnode.planned.gate > svg { color: var(--gate); }
 /* Hovering a node lights it and every step it needs; the rest steps back. */
 .dnode.lit { box-shadow: 0 0 0 1px color-mix(in srgb, var(--terminal-accent) 70%, transparent); }
 .dnode.sel.lit { box-shadow: inset 0 0 0 1px var(--terminal-accent); }
@@ -5093,6 +5154,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 }
 .f-lbl.plain b { color: var(--soft-white); font: var(--t-label); }
 .f-req { font: var(--t-mono); color: var(--danger); }
+.f-opt { font: var(--t-body); color: var(--muted-sage); }
 .f-help, .f-err { margin: 5px 0 0; line-height: 1.45; }
 .f-help { color: var(--muted-sage); }
 .f-err { display: flex; gap: 6px; align-items: flex-start; color: var(--danger); }
@@ -5194,6 +5256,16 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .f-chk-t { display: flex; flex-direction: column; min-width: 0; }
 .f-chk-l { font: var(--t-body); color: var(--soft-white); }
 .f-chk-h { color: var(--muted-sage); }
+/* ---- Switch ---- */
+.f-sw {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 12px; align-items: start; width: 100%; min-height: 30px; padding: 4px 0;
+  border: 0; background: none; font: var(--t-body); color: var(--sage); text-align: left; cursor: pointer;
+}
+.f-sw .rl-track { margin-top: 2px; }
+.f-sw[aria-checked="false"] .rl-track { background: color-mix(in srgb, var(--muted-sage) 65%, var(--emerald-surface)); }
+.f-sw-l { font: var(--t-label); color: var(--soft-white); }
+.f-sw:disabled { cursor: not-allowed; opacity: 0.6; }
+.f-sw:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm); }
 
 /* ---- Modal ---- */
 .dlg-scrim {
@@ -5452,17 +5524,15 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .rpd-bool { padding-top: 2px; }
 @media (max-width: 640px) { .rpd-grid { grid-template-columns: minmax(0, 1fr); } }
 .rpd-seg {
-  display: flex; flex-wrap: wrap; gap: 0;
-  border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
-  width: fit-content; max-width: 100%;
+  display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; width: fit-content; max-width: 100%;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--pine-deep);
 }
 .rpd-seg-opt {
-  padding: 5px 12px; min-height: 30px; background: none; border: 0; border-left: 1px solid var(--border);
-  color: var(--sage); font: var(--t-mono); cursor: pointer;
+  min-height: 30px; padding: 0 14px; border: 1px solid transparent; border-radius: var(--radius-sm); background: none;
+  font: var(--t-body); color: var(--sage); cursor: pointer;
 }
-.rpd-seg-opt:first-child { border-left: 0; }
 .rpd-seg-opt:hover { color: var(--soft-white); }
-.rpd-seg-opt.on { background: color-mix(in srgb, var(--emerald) 18%, transparent); color: var(--soft-white); }
+.rpd-seg-opt.on { background: var(--emerald-surface); border-color: var(--border); font: var(--t-label); color: var(--soft-white); }
 .rpd-seg-opt:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
 .rpd-notice, .rpd-none { margin: 0; padding: 14px 24px 0; color: var(--sage); }
 .rpd-notice { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

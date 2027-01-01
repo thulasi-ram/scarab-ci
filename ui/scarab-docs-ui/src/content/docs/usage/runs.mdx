@@ -160,11 +160,25 @@ steps:
 
 ## Starting a Run by hand
 
-**Run pipeline** on a repository lists the pipelines at a branch, tag or commit that declare
-`on: manual`. Pick one and its run form opens in a dialog: the required inputs, then the optional
-ones with their defaults, then an optional reason, which becomes the Run's title. The form checks
-that required inputs are set and that values have the right type and are allowed options; the
-pipeline's `validate:` rules run on the server when you press **Run**.
+**Run pipeline** on a repository opens a page with the pipelines that declare `on: manual`. Pick one
+to see the Steps that will run, with the gates among them, and its inputs. A last, optional
+field takes a reason, which becomes the Run's title. The form checks that the inputs the pipeline
+needs are set and that values have the right type and are allowed options; the pipeline's
+`validate:` rules run on the server when you press **Run**.
+
+- **The list** starts with the pipelines you ran last. The others sit under the
+  [`display_category`](/scarab-ci/usage/pipeline-syntax/#the-model-in-brief) each file names, and the ones that
+  name none under **Other**. Click a category to close it; the browser remembers that. The bars are
+  the pipeline's newest Runs, on any branch: the colour is the result and the height is the time it took.
+- **The branch button** picks where the pipeline is read from: a branch, a tag, or a commit that you
+  paste. It starts on the default branch.
+- **What will run** is the pipeline at that branch, before any `when:` is decided, so a Run can skip
+  a Step that is drawn here. An approval shows how many people must approve when the Environment
+  sets one number for it.
+- **Fill in from run #N** copies the inputs of the pipeline's newest Run into the form. It never copies a secret.
+
+`/` goes to the search, the arrow keys move through the list, and Ctrl+Enter (Cmd+Enter on a Mac)
+starts the Run.
 
 A Run started at a commit that is not in the repository's default branch, or at a pull request
 from another repository, runs as **fork code**. It gets the limits a fork's pull request gets: no

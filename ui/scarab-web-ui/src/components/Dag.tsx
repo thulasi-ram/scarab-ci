@@ -12,6 +12,10 @@
 // step and its keys, and each cell shows only its values. The graph is drawn
 // at 100% and scrolls inside the band; only a graph wider than the band
 // shrinks, to 75% at most. Clicking a node selects it.
+//
+// `planned` draws the steps of a pipeline that has not run (the Run pipeline
+// page): no status, nothing to select, and a gate is dashed and says what it
+// waits for (its `note`).
 import { createSignal, onMount, onCleanup, createEffect, createMemo, on, untrack, For, Index, Show } from "solid-js";
 import { addedByForkRunApproval, isGateOpen, type GateStatus } from "../gates";
 import { allNeeds, drawnNeeds, layoutGroups, type DagCell, type OriginLink } from "../dag-layout";
@@ -117,9 +121,11 @@ export default function Dag(props: {
   steps: DagStep[];
   /** Shared services — rendered as peer nodes in a lane at the top. */
   services?: DagService[];
+  /** The steps have not run: nodes carry no status and are not buttons. */
+  planned?: boolean;
   /** Selection id: a step is `"<stepId>"`; a shared service is `"service:<name>"`. */
-  selected: string | null;
-  onSelect: (id: string) => void;
+  selected?: string | null;
+  onSelect?: (id: string) => void;
   /** Click a step's docked sidecar chip — selects the step + focuses that
    * sidecar's container in the Logs tab. */
   onSelectSidecar?: (stepId: string, index: number) => void;
@@ -159,7 +165,8 @@ export default function Dag(props: {
   const clampZ = (z: number) => Math.min(MAX_Z, Math.max(MIN_Z, z));
   // Band ceiling ~60vh (the graph never takes more than that); floored so a
   // tiny viewport still gets a usable strip.
-  const maxBandH = () => Math.max(200, Math.round(window.innerHeight * 0.6));
+  // A planned graph leaves room for the inputs under it.
+  const maxBandH = () => Math.max(200, Math.round(window.innerHeight * (props.planned ? 0.4 : 0.6)));
   const sizeW = () => Math.round(contentW() * scale() + PAD * 2);
   const sizeH = () => Math.round(contentH() * scale() + PAD * 2);
 
@@ -274,7 +281,7 @@ export default function Dag(props: {
     setContentW(cw);
     setContentH(ch);
     if (cw <= 0 || ch <= 0 || bandW <= 0) return;
-    const f = fitBand({ bandW, contentW: cw, contentH: ch, maxH: maxBandH(), pad: PAD, zoom: readGraphZoom() });
+    const f = fitBand({ bandW, contentW: cw, contentH: ch, maxH: maxBandH(), pad: PAD, zoom: props.planned ? null : readGraphZoom() });
     setScale(f.scale);
     setBandH(f.bandH);
     container.scrollLeft = 0;
@@ -501,7 +508,7 @@ export default function Dag(props: {
           dim: !!lit() && !lit()!.has(p.s.id),
         }}
         ref={(el) => nodes.set(p.s.id, el)}
-        onClick={() => props.onSelect(p.s.id)}
+        onClick={() => props.onSelect?.(p.s.id)}
         onPointerEnter={() => setHovered(p.s.id)}
         onPointerLeave={() => setHovered((h) => (h === p.s.id ? null : h))}
         onFocus={() => setHovered(p.s.id)}
@@ -588,6 +595,36 @@ export default function Dag(props: {
     );
   };
 
+  const plannedIcon = (s: DagStep): string => {
+    if (s.gate === "manual") return "user-check";
+    if (s.gate) return s.gate === "timer" ? "timer" : "plug";
+    return s.deploy ? "rocket" : "circle";
+  };
+
+  // A step or gate of a pipeline that has not run.
+  const PlannedNode = (p: { s: DagStep; label: string }) => (
+    <div
+      class="dnode planned"
+      classList={{
+        gate: !!p.s.gate,
+        lit: !!lit()?.has(p.s.id),
+        dim: !!lit() && !lit()!.has(p.s.id),
+      }}
+      ref={(el) => nodes.set(p.s.id, el)}
+      title={[p.s.id, p.s.addedBy].filter(Boolean).join(", ")}
+      onPointerEnter={() => setHovered(p.s.id)}
+      onPointerLeave={() => setHovered((h) => (h === p.s.id ? null : h))}
+    >
+      <Icon icon={plannedIcon(p.s)} size={14} />
+      <span class="dnode-main">
+        <span class="dnode-id">{p.label}</span>
+        <Show when={p.s.note}>{(n) => <span class="dnode-meta">{n().text}</span>}</Show>
+      </span>
+    </div>
+  );
+  const Node = (p: { s: DagStep; label: string }) =>
+    props.planned ? <PlannedNode s={p.s} label={p.label} /> : <StepNode s={p.s} label={p.label} />;
+
   // Dependency columns; a library invocation is a box holding its own
   // columns, nested for an inner invocation.
   // The cells of one matrix in a column sit under one heading naming the step
@@ -599,7 +636,7 @@ export default function Dag(props: {
       segmentByMatrix(col, (c) => (c.kind === "step" ? c.step.id : null)).flatMap((seg) =>
         seg.items.filter((it) => it.item.kind === "step").map((it) => it.label),
       ),
-      { minChars: 21 },
+      props.planned ? { minChars: 10, min: 120, chromePx: 48 } : { minChars: 21 },
     );
   const Cols = (p: { cols: DagCell<DagStep>[][] }) => (
     <div class="dag-cols">
@@ -614,7 +651,7 @@ export default function Dag(props: {
                       <b>{seg.matrix.base}</b> · matrix · {seg.matrix.keys.join(" · ")}
                     </div>
                     <For each={seg.items}>
-                      {(it) => (it.item.kind === "step" ? <StepNode s={it.item.step} label={it.label} /> : null)}
+                      {(it) => (it.item.kind === "step" ? <Node s={it.item.step} label={it.label} /> : null)}
                     </For>
                   </div>
                 ) : (
@@ -632,7 +669,7 @@ export default function Dag(props: {
   const Cell = (p: { cell: DagCell<DagStep> }) => {
     const cell = p.cell;
     return cell.kind === "step" ? (
-      <StepNode s={cell.step} label={cell.step.id} />
+      <Node s={cell.step} label={cell.step.id} />
     ) : (
                   <div class="dgroup" title={`${cell.group.key}: ${cell.group.kind === "library" ? "lib:" : ""}${cell.group.name} ${cell.group.content_hash}`}>
                     <div class="dgroup-h">
@@ -657,6 +694,8 @@ export default function Dag(props: {
       classList={{ pannable: pannable(), dragging: dragging() }}
       ref={container}
       style={{ height: `${bandH()}px` }}
+      // Planned nodes take no focus, so the band does, to scroll by key.
+      tabindex={props.planned && pannable() ? 0 : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -737,7 +776,7 @@ export default function Dag(props: {
                     <button
                       class={`dnode service ${sel() ? "sel" : ""}`}
                       ref={(el) => nodes.set(selId, el)}
-                      onClick={() => props.onSelect(selId)}
+                      onClick={() => props.onSelect?.(selId)}
                       title={`${name} — shared service · ${sv().status}`}
                     >
                       <span class={`dring service ${sv().status}`}>

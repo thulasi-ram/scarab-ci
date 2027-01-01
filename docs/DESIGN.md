@@ -300,7 +300,9 @@ Placement is stricter than doodles, because motion competes with content:
 - `.logs` and `.dag` fill `--terminal` (pine-black) in both themes, with
   `--terminal-ink` text and `--terminal-line` edges. DAG nodes (`.dnode`) use
   `--terminal-elev`; the selected node takes an emerald ring, a `running` node a
-  gold edge. Edges are `--terminal-line` strokes.
+  gold edge. Edges are `--terminal-line` strokes. A Step that has not run
+  (`.dnode.planned`, on the Run pipeline page) has no status: a hollow circle,
+  or a dashed edge and a person for a gate.
 
 ### Tables & run list
 - Header row: Label in `--muted-sage` on `--pine-deep`. Body rows in Body,
@@ -337,6 +339,12 @@ Placement is stricter than doodles, because motion competes with content:
   headings, behind a rule (an entry such as "New organization…"), or show
   disabled. The list is portalled to `<body>`, so it is never clipped and
   stacks above a dialog.
+- A yes or no that waits for a submit is a `Switch`; a choice of up to four
+  options is a row of buttons (`.rpd-seg`), a longer one a `Select`. Where most
+  fields are needed, `MarkOptional` writes "optional" beside the others instead
+  of a star on each needed one.
+- The form that starts a Run is `components/RunForm.tsx`, on the Run pipeline
+  page and in the "New run with these inputs" dialog.
 - A few controls stay plain on purpose: the command palette, the repo filter,
   the search inside `SearchSelect`, and the reject-reason box on a gate.
 

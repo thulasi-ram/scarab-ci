@@ -38,6 +38,8 @@ import {
   Sun,
   Moon,
   User,
+  UserCheck,
+  Circle,
   Pin,
   PinOff,
   Clock,
@@ -108,6 +110,9 @@ const ICONS: Record<string, IconNode> = {
   sun: Sun as IconNode,
   moon: Moon as IconNode,
   user: User as IconNode,
+  // A step, and a gate a person releases, in a pipeline that has not run.
+  circle: Circle as IconNode,
+  "user-check": UserCheck as IconNode,
   // A member group among an environment's approvers.
   users: Users as IconNode,
   // The Workspace-Snapshot retention affordances: the manual pin
