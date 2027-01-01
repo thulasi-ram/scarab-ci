@@ -24,6 +24,7 @@ import {
   planSave,
   requiredApprovalsError,
   runSave,
+  soleApproverWarning,
   toEditForm,
   unmatchableRefsWarning,
   type ApprovalGateForm,
@@ -130,6 +131,7 @@ export default function EnvironmentRules(props: {
 
   /** The warnings of a row, shown whether it is open or not. */
   const warnings = (key: RuleKey): string[] => {
+    if (key === "approvers") return [soleApproverWarning(gate().selfApproval, entries())].flatMap((w) => w ?? []);
     if (key === "refs") return [unmatchableRefsWarning(baseline().allowedRefs)].flatMap((w) => w ?? []);
     if (key === "wait" && !hasApprovers()) return [idleTimerWarning(props.env.protection)].flatMap((w) => w ?? []);
     return [];
@@ -168,6 +170,16 @@ export default function EnvironmentRules(props: {
           onValue={(v) => setGateField({ requiredApprovals: v })}
         />
       </Field>
+      <Checkbox
+        checked={gate().selfApproval === "allow"}
+        onChecked={(v) => setGateField({ selfApproval: v ? "allow" : "refuse" })}
+        label="Whoever started a run may approve it"
+        help={
+          gate().selfApproval === "refuse"
+            ? "Nor may whoever reran it. When Scarab does not know who started a run, two different people must approve."
+            : undefined
+        }
+      />
       <Show when={entries().length > 0}>
         <p class="f-help">{whoCanApprove(entries())} An approver also needs Write on the run's repository.</p>
       </Show>

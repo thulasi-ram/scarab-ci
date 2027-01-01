@@ -320,6 +320,16 @@ test("an environment is managed on one page, and its old addresses redirect ther
   await expect(unsaved).toHaveCount(0);
   await expect(manage.getByText("No wait · reason optional")).toBeVisible();
 
+  // Who may approve their own run is part of who approves, and one approver
+  // who may not is warned about.
+  await manage.getByRole("button", { name: "Edit Approvers" }).click();
+  await manage.getByRole("checkbox", { name: "Whoever started a run may approve it" }).uncheck();
+  await manage.getByRole("button", { name: "Close Approvers" }).click();
+  await expect(manage.getByText("Runs that ops-lead starts can not be approved by anyone.")).toBeVisible();
+  await expect(unsaved).toContainText("Unsaved: Approvers");
+  await unsaved.getByRole("button", { name: "Discard" }).click();
+  await expect(unsaved).toHaveCount(0);
+
   // Delete asks, in a dialog, for the exact name before it is allowed.
   await manage.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();

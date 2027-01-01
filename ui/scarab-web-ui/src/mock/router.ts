@@ -99,6 +99,7 @@ import {
   maintainersRoute,
   orgEnvironments,
   overlays,
+  ownRunInProduction,
   projectEnvironments,
   servedEnvironment,
 } from "./environments";
@@ -510,6 +511,7 @@ export function route(pathname: string, search: string, method: string, body = "
           required_approvals: gateNum("required_approvals"),
           max_approval_age_s: gateNum("max_approval_age_s") ?? 86400,
           replace_waiting_runs: gate.replace_waiting_runs === "refuse" ? "refuse" : "allow",
+          self_approval: gate.self_approval === "refuse" ? "refuse" : "allow",
         },
       };
       env.updated_at = now;
@@ -1010,7 +1012,11 @@ export function route(pathname: string, search: string, method: string, body = "
     if (p.startsWith(`/v1/runs/${SECRET_RUN_ID}/`)) return secretExpiredRefusal();
   }
   // the ENVIRONMENT GATE run
-  if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));
+  if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) {
+    const own = ownRunInProduction();
+    for (const s of envGateRunStatus.steps) if (s.approvers_needed) s.self_approval = own;
+    return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));
+  }
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}/events`)
     return new Response(envGateEventsBody, {
       status: 200,

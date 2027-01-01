@@ -16,6 +16,8 @@ import {
   actionableGates,
   rejectReasonError,
   gateWaitHint,
+  isOwnRun,
+  selfApprovalText,
   inboxRuns,
   agentForSegments,
   arrivedKeys,
@@ -425,6 +427,25 @@ describe("Environment approval gates", () => {
     );
     // An Environment with no approvers: the first approval releases it.
     expect(gateWaitHint(authored, statusOf)).toBe("waiting for a decision");
+  });
+
+  it("says whose approval does not count, and why", () => {
+    const own = { asked_by: ["alice"], you_asked: false, starter_unknown: false, nobody_left: false };
+    const of = (p: Partial<typeof own>) => selfApprovalText({ ...authored, self_approval: { ...own, ...p } });
+    expect(selfApprovalText(authored)).toBeNull();
+    expect(of({})).toBe("alice started or reran this run, so an approval from alice does not count.");
+    expect(of({ you_asked: true, nobody_left: true })).toBe(
+      "You started or reran this run, so your approval does not count. No other approver can release this gate. An admin has to add one.",
+    );
+    expect(of({ asked_by: [], starter_unknown: true })).toBe(
+      "Scarab does not know who started this run, so two different people must approve.",
+    );
+    // A schedule: nobody is left out.
+    expect(of({ asked_by: [] })).toBeNull();
+    expect(isOwnRun({ ...authored, self_approval: { ...own, you_asked: true } })).toBe(true);
+    expect(gateWaitHint({ ...authored, self_approval: own }, statusOf)).toBe(
+      "waiting for somebody who did not start the run",
+    );
   });
 
   it("a Run page gate row names the kind once, then the Environment", () => {

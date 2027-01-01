@@ -407,6 +407,7 @@ export function gateWaitHint(
     // With no approvers the Environment's gate is released by the first
     // approval, as a plain gate is.
     if (s.approvers_needed === true) return "waiting for the environment's approvers";
+    if (s.self_approval != null) return "waiting for somebody who did not start the run";
   }
   switch (s.gate) {
     case "timer":
@@ -430,6 +431,38 @@ export function gateWaitHint(
 // the Environment added one: its origin is the Environment. Every other
 // `manual` gate is plain, released by anyone with write.
 
+/** What the server says of a gate whose Environment does not count the approval
+ *  of whoever started or reran the Run (`SelfApprovalDto`). */
+export type SelfApprovalLike = {
+  asked_by: readonly string[];
+  you_asked: boolean;
+  starter_unknown: boolean;
+  nobody_left: boolean;
+};
+
+/** Does the viewer's own approval of this gate not count? */
+export function isOwnRun(s: EnvironmentGateLike): boolean {
+  return s.self_approval?.you_asked === true;
+}
+
+/** What a gate row says of who may not approve, or `null`. */
+export function selfApprovalText(s: EnvironmentGateLike): string | null {
+  const own = s.self_approval;
+  if (own == null || s.approval_release_at != null) return null;
+  const said: string[] = [];
+  if (own.you_asked) {
+    said.push("You started or reran this run, so your approval does not count.");
+  } else if (own.asked_by.length > 0) {
+    const names = own.asked_by.join(", ");
+    said.push(`${names} started or reran this run, so an approval from ${own.asked_by.length > 1 ? "them" : names} does not count.`);
+  }
+  if (own.starter_unknown) {
+    said.push("Scarab does not know who started this run, so two different people must approve.");
+  }
+  if (own.nobody_left) said.push("No other approver can release this gate. An admin has to add one.");
+  return said.length > 0 ? said.join(" ") : null;
+}
+
 /** The step fields these helpers read (`StepStatusDto`). */
 export type EnvironmentGateLike = GateLike & {
   environment_approval_gate?: boolean | null;
@@ -438,6 +471,8 @@ export type EnvironmentGateLike = GateLike & {
   /** A waiting Environment approval gate waits on the Environment's
    *  approvers; absent when the Environment has none. */
   approvers_needed?: boolean | null;
+  /** Whose approval does not count; absent where everyone's does. */
+  self_approval?: SelfApprovalLike | null;
   origin?: readonly { kind: string; name: string }[] | null;
 };
 

@@ -23,7 +23,7 @@ import {
   type RulesForm,
   type RulesLike,
 } from "./environment-overlays";
-import { namesAGroup } from "./approvers";
+import { namesAGroup, type Entry } from "./approvers";
 import { orgHref } from "./settings-nav";
 
 /** The editable fields. The name is the URL, not the body. */
@@ -143,6 +143,10 @@ export type MissingGateMode = "add" | "refuse";
  *  a Run of the Environment that has not started deploying. */
 export type ReplaceWaitingRuns = "allow" | "refuse";
 
+/** Whether whoever started a Run, or reran it up to the gate, counts as an
+ *  approver of it. */
+export type SelfApproval = "allow" | "refuse";
+
 /** The approval gate settings as the server serialises them. */
 export type ApprovalGateLike = {
   missing_gate_mode: MissingGateMode;
@@ -153,6 +157,8 @@ export type ApprovalGateLike = {
   max_approval_age_s: number;
   /** Absent (an older server): `allow`. */
   replace_waiting_runs?: ReplaceWaitingRuns;
+  /** Absent (an older server): `allow`. */
+  self_approval?: SelfApproval;
 };
 
 /** The server's default maximum approval age: 24 hours. */
@@ -163,6 +169,7 @@ export const DEFAULT_APPROVAL_GATE: ApprovalGateLike = {
   missing_gate_mode: "add",
   max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
   replace_waiting_runs: "allow",
+  self_approval: "allow",
 };
 
 /** The approval gate settings as the form holds them: strings, possibly
@@ -176,6 +183,7 @@ export type ApprovalGateForm = {
   /** Seconds; blank: 24 hours. */
   maxApprovalAgeS: string;
   replaceWaitingRuns: ReplaceWaitingRuns;
+  selfApproval: SelfApproval;
 };
 
 /** The form for stored settings (or the defaults). */
@@ -187,6 +195,7 @@ export function approvalGateToForm(g?: ApprovalGateLike | null): ApprovalGateFor
     requiredApprovals: gate.required_approvals != null ? String(gate.required_approvals) : "",
     maxApprovalAgeS: String(gate.max_approval_age_s),
     replaceWaitingRuns: gate.replace_waiting_runs ?? "allow",
+    selfApproval: gate.self_approval ?? "allow",
   };
 }
 
@@ -201,6 +210,7 @@ export type BaselineBody = ProtectionBody & {
     required_approvals: number | null;
     max_approval_age_s: number;
     replace_waiting_runs: ReplaceWaitingRuns;
+    self_approval: SelfApproval;
   };
 };
 
@@ -288,9 +298,18 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
         required_approvals: requiredN,
         max_approval_age_s: maxAge ?? DEFAULT_MAX_APPROVAL_AGE_S,
         replace_waiting_runs: gate.replaceWaitingRuns,
+        self_approval: gate.selfApproval,
       },
     },
   };
+}
+
+/** The warning a list of one person shows where whoever started a run does not
+ *  count, or `null`: nobody can approve a run that person started. */
+export function soleApproverWarning(selfApproval: SelfApproval, entries: readonly Entry[]): string | null {
+  const only = entries.length === 1 ? entries[0]! : null;
+  if (selfApproval === "allow" || only === null || only.kind !== "person") return null;
+  return `Runs that ${only.name} starts can not be approved by anyone. Add another approver.`;
 }
 
 /** The warning an Environment with a wait timer and no approvers shows, or
@@ -406,7 +425,8 @@ export function planSave(env: EditableEnvironmentLike, form: EnvironmentEditForm
     p.approval_gate.added_gate_expiry_s !== (wasGate.added_gate_expiry_s ?? null) ||
     p.approval_gate.required_approvals !== (wasGate.required_approvals ?? null) ||
     p.approval_gate.max_approval_age_s !== wasGate.max_approval_age_s ||
-    p.approval_gate.replace_waiting_runs !== (wasGate.replace_waiting_runs ?? "allow")
+    p.approval_gate.replace_waiting_runs !== (wasGate.replace_waiting_runs ?? "allow") ||
+    p.approval_gate.self_approval !== (wasGate.self_approval ?? "allow")
   ) {
     writes.push({ part: "baseline", body: p });
   }

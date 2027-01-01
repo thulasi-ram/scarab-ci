@@ -16,7 +16,8 @@
 // owner, `?maintains=acme/production` someone who only maintains that
 // environment (mock/identity.ts). `?gates=` picks the dashboard inbox's state (mock/gates.ts),
 // `?connections=` a plugin page's Connections section (mock/plugins.ts), and
-// `?environments=none` empties the org's Environments (mock/environments.ts).
+// `?environments=none` empties the org's Environments, and `own-run` has
+// production refuse the approval of whoever started a Run (mock/environments.ts).
 //
 // The fixtures live in the files beside this one, one per domain; router.ts
 // maps a request to them. This file installs the fetch and EventSource patch.
@@ -96,7 +97,7 @@ export function installMock() {
   setOrgRoleScene(new URLSearchParams(window.location.search).get("org_role"));
   // Someone who only maintains environments: `?maintains=acme/production`.
   setMaintainsScene(new URLSearchParams(window.location.search).get("maintains"));
-  // An org with no Environments: `?environments=none`.
+  // The org's Environments: `?environments=none` or `own-run`.
   setEnvironmentsScene(new URLSearchParams(window.location.search).get("environments"));
   // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut|few`.
   setGateScene(new URLSearchParams(window.location.search).get("gates"));

@@ -16,7 +16,8 @@
         "added_gate_expiry_s": null,
         "required_approvals": null,
         "max_approval_age_s": 86400,
-        "replace_waiting_runs": "allow"
+        "replace_waiting_runs": "allow",
+        "self_approval": "allow"
       }
     },
     "eligibility": { "all_projects": false, "projects": ["web"] }
@@ -52,7 +53,8 @@
             "added_gate_expiry_s": null,
             "required_approvals": null,
             "max_approval_age_s": 86400,
-            "replace_waiting_runs": "allow"
+            "replace_waiting_runs": "allow",
+            "self_approval": "allow"
           }
         }
       },
@@ -76,7 +78,8 @@
             "added_gate_expiry_s": null,
             "required_approvals": null,
             "max_approval_age_s": 86400,
-            "replace_waiting_runs": "allow"
+            "replace_waiting_runs": "allow",
+            "self_approval": "allow"
           }
         }
       },
