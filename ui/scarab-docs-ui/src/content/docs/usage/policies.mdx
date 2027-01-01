@@ -29,6 +29,11 @@ characters), which a rule can compare when it must name exactly one person. Inpu
 before the id fields existed do not have them, so a rule reads them with `has()`. `GET /v1/policy-checkpoints` serves each checkpoint's full input schema: every field, its type,
 whether it can be absent, and what it means. The editor completes field names from it.
 
+To keep the person who started a Run from approving its deploy, use the Environment's own setting first:
+[Keep people from approving their own Runs](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs). It knows the approver list,
+linked accounts and unknown starters, and a Policy does not. Write a Policy when the rule is for every
+Environment of the org, for a gate that is not an Environment approval gate, or has an exception. Both can be on.
+
 At `gate.resolve`, `run.started_by` and `run.started_by_id` name the person who started the Run:
 who dispatched it, or the person the forge account that pushed or opened the pull request is
 linked to. A follow-up Run (`on: upstream`) keeps the person who started its chain.

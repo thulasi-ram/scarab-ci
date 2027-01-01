@@ -36,9 +36,10 @@ release.yml uses that version's section as the GitHub Release text. See
   who is no longer in the org loses the roles a re-sync gave them there, their API tokens for the org and their places on approver lists
   and in groups. Roles an admin gave stay. Nothing gives these back by itself. The org's security events list each one.
   [Who is a member](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#who-is-a-member).
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
+  An Environment's `self_approval: refuse` does nothing on 0.37, and holds again after the next upgrade.
   Everyone who signs in reads every org again on 0.37. Roles on all orgs do nothing there, and are back after the next upgrade.
 
 ### Features
@@ -48,6 +49,11 @@ release.yml uses that version's section as the GitHub Release text. See
   until an owner restores them. An open debug shell or followed log closes within about 30 seconds, as it now does after a sign-out or a
   lost role too. Service accounts go on.
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
+- **An Environment can keep people from approving their own Runs.** Clear **Whoever started a run may approve it** on its page, or set
+  `approval_gate.self_approval: refuse`, also in Helm. The approval of whoever started or reran the Run then does not count, and a Run whose starter Scarab does not
+  know needs two different approvers. It is off until you set it. Turn it on after every server is upgraded: an older server beside a new one
+  still counts such an approval.
+  [Keep people from approving their own Runs](https://thulasi-ram.github.io/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs).
 - **List who has access.** **Download access review** on the Members page, or `scarab access export`, gives one row for each role,
   approver, group member, token, connected app and service account of an org, or of the whole server, as CSV or JSON.
   [List who has access](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#list-who-has-access).

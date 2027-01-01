@@ -6,9 +6,8 @@
 - **Builds on:** 0075 (Policies), 0078 (the Environment approval gate), 0098 (member groups), 0101 (settings from Helm), 0103 (maintainers),
   0110 (service accounts)
 - **Changes in 0078:** an approval by the person who asked for the Run can be left out of the count
-- **Assumed, not yet confirmed by the owner:** a Run whose starter is unknown needs two approvers (section 2). Reverse it in one place, where
-  the three kinds of starter are told apart. The setting is off by default.
-- **Built:** nothing yet
+- **Built:** the setting (migration 0191), who asked for a Run, the count on the approve route, in the lists of waiting gates, after the wait
+  timer and at a launch, the gate panel and the Environment page. Not built: a service account as the starter, which waits for stage 2 of ADR 0110 §7.
 
 ## Context
 
@@ -42,7 +41,7 @@ of one org.
 An org Environment gets `self_approval`: `allow` (default, as today) or `refuse`. The page calls it "The person who started a Run may approve it".
 It is set for the Environment and holds for every repository; a repository cannot change it. It can be set by Helm, API and page, like
 `replace_waiting_runs` (migration 0140), and it is in `scarab config export`. Changing `refuse` to `allow` is a loosening and asks for a passkey. A
-maintainer's change is confirmed by an Admin, as their other changes are.
+maintainer confirms the change with a passkey in both directions, as their other changes (ADR 0103).
 
 ### 2. Who asked for a Run
 
@@ -50,8 +49,9 @@ maintainer's change is confirmed by an Admin, as their other changes are.
 - the person whose Rerun made the gate wait again, and at a launch the person whose Rerun produced this attempt;
 - for a Run that another Run started, the person who started the first one, and the one who reran it.
 
-The trigger record gets one of three answers: nobody, these people, or unknown. A follow-up Run carries the answer of the Run before it, so
-an unlinked push stays unknown down the chain. A Run from before this field is unknown.
+The trigger record names the people who asked, and says whether somebody unknown did; a schedule's Run names nobody. A follow-up Run carries the answer of the Run before it, so
+an unlinked push stays unknown down the chain. In a Run from before this field, the person it records as its starter is the one who asked; with none
+recorded, a schedule's Run included, the starter is unknown.
 
 Ids are compared after following linked accounts. A person with two accounts that were never linked is two people to Scarab. The author of a commit is not the starter when somebody else merged it. A Retry of a Step adds
 nobody: it repeats the same attempt under the same approval.
@@ -77,9 +77,10 @@ The people who asked are taken out of what the rules need:
 - a list for the repository: each of the others on it;
 - a list that becomes empty holds the gate. It never means that no approval is needed.
 
-The check is part of the built-in release rule (`gate_release` in `scarab-policy`), so it is decided and recorded with the other rules and its reason is
-in the Run's Policy decision. It applies at each place that counts approvals: the approve route, the lists of gates waiting for a person, the
-release after the wait timer, and the check when a deploy Step launches. An approval that does not count is kept in the history.
+The count is in `ApproverRules` (`scarab-project`), which the built-in release rule (`gate_release` in `scarab-policy`) asks, so it is decided and recorded
+with the other rules and its reason is in the Run's Policy decision. On the approve route a person who asked is refused before any passkey, and
+their approval is not recorded. It applies at each place that counts approvals: the approve route, the lists of gates waiting for a person, the
+release after the wait timer, and the check when a deploy Step launches. An approval given before the setting was turned on, or before its giver reran the Run, is kept in the history and not counted.
 
 Turning it on affects gates that wait and Steps that have not launched. A Step that runs goes on. At a launch, when the approvals without the ones
 of the people who asked no longer meet the rules, the launch is refused and the message says to rerun the gate.
@@ -96,12 +97,13 @@ An org-wide rule, or one with an exception, is still a Policy. Both can be on. T
 - An org where many people have not linked their GitHub account gets two approvals on most push Runs. The gate says why, and the docs say to
   link accounts before turning it on.
 - An Admin can turn it off, with a passkey and an event. Keep the Environment in Helm where that is not acceptable.
-- **Cost:** one column. The approve route already reads the trigger record and the Run's events when Policies apply; with `refuse` it reads them
-  always. At launch, one read of each more, only for a Step behind such an Environment. With `allow`, nothing.
+- **Cost:** one column. With `refuse`, the approve route, the list of waiting gates and a launch read the trigger record, the Run's events and the accounts
+  linked to the people who asked. With `allow`, nothing, except that creating a follow-up Run reads the events of the Run before it.
 - **Migration:** `ALTER TABLE org_environments ADD COLUMN self_approval TEXT NOT NULL DEFAULT 'allow'` with a CHECK. No rewrite. The table is small.
 - **Old and new servers together:** an old server ignores the field and would count the approval. New servers check again at launch, but an old one
-  may launch. Turn it on after every server is upgraded. After a rollback the column is gone and self-approval works again; a Policy is the way to keep
-  the rule across one.
+  may launch. A follow-up Run that an old server creates does not say who asked, so it counts as unknown and needs two people. An old server that saves
+  the Environment leaves the column as it is. Turn it on after every server is upgraded. After a rollback self-approval works again: the
+  column stays and older servers do not read it, so the setting is back after the next upgrade. A Policy is the way to keep the rule meanwhile.
 
 ## Alternatives considered
 

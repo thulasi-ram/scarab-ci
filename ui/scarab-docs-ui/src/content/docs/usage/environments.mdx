@@ -264,6 +264,40 @@ instead, whatever the pipeline asks for, and the run page says so. Changing it b
 needs a step-up. In the API it is `approval_gate.replace_waiting_runs`, `allow` or `refuse`; a
 write that leaves it out keeps what is stored.
 
+### Keep people from approving their own Runs
+
+By default the person who started a Run may approve it, if they are an approver. To require somebody else, clear **Whoever started
+a run may approve it** under **Approvers**. Then the approval of these people does not count:
+
+- who started the Run: by hand, through the API, or with a push or pull request from their linked forge account;
+- who reran the Run from the gate or from a Step before it;
+- who reran the deploy Step alone. That launch is refused when it needs their approval, and the message says to rerun the gate;
+- for a Run another Run started (`on: upstream`), who started or reran the first one.
+
+A Retry does not count as asking. Accounts linked in Scarab are one person, also when they were linked after the Run started. Two accounts
+that are not linked are two people.
+
+What the Environment needs is counted over the people who are left:
+
+| Approvers | Alice started the Run |
+|---|---|
+| alice, bob and carol, all required | bob and carol |
+| alice, bob and carol, 2 required | bob and carol |
+| alice and bob, 2 required | bob |
+| a group | its members except alice, as many as required |
+| alice | nobody can release it. The gate waits, and says to add an approver |
+| none, but the pipeline has a gate | anyone with write except alice |
+
+A Run a **schedule** started has no starter, so anyone on the list may approve it. When Scarab **does not know who started** a Run, such as a push from a
+forge account nobody has linked, two different people must approve, also where one is enough otherwise. Ask people to
+[link their forge account](/scarab-ci/usage/policies/#linking-a-forge-account-without-signing-in-with-it) before you turn this on.
+
+It holds for gates that wait now and Steps that have not launched. A Step that is running goes on. Turning it off again
+needs a step-up. In the API it is `approval_gate.self_approval`, `allow` or `refuse`; a write that leaves it out keeps what is stored. Servers
+older than this setting do not read it, so turn it on once every server is upgraded.
+
+### The check at launch
+
 Every launch of a Step that uses the authority checks the approval again, reruns and retries
 included. The launch is refused (the Step fails `Config` with the reason) when the Run's ref is no
 longer in the allowed refs, or when no approval gate upstream of it has released with the approver
