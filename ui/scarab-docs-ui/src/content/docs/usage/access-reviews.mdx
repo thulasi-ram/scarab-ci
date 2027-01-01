@@ -1,0 +1,126 @@
+---
+title: Access reviews and leavers
+description: Remove a person from every org on a Scarab server in one step, let them back in, list who has access to what as CSV or JSON, and limit how long tokens and sessions last.
+---
+
+This page is for the people who answer "who can get in?" and who act when somebody leaves. An **owner** here is someone in
+`scarab.oauth.owners`, who administers every org on the server.
+
+## Remove a person
+
+An owner opens the person under Organization settings › Members › **Manage**, in any org, and chooses **Remove access**. It works
+in a browser only, never with an API token, and asks for a passkey each time. The dialog first shows what goes and what is left for somebody else.
+
+Block the person at your login provider too. Scarab refuses the accounts it knows to be theirs. An account they never linked in
+Scarab, for example a second one at the provider, signs in as a new person.
+
+These end at once and together, in every org:
+
+- their sessions, in browsers and on the command line;
+- their API tokens, those they made for an agent included, and their connected apps;
+- their roles: in each org, in each repository and on all orgs;
+- their passkeys.
+
+Then Scarab takes them off each org's approver lists and [groups](/scarab-ci/usage/groups/), and they maintain no Environment any
+more. The rules are those for [someone who leaves the org on the forge](/scarab-ci/get-started/deploy-helm/#who-is-a-member): the last approver of an Environment stays on
+its list, because an Environment with no approvers lets anyone with Writer approve. Their approval counts for nothing, so add another approver.
+
+If one of the lists cannot be changed, the person has no access anyway. Their page says **Not finished** and names the list; **Finish**
+tries again.
+
+What goes on:
+
+- **Service accounts**, also those the person made or answers for. Choose another contact on the service account's page.
+- **Runs** they started, and gates that released already. On a gate that still waits, their approval stops counting, and the gate says why.
+- **An open debug shell** and a log they are following, until they are closed. Both are checked when they open. To close a shell now, cancel its Step.
+
+While a person is removed, a sign-in is refused and recorded in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records)
+with the reason `access_removed`. Nobody can give them a role, name them as an approver, group member or maintainer, or link one of their
+accounts to somebody else (409). A re-sync of collaborators skips them.
+
+### Who cannot be removed
+
+- **Someone on the owners list.** Scarab cannot change `scarab.oauth.owners`. Take them off it in the Helm values, upgrade, then
+  remove them. Until then the answer is 409 and names the setting. The list also wins later: a removed person who is put on it can sign in again.
+- **Yourself.** Ask another owner.
+- **A service account.** Delete it on its own page.
+
+The only Owner of an org can be removed. Owners of the server still administer that org.
+
+### Let them back in
+
+**Removed people**, a view on the Members page that only owners see, lists everyone who was removed, by whom, and the lists that still name them. Open the
+person and choose **Restore**; it asks for a passkey. They can sign in again, with no role, no token and no passkey. Nothing comes back by
+itself, and a role that was taken from them is not given back by a re-sync of collaborators.
+
+### With the API
+
+| Call | What it does |
+|------|--------------|
+| `GET /v1/principals/{id}/access` | what the person has, and what a removal would leave |
+| `DELETE /v1/principals/{id}/access` | remove them; sent again, it finishes a removal |
+| `POST /v1/principals/{id}/access/restore` | let them sign in again |
+| `GET /v1/removed-people` | everyone removed, with the lists that still name them |
+
+All four are for owners with a session. The install-wide security log records a removal as `person.removed` with what it ended, and a
+restore as `person.restored`. Each org where a role or token ended has a `left_org.access_removed` of its own.
+
+## When somebody leaves the GitHub org
+
+Scarab asks GitHub every 6 hours who is in each org, for every connection through a GitHub App, and takes away what the forge gave to
+somebody who left. An admin does nothing for that. [Who is a member](/scarab-ci/get-started/deploy-helm/#who-is-a-member) says what goes and what stays: a role that an
+admin gave in Scarab stays. The App needs the permission **Members: read**; without it the connection's page says that Scarab cannot tell who left.
+On Forgejo, and with a GitHub connection that uses a token, Scarab notices at the person's next sign-in only.
+
+## List who has access
+
+**Download access review**, on an org's Members page, saves a CSV file with one row for each thing that gives somebody access.
+An owner can also download one for every org at once, under **Removed people**. On the command line:
+
+```bash
+# One org: an Admin of it, also with an API token of role Admin.
+scarab access export --org acme --format csv > acme-access.csv
+
+# Every org: an owner, with a session id in SCARAB_TOKEN.
+scarab access export --format json > access.json
+```
+
+An API token belongs to one org, so it cannot read the list of every org. Each read is in the security log as `access_review.read`, because the
+list names everyone.
+
+`kind` says what a row is:
+
+| Kind | One row for each |
+|------|------------------|
+| `install_owner` | person the owners list names, and entry of it that nobody has signed in with |
+| `all_orgs_role` | role on all orgs |
+| `org_role`, `repository_role` | role a person holds there |
+| `approver` | person or group on an Environment's approver list; `repository` is set for a repository's own list |
+| `group_member` | member of a group; for a forge team, `read_at` is when the forge listed its members |
+| `maintainer` | Environment a person maintains |
+| `api_token`, `connected_app` | one that works now |
+| `service_account_role`, `service_account_token` | role and token of a service account; `contact` answers for it |
+| `reads_without_role` | person who reads because of [`signInReads: everyone`](/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read) |
+
+- The other columns are the person's id, handle, linked accounts and last sign-in, the org, repository, Environment, name and role, and
+  when it was made, last used and expires. `origin` says where a role came from: `native` was given in Scarab, `import:github` by a re-sync of collaborators.
+- An empty cell is something Scarab does not store. When an org or repository role was given, and by whom, is in the security log.
+- `removed` is `yes` for a person whose access was removed. Such a row gives them nothing.
+- There is no token value in it. The only email addresses are those an operator wrote in the owners list, and a handle that is one.
+- The CSV puts a `'` before a cell that starts with `=`, `+`, `-` or `@`, since a spreadsheet would run it as a formula.
+- Times are UTC in the CSV, and milliseconds since 1970 in the JSON.
+
+## Limit how long tokens and sessions last
+
+```yaml
+scarab:
+  tokens:
+    maxDays: 90       # 1 to 365, the default
+  sessions:
+    maxHours: 12      # 1 to 24, the default
+```
+
+`maxDays` is the longest lifetime of a new API token and of a service account's token; a request for more is refused. A new connected app lasts
+at most that long, and never more than 90 days. `maxHours` is how long a session lasts from the sign-in. Another value fails the Helm render and the server's start.
+
+Tokens and sessions that exist keep the end they were given. To find tokens that last longer than a new limit, look at `expires_at` in the access review.

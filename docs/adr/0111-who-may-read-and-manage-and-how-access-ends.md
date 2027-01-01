@@ -13,7 +13,7 @@
   - a person who administers an org only through the role on all orgs cannot name themselves there (section 2; reverse by deleting one
     check in four places);
   - a refused visit still puts the person on the org's "Signed in, no role" list (section 1; reverse by deleting one call)
-- **Built:** sections 1 and 2. Sections 3 to 6 are not built yet.
+- **Built:** sections 1 to 6.
 
 ## Context
 

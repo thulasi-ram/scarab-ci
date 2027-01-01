@@ -125,6 +125,7 @@ export default defineConfig({
             { label: 'API tokens', slug: 'usage/api-tokens' },
             { label: 'Connected apps', slug: 'usage/connected-apps' },
             { label: 'Service accounts', slug: 'usage/service-accounts' },
+            { label: 'Access reviews and leavers', slug: 'usage/access-reviews' },
             { label: 'Runs', slug: 'usage/runs' },
             { label: 'File parameters', slug: 'usage/file-parameters' },
             { label: 'Run logs', slug: 'usage/run-logs' },
