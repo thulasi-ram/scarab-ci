@@ -224,11 +224,29 @@ Pipeline and Scheduled only filters apply to them too; a filter a refused trigge
 with a link to <a href="/scarab-ci/beta/usage/pipeline-syntax/">Pipeline syntax</a> and a <strong>Run pipeline</strong> button:</p>
 <div class="expressive-code"><link rel="stylesheet" href="/scarab-ci/beta/_astro/ec.pra18.css"><script type="module" src="/scarab-ci/beta/_astro/ec.0vx5m.js"></script><figure class="frame has-title not-content"><figcaption class="header"><span class="title">.scarab/ci.yaml</span></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#79C0FF;--1:#0550AE">on</span><span style="--0:#E6EDF3;--1:#1F2328">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">push</span><span style="--0:#E6EDF3;--1:#1F2328">: {}</span></div></div><div class="ec-line"><div class="code"><span style="--0:#7EE787;--1:#116329">steps</span><span style="--0:#E6EDF3;--1:#1F2328">:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#E6EDF3;--1:#1F2328">  </span></span><span style="--0:#E6EDF3;--1:#1F2328">- </span><span style="--0:#7EE787;--1:#116329">id</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">test</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">image</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">rust:1-bookworm</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">command</span><span style="--0:#E6EDF3;--1:#1F2328">: [</span><span style="--0:#A5D6FF;--1:#0A3069">cargo</span><span style="--0:#E6EDF3;--1:#1F2328">, </span><span style="--0:#A5D6FF;--1:#0A3069">test</span><span style="--0:#E6EDF3;--1:#1F2328">]</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="on:  push: {}steps:  - id: test    image: rust:1-bookworm    command: [cargo, test]"><div></div></button></div></figure></div>
 <div class="sl-heading-wrapper level-h2"><h2 id="starting-a-run-by-hand">Starting a Run by hand</h2><a class="sl-anchor-link" href="#starting-a-run-by-hand"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Starting a Run by hand”</span></a></div>
-<p><strong>Run pipeline</strong> on a repository lists the pipelines at a branch, tag or commit that declare
-<code dir="auto">on: manual</code>. Pick one and its run form opens in a dialog: the required inputs, then the optional
-ones with their defaults, then an optional reason, which becomes the Run’s title. The form checks
-that required inputs are set and that values have the right type and are allowed options; the
-pipeline’s <code dir="auto">validate:</code> rules run on the server when you press <strong>Run</strong>.</p>
+<p><strong>Run pipeline</strong> on a repository opens a page with the pipelines that declare <code dir="auto">on: manual</code>. Pick one
+to see the Steps that will run, with the gates among them, and its inputs. The last field
+takes a reason, which becomes the Run’s title; some Environments require one. The form checks that the inputs the pipeline
+needs are set and that values have the right type and are allowed options; the pipeline’s
+<code dir="auto">validate:</code> rules run on the server when you press <strong>Run</strong>.</p>
+<ul>
+<li><strong>The list</strong> starts with the pipelines you ran last. The others sit under the
+<a href="/scarab-ci/beta/usage/pipeline-syntax/#the-model-in-brief"><code dir="auto">display_category</code></a> each file names, and the ones that
+name none under <strong>Other</strong>. Click a category to close it; the browser remembers that. The bars are
+the pipeline’s newest Runs, on any branch: the colour is the result and the height is the time it took.</li>
+<li><strong>The branch button</strong> picks where the pipeline is read from: a branch, a tag, or a commit that you
+paste. It starts on the default branch. What you typed stays when you pick another branch or another
+pipeline, except for secrets: type those again.</li>
+<li><strong>What will run</strong> is the pipeline at that branch, before any <code dir="auto">when:</code> is decided, so a Run can skip
+a Step that is drawn here. An approval shows how many people must approve when the Environment
+sets one number for it. When the Environment takes no Run from this branch or this repository, the
+page says so. Your inputs and the org’s <a href="/scarab-ci/beta/usage/policies/">Policies</a> are checked when you press <strong>Run</strong>.</li>
+<li><strong>Usually finishes in</strong> is the median over the newest Runs that succeeded, when there are at least three.
+It counts the time a Run waited, at a gate for example.</li>
+<li><strong>Fill in from run #N</strong> copies the inputs of the pipeline’s newest Run into the form. It never copies a secret.</li>
+</ul>
+<p><code dir="auto">/</code> goes to the search, the arrow keys move through the list, and Ctrl+Enter (Cmd+Enter on a Mac)
+starts the Run.</p>
 <p>A Run started at a commit that is not in the repository’s default branch, or at a pull request
 from another repository, runs as <strong>fork code</strong>. It gets the limits a fork’s pull request gets: no
 secrets, no cloud identities (see <a href="/scarab-ci/beta/usage/cloud-identities/">Cloud identities</a>), a
