@@ -733,14 +733,9 @@ impl SecretInjectingExecutor {
         OpenedSecrets::of(self.db.as_ref(), self.sealer.as_deref(), &step.run, spec)
             .await
             .map_err(|e| match e {
-                NotOpened::Expired => {
-                    ExecError::Refused("the secret input has expired; start a new Run".to_string())
-                }
+                NotOpened::Expired => ExecError::Refused(e.to_string()),
                 // As a stored secret: a replica with the key can still open it.
-                NotOpened::Unreadable { input, why } => {
-                    ExecError::Other(format!("the secret input `{input}` cannot be read: {why}"))
-                }
-                NotOpened::Db(e) => ExecError::Other(e.to_string()),
+                NotOpened::Unreadable { .. } | NotOpened::Db(_) => ExecError::Other(e.to_string()),
             })
     }
 

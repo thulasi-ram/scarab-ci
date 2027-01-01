@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::cel;
@@ -266,12 +267,9 @@ pub enum ParamType {
     /// A string constrained to one of a fixed `options` list.
     Choice,
     /// A file the caller uploads, placed at the input's `path` in the
-    /// Workspace. It takes no text value and has no default.
+    /// Workspace. It takes no text value and has no default. One with
+    /// `secret: true` is never placed there ([`ParamSpec::is_workspace_file`]).
     File,
-    /// A secret the caller types (ADR 0108): a file for each Step that names
-    /// it in `secrets:`. It is never one of the resolved parameters, so no
-    /// expression and no `SCARAB_PARAM_*` can hold it.
-    Secret,
 }
 
 /// What a text value must be (`format:`). It is checked and left unchanged.
@@ -303,7 +301,7 @@ impl ParamFormat {
 /// The most secret inputs a Pipeline may declare.
 pub const MAX_SECRET_INPUTS: usize = 8;
 
-/// The largest value a secret input takes.
+/// The largest value a secret input takes, in bytes: of its text, or of its file.
 pub const SECRET_INPUT_MAX_BYTES: usize = 32 * 1024;
 
 impl ParamType {
@@ -315,7 +313,6 @@ impl ParamType {
             ParamType::Number => "number",
             ParamType::Choice => "choice",
             ParamType::File => "file",
-            ParamType::Secret => "secret",
         }
     }
 }
@@ -360,10 +357,37 @@ pub struct ParamSpec {
     /// the number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<u64>,
-    /// What the text of a `string` or a `secret` must be. Left out of the
-    /// stored IR when absent.
+    /// What the text of a `string` must be. Left out of the stored IR when
+    /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<ParamFormat>,
+    /// Whether the value is a secret (ADR 0109), whatever its type. A secret
+    /// is never one of the resolved parameters, so no expression and no
+    /// `SCARAB_PARAM_*` can hold it: a Step gets it as a file by naming it in
+    /// `secrets:`, and a library or a plugin gate through a secret input of
+    /// its own. Left out of the stored IR when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+impl ParamSpec {
+    /// Whether the input's file is uploaded and placed in the Workspace. Ask
+    /// this, never the type alone: a secret file is neither.
+    pub fn is_workspace_file(&self) -> bool {
+        self.r#type == ParamType::File && !self.secret
+    }
+}
+
+/// `type:` as written, and whether it is the `type: secret` of Scarab 0.35. A
+/// Run stored then still reads, as the `string` with `secret: true` it is;
+/// the compiler refuses one in a file (validate/secret_inputs.rs).
+fn written_type<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(ParamType, bool), D::Error> {
+    use serde::de::IntoDeserializer;
+    let text = std::borrow::Cow::<'de, str>::deserialize(d)?;
+    if text == "secret" {
+        return Ok((ParamType::String, true));
+    }
+    ParamType::deserialize(text.as_ref().into_deserializer()).map(|t| (t, false))
 }
 
 impl<'de> Deserialize<'de> for ParamSpec {
@@ -376,8 +400,8 @@ impl<'de> Deserialize<'de> for ParamSpec {
         #[serde(deny_unknown_fields)]
         struct Full {
             name: String,
-            #[serde(rename = "type", default)]
-            r#type: ParamType,
+            #[serde(rename = "type", default, deserialize_with = "written_type")]
+            r#type: (ParamType, bool),
             #[serde(default = "default_true")]
             required: bool,
             #[serde(default)]
@@ -394,6 +418,8 @@ impl<'de> Deserialize<'de> for ParamSpec {
             max_size: Option<u64>,
             #[serde(default)]
             format: Option<ParamFormat>,
+            #[serde(default)]
+            secret: bool,
         }
 
         /// Dispatched on the input's SHAPE rather than by `#[serde(untagged)]`,
@@ -421,6 +447,7 @@ impl<'de> Deserialize<'de> for ParamSpec {
                     path: None,
                     max_size: None,
                     format: None,
+                    secret: false,
                 })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -430,7 +457,7 @@ impl<'de> Deserialize<'de> for ParamSpec {
                 let f = Full::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
                 Ok(ParamSpec {
                     name: f.name,
-                    r#type: f.r#type,
+                    r#type: f.r#type.0,
                     required: f.required,
                     default: f.default,
                     options: f.options,
@@ -439,6 +466,7 @@ impl<'de> Deserialize<'de> for ParamSpec {
                     path: f.path,
                     max_size: f.max_size,
                     format: f.format,
+                    secret: f.secret || f.r#type.1,
                 })
             }
         }
@@ -548,7 +576,6 @@ pub fn coerce(raw: &serde_json::Value, ty: ParamType) -> Result<serde_json::Valu
             ))),
         },
         ParamType::File => Err(param_err("a file input takes an uploaded file, not text")),
-        ParamType::Secret => Err(param_err("a secret input is not a parameter value")),
     }
 }
 
@@ -592,39 +619,61 @@ fn format_problem(spec: &ParamSpec, value: &serde_json::Value) -> Option<String>
     spec.format?.problem(value.as_str()?)
 }
 
-/// The value a caller supplies for the secret input `spec`, out of
-/// `{"secret": "<text>"}`. A refusal never quotes what was sent.
-pub fn secret_input_value<'a>(
-    spec: &ParamSpec,
-    raw: &'a serde_json::Value,
-) -> Result<&'a str, String> {
-    let text = match raw.as_object() {
-        Some(o) if o.len() == 1 => o.get("secret").and_then(|v| v.as_str()),
+/// The value a caller supplies for the secret input `spec`, as the bytes a
+/// Step reads: out of `{"secret": "<text>"}`, or `{"secret_base64": "…"}`
+/// for a `file`. A refusal never quotes what was sent.
+pub fn secret_input_value(spec: &ParamSpec, raw: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let (key, shape) = match spec.r#type {
+        ParamType::File => (
+            SECRET_FILE_KEY,
+            "`{\"secret_base64\": \"<the file, in base64>\"}`",
+        ),
+        _ => (SECRET_TEXT_KEY, "`{\"secret\": \"<text>\"}`"),
+    };
+    let sent = match raw.as_object() {
+        Some(o) if o.len() == 1 => o.get(key).and_then(|v| v.as_str()),
         _ => None,
     }
-    .ok_or("a secret input takes `{\"secret\": \"<text>\"}`")?;
-    if text.is_empty() {
+    .ok_or_else(|| format!("a secret `{}` input takes {shape}", spec.r#type.as_str()))?;
+    let value = match spec.r#type {
+        ParamType::File => base64::engine::general_purpose::STANDARD
+            .decode(sent)
+            .map_err(|_| "the secret file is not valid base64")?,
+        _ => sent.as_bytes().to_vec(),
+    };
+    if value.is_empty() {
         return Err("the secret is empty".into());
     }
-    if text.len() > SECRET_INPUT_MAX_BYTES {
+    if value.len() > SECRET_INPUT_MAX_BYTES {
         return Err(format!(
             "the secret is {} bytes, over the {SECRET_INPUT_MAX_BYTES} a secret input takes",
-            text.len()
+            value.len()
         ));
     }
-    if text.contains('\0') {
+    if spec.r#type == ParamType::File {
+        return Ok(value);
+    }
+    if sent.contains('\0') {
         return Err("the secret contains a NUL character".into());
     }
-    match spec.format.and_then(|f| f.problem(text)) {
+    if spec.r#type == ParamType::Number && coerce(&sent.into(), ParamType::Number).is_err() {
+        return Err("the secret is not a number".into());
+    }
+    match spec.format.and_then(|f| f.problem(sent)) {
         Some(why) => Err(format!("the secret {why}")),
-        None => Ok(text),
+        None => Ok(value),
     }
 }
 
-/// Whether `raw` has the shape of a secret input's value. One sent for
-/// another type is refused without a word of it.
-fn looks_secret(raw: &serde_json::Value) -> bool {
-    raw.as_object().is_some_and(|o| o.contains_key("secret"))
+/// The key a request sends a secret's text under, and a secret file's base64.
+pub const SECRET_TEXT_KEY: &str = "secret";
+pub const SECRET_FILE_KEY: &str = "secret_base64";
+
+/// The secret `raw` holds as a request sends it, whatever input it is for.
+pub fn sent_secret(raw: &serde_json::Value) -> Option<&serde_json::Value> {
+    let sent = raw.as_object()?;
+    sent.get(SECRET_TEXT_KEY)
+        .or_else(|| sent.get(SECRET_FILE_KEY))
 }
 
 /// Resolve a caller's `supplied` values against an interface's declared params
@@ -633,8 +682,8 @@ fn looks_secret(raw: &serde_json::Value) -> bool {
 /// and each `validate:` predicate, and reject unknown/extra params. Returns the
 /// fully-typed `name → value` map.
 ///
-/// A `type: secret` input is checked ([`secret_input_value`]) and is **not** in
-/// the map: the caller takes its value from `supplied`.
+/// A secret input is checked ([`secret_input_value`]) and is **not** in the
+/// map: the caller takes its value from `supplied`.
 ///
 /// All problems are aggregated into a single [`PipelineError::Validation`], one
 /// line per offending parameter.
@@ -654,11 +703,11 @@ pub fn resolve_params(
     }
 
     for p in &iface.inputs {
-        if p.r#type == ParamType::File {
+        if p.is_workspace_file() {
             resolve_file_input(p, supplied.get(&p.name), &mut resolved, &mut errors);
             continue;
         }
-        if p.r#type == ParamType::Secret {
+        if p.secret {
             match supplied.get(&p.name) {
                 None => errors.push(format!("`{}`: required parameter not supplied", p.name)),
                 Some(raw) => {
@@ -669,11 +718,10 @@ pub fn resolve_params(
             }
             continue;
         }
-        if supplied.get(&p.name).is_some_and(looks_secret) {
+        if supplied.get(&p.name).and_then(sent_secret).is_some() {
             errors.push(format!(
-                "`{}`: is a `{}` input and does not take a secret",
-                p.name,
-                p.r#type.as_str()
+                "`{}`: is not a secret input and does not take a secret",
+                p.name
             ));
             continue;
         }
@@ -715,7 +763,7 @@ pub const FILE_INPUT_HINT: &str = "upload the file with `POST /v1/repos/{org}/{r
      then pass `{\"upload\": \"<id>\"}`, or reuse a Run's file with \
      `{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`";
 
-/// Resolve a `type: file` input (ADR 0096 §1). The value a caller supplies is
+/// Resolve a file input (ADR 0096 §1). The value a caller supplies is
 /// an object naming the file (`{"upload": "<id>"}`); its shape is the
 /// server's to check, since only the server can read an Upload. The input
 /// resolves to its **text view**, the declared path ([`file_input_text`]),
@@ -745,9 +793,9 @@ fn resolve_file_input(
 
 /// A file input's text: its declared path (ADR 0096 §1). `SCARAB_PARAM_<NAME>`,
 /// `${{ inputs.<name> }}`, `when:` and the concurrency key all read this,
-/// never the stored filename. `None` for an input that is not `type: file`.
+/// never the stored filename. `None` for an input that places no file.
 pub fn file_input_text(spec: &ParamSpec) -> Option<&str> {
-    if spec.r#type != ParamType::File {
+    if !spec.is_workspace_file() {
         return None;
     }
     spec.path.as_deref()
@@ -764,7 +812,7 @@ pub fn text_view(
 ) -> BTreeMap<String, serde_json::Value> {
     let mut out = params.clone();
     for spec in declared {
-        if spec.r#type == ParamType::Secret {
+        if spec.secret {
             out.remove(&spec.name);
             continue;
         }
@@ -826,20 +874,21 @@ pub fn validate_param_specs(specs: &[ParamSpec], label: &str, diagnostics: &mut 
         // A file or secret input's `required` and `default` rules have their
         // own wording (validate/file_inputs.rs, validate/secret_inputs.rs):
         // it has no default at all.
-        let file = matches!(p.r#type, ParamType::File | ParamType::Secret);
-        if p.required && p.default.is_some() && !file {
+        let asked = p.secret || p.r#type == ParamType::File;
+        if p.required && p.default.is_some() && !asked {
             diagnostics.push(format!(
                 "{label}: parameter `{}` is `required` but also declares a `default` (remove one)",
                 p.name
             ));
         }
-        if !p.required && p.default.is_none() && !file {
+        if !p.required && p.default.is_none() && !asked {
             diagnostics.push(format!(
                 "{label}: optional parameter `{}` must declare a `default`",
                 p.name
             ));
         }
         match p.r#type {
+            _ if p.secret => {}
             ParamType::Choice => match p.options.as_deref() {
                 None | Some([]) => diagnostics.push(format!(
                     "{label}: choice parameter `{}` must declare a non-empty `options` list",
@@ -862,7 +911,7 @@ pub fn validate_param_specs(specs: &[ParamSpec], label: &str, diagnostics: &mut 
                     }
                 }
             },
-            ParamType::File | ParamType::Secret => {}
+            ParamType::File => {}
             _ => {
                 if let Some(def) = &p.default {
                     match coerce(def, p.r#type) {
@@ -919,12 +968,16 @@ mod tests {
     #[test]
     fn a_secret_is_checked_kept_out_of_the_parameters_and_never_quoted() {
         let i = declared(json!([
+            // As a Run started on Scarab 0.35 stored it.
             { "name": "pw", "type": "secret" },
-            { "name": "db", "type": "secret", "format": "json" },
+            { "name": "db", "secret": true, "format": "json" },
+            { "name": "pin", "type": "number", "secret": true },
+            { "name": "crt", "type": "file", "secret": true },
             "region",
         ]));
         let ok = supplied(json!({
             "pw": { "secret": "hunter2" }, "db": { "secret": "{\"a\": 1}" }, "region": "eu",
+            "pin": { "secret": "0042" }, "crt": { "secret_base64": "/wAK" },
         }));
         assert_eq!(
             resolve_params(&i, &ok).unwrap(),
@@ -941,6 +994,11 @@ mod tests {
             ),
             ("db", json!({ "secret": "{\"hunter2\": hunter2" })),
             ("region", json!({ "secret": "hunter2" })),
+            ("region", json!({ "secret_base64": "aHVudGVyMg==" })),
+            ("pin", json!({ "secret": "hunter2" })),
+            ("pin", json!({ "secret_base64": "aHVudGVyMg==" })),
+            ("crt", json!({ "secret": "hunter2" })),
+            ("crt", json!({ "secret_base64": "hunter2!" })),
         ] {
             let mut bad = ok.clone();
             bad.insert(name.into(), sent);
@@ -950,6 +1008,10 @@ mod tests {
         }
         let e = resolve_params(&i, &supplied(json!({ "region": "eu" }))).unwrap_err();
         assert!(e.to_string().contains("`pw`: required"), "{e}");
+        // What the Step gets is exactly what was sent.
+        let bytes = |n: usize, name: &str| secret_input_value(&i.inputs[n], &ok[name]).unwrap();
+        assert_eq!(bytes(2, "pin"), b"0042");
+        assert_eq!(bytes(3, "crt"), [0xff, 0, b'\n']);
     }
 
     /// Kills: `format: json` that lets broken JSON reach a Step, or changes
@@ -981,6 +1043,7 @@ mod tests {
             path: None,
             max_size: None,
             format: None,
+            secret: false,
         }
     }
 

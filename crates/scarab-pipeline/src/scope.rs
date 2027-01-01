@@ -174,6 +174,7 @@ impl Binding {
                 path: None,
                 max_size: None,
                 format: param.format,
+                secret: false,
             })),
             value: BoundValue::Template(template),
         }
@@ -184,6 +185,15 @@ impl Binding {
         Binding {
             param: None,
             value: BoundValue::File(placement),
+        }
+    }
+
+    /// A secret input of a library or a plugin gate bound to the Run's secret
+    /// input `input`.
+    pub fn secret(input: impl Into<String>) -> Self {
+        Binding {
+            param: None,
+            value: BoundValue::Secret(input.into()),
         }
     }
 }
@@ -205,6 +215,28 @@ pub enum BoundValue {
     /// receives the Run's file at that path. Since
     /// [`crate::IR_VERSION_FILE_PARAMS`].
     File(FilePlacement),
+    /// A secret input bound to the caller's, followed through every caller to
+    /// the Run's secret input of this name (ADR 0109). It holds the name and
+    /// never the value, and no expression reads it. Since
+    /// [`crate::IR_VERSION_SECRET_MODIFIER`].
+    Secret(String),
+}
+
+/// The stored input of a plugin gate that stands for a secret: the name of
+/// the Run's secret input and nothing of its value. Every other stored input
+/// is a string, a boolean or a number.
+const SECRET_REFERENCE_KEY: &str = "secret_input";
+
+/// What a plugin gate's stored inputs hold in place of the Run's secret input
+/// `input` ([`BoundValue::Secret`]).
+pub(crate) fn secret_reference(input: &str) -> serde_json::Value {
+    serde_json::json!({ SECRET_REFERENCE_KEY: input })
+}
+
+/// The Run's secret input that `stored`, one of a plugin gate's stored
+/// inputs, stands for.
+pub fn referenced_secret(stored: &serde_json::Value) -> Option<&str> {
+    stored.as_object()?.get(SECRET_REFERENCE_KEY)?.as_str()
 }
 
 /// Where one of the Run's file inputs lands for a Step (ADR 0096 §4): the
@@ -258,7 +290,7 @@ pub fn file_placements(scope: Option<&Scope>, declared: &[ParamSpec]) -> Vec<Fil
     let mut out: Vec<FilePlacement> = if reads_run_inputs(scope) {
         declared
             .iter()
-            .filter(|p| p.r#type == ParamType::File)
+            .filter(|p| p.is_workspace_file())
             .filter_map(|p| Some(FilePlacement::new(&p.name, p.path.as_deref()?, None)))
             .collect()
     } else {
@@ -538,6 +570,12 @@ impl Input {
     /// An input from outside, by its declared type.
     fn outside(param: &ParamSpec) -> Self {
         match param.r#type {
+            // No expression reads a secret input.
+            _ if param.secret => Input {
+                source: Source::Fixed,
+                options: None,
+                path: None,
+            },
             ParamType::Choice => Input {
                 source: Source::Fixed,
                 options: Some(param.options.clone().unwrap_or_default()),
@@ -550,8 +588,7 @@ impl Input {
                 options: None,
                 path: param.path.clone(),
             },
-            // No expression reads a secret input.
-            ParamType::Boolean | ParamType::Number | ParamType::Secret => Input {
+            ParamType::Boolean | ParamType::Number => Input {
                 source: Source::Fixed,
                 options: None,
                 path: None,
@@ -616,6 +653,8 @@ impl InputSources {
                                     };
                                     return (name.clone(), input);
                                 }
+                                // No expression reads it.
+                                BoundValue::Secret(_) => Source::Fixed,
                                 // A template with no caller scope fails at
                                 // launch; until then it is from outside.
                                 BoundValue::Template(t) => match &caller {

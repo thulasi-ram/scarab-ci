@@ -5,8 +5,9 @@ use super::LibsRef;
 use crate::compile::bind::{
     bind_with, carry_invoke_fields, check_reads, exposed_outputs, invoke_output_scope,
     library_step_scope, namespace_ref, namespace_view, placement_map, plugin_gate_nodes,
-    rewrite_through_seam, BoundWith, Level, Written,
+    rewrite_through_seam, BoundWith, Written,
 };
+use crate::compile::level::Level;
 use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget, ReadInvoke};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
@@ -15,6 +16,7 @@ use crate::compile::limits::{
 };
 use crate::compile::matrix::{matrix_skip_when_needed, needs_on_no_steps, resolve_matrix_inputs};
 use crate::compile::permissions;
+use crate::compile::secret_inputs;
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -363,6 +365,7 @@ fn inline_level(
                 ));
             }
             let mut step = step.clone();
+            secret_inputs::split_off(&mut step, level, diagnostics);
             match level.library {
                 Some((label, declared)) => {
                     check_registry_auth_input(&step, label, declared, diagnostics);
@@ -652,6 +655,13 @@ fn inline_level(
         // The library's list against its own Steps (ADR 0099 §2).
         diagnostics.extend(
             permissions::check(&lib, kind == OriginKind::Library)
+                .into_iter()
+                .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
+        );
+
+        // Inside the library too, no expression reads a secret (ADR 0109).
+        diagnostics.extend(
+            secret_inputs::reads(&lib)
                 .into_iter()
                 .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
         );

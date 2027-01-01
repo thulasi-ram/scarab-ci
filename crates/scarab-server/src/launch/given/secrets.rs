@@ -1,4 +1,4 @@
-//! A dispatch's secret inputs (ADR 0108): checking who gives them, making the
+//! A dispatch's secret inputs (ADR 0108, ADR 0109): checking who gives them, making the
 //! text people see in place of each, and sealing them once the Run's first row
 //! exists.
 //!
@@ -10,8 +10,7 @@ use std::collections::BTreeMap;
 use hmac::{Hmac, Mac};
 use scarab_engine::ports::NewSecretInput;
 use scarab_engine::{Db, DbError, RunId, Timestamp};
-use scarab_pipeline::params::secret_input_value;
-use scarab_pipeline::{ParamSpec, ParamType, PipelineIr};
+use scarab_pipeline::{secret_input_value, sent_secret, ParamSpec, ParamType, PipelineIr};
 use scarab_secrets::Sealer;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -55,13 +54,13 @@ pub struct CheckedSecrets<'a> {
 
 struct CheckedSecret {
     name: String,
-    value: String,
+    value: Vec<u8>,
     shown: String,
 }
 
 fn declared(ir: &PipelineIr) -> impl Iterator<Item = &ParamSpec> {
     let inputs = ir.interface.inputs.iter();
-    inputs.filter(|p| p.r#type == ParamType::Secret)
+    inputs.filter(|p| p.secret)
 }
 
 /// Refuse a dispatch of a Pipeline with a secret input by anyone but a
@@ -95,8 +94,11 @@ pub(crate) fn check<'a>(
             .map_err(|why| SecretRefusal::Invalid(format!("`{}`: {why}", spec.name)))?;
         entries.push(CheckedSecret {
             name: spec.name.clone(),
-            value: value.to_string(),
-            shown: shown_text(value),
+            shown: match std::str::from_utf8(&value) {
+                Ok(text) if spec.r#type != ParamType::File => shown_text(text),
+                _ => format!("a file of {} bytes", value.len()),
+            },
+            value,
         });
     }
     if entries.is_empty() {
@@ -169,8 +171,8 @@ impl CheckedSecrets<'_> {
     ) -> Result<(), TriggerError> {
         let mut rows = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
-            let sealed = sealed_inputs::seal(self.sealer, run, &e.name, e.value.as_bytes())
-                .map_err(|err| {
+            let sealed =
+                sealed_inputs::seal(self.sealer, run, &e.name, &e.value).map_err(|err| {
                     DbError::Other(format!(
                         "the secret input `{}` was not sealed: {err}",
                         e.name
@@ -190,7 +192,7 @@ impl CheckedSecrets<'_> {
 /// key covers it: a secret's as a keyed hash, so the stored digest cannot be
 /// used to guess it. Any other value is itself.
 pub(crate) fn digest_value(sealer: Option<&dyn Sealer>, name: &str, raw: &Value) -> Value {
-    let Some(secret) = raw.as_object().and_then(|o| o.get("secret")) else {
+    let Some(secret) = sent_secret(raw) else {
         return raw.clone();
     };
     // With no key the dispatch is refused, whatever it sent.
@@ -240,7 +242,7 @@ mod tests {
     #[test]
     fn a_secret_input_needs_its_value_and_the_repositorys_own_code() {
         let with = scarab_pipeline::compile_yaml(
-            "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\nsteps:\n  - { id: a, image: busybox, secrets: [{ input: pw }] }\n",
+            "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, secret: true }\nsteps:\n  - { id: a, image: busybox, secrets: [{ input: pw }] }\n",
         )
         .unwrap();
         let without = scarab_pipeline::compile_yaml("steps: [{ id: a, image: busybox }]").unwrap();

@@ -5,6 +5,7 @@ use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{claim_status_message, ensure_creation_finished, run_transition_writes};
 use super::*;
 use crate::inputs::Recorded;
+use crate::render::ir_step;
 use crate::{guarded_off_steps, skipped_by_condition};
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
@@ -184,9 +185,9 @@ async fn refuse_expired_files(
     Ok(())
 }
 
-/// ADR 0108: a plan with a Step that names a secret input is refused for an
-/// app (`by_app`), which may not use one, and for anyone once the value is
-/// gone: the Step would launch without it. A Run that goes on keeps its
+/// ADR 0108: a plan with a Step that gets a secret input, a plugin gate among
+/// them (ADR 0109), is refused for an app (`by_app`), which may not use one,
+/// and for anyone once the value is gone: the Step would launch without it. A Run that goes on keeps its
 /// values, so a Step's automatic retry needs no check.
 async fn refuse_secret_inputs(
     db: &dyn Db,
@@ -198,16 +199,23 @@ async fn refuse_secret_inputs(
     if inputs.is_empty() {
         return Ok(());
     }
+    let ir = db.run_ir(run).await?;
     for step in &plan.invalidated {
-        let Some(spec) = db.step_spec(run, step).await? else {
-            continue;
+        // A gate has no launch spec: the Run's Pipeline says what it gets.
+        let given = match db.step_spec(run, step).await? {
+            Some(spec) => spec.secret_inputs,
+            None => ir
+                .as_ref()
+                .and_then(|ir| ir_step(ir, step)?.get("secret_inputs").cloned())
+                .and_then(|given| serde_json::from_value(given).ok())
+                .unwrap_or_default(),
         };
         let named = |s: &scarab_pipeline::SecretInputRef| (step.clone(), s.input.clone());
-        if let Some((step, input)) = spec.secret_inputs.first().filter(|_| by_app).map(named) {
+        if let Some((step, input)) = given.first().filter(|_| by_app).map(named) {
             return Err(RerunError::SecretInputByApp { step, input });
         }
         let stored = |name: &str| inputs.iter().any(|i| i.name == name && i.stored);
-        let gone = spec.secret_inputs.iter().find(|s| !stored(&s.input));
+        let gone = given.iter().find(|s| !stored(&s.input));
         if let Some((step, input)) = gone.map(named) {
             return Err(RerunError::SecretInputExpired { step, input });
         }

@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::scope::{
-    BoundValue, InputSources, InstanceSource, OutputSource, Scope, ScopeInputs, Shape, Source,
+    secret_reference, BoundValue, InputSources, InstanceSource, OutputSource, Scope, ScopeInputs,
+    Shape, Source,
 };
 use crate::step::{exact_input_name, PermissionKind, RegistryAuth};
 use crate::{cel, params, ParamSpec};
@@ -393,7 +394,9 @@ pub fn preview_image(
 /// input's type and checked against its
 /// `validate:`. An `Err` is the reason the gate fails. The values are data:
 /// they are stored on the wait's Attempt and handed to the plugin as JSON,
-/// never rendered again.
+/// never rendered again. A secret input's value is not among them: what is
+/// stored names the Run's secret input
+/// ([`referenced_secret`](crate::referenced_secret)).
 pub fn render_inputs(
     scope: &Scope,
     params: &BTreeMap<String, Value>,
@@ -409,7 +412,14 @@ pub fn render_inputs(
         Some((results, statuses)),
         Mode::Launch,
     )?;
-    Ok(bound.inputs)
+    let mut inputs = bound.inputs;
+    if let ScopeInputs::Bound(bindings) = &scope.inputs {
+        inputs.extend(bindings.iter().filter_map(|(name, b)| match &b.value {
+            BoundValue::Secret(input) => Some((name.clone(), secret_reference(input))),
+            _ => None,
+        }));
+    }
+    Ok(inputs)
 }
 
 /// The CEL context a condition decided when its Step is reached
@@ -728,7 +738,7 @@ fn bind_inputs(
                 .iter()
                 .filter_map(|(_, b)| match &b.value {
                     BoundValue::Template(t) => Some(t.as_str()),
-                    BoundValue::Literal(_) | BoundValue::File(_) => None,
+                    BoundValue::Literal(_) | BoundValue::File(_) | BoundValue::Secret(_) => None,
                 })
                 .collect();
             // The caller's inputs these templates read, when only some are
@@ -779,6 +789,8 @@ fn bind_inputs(
                         values.insert(name.clone(), Value::String(p.path().to_string()));
                         continue;
                     }
+                    // No expression reads a secret.
+                    BoundValue::Secret(_) => continue,
                     BoundValue::Template(t) => t,
                 };
                 let Some(caller) = &caller else { continue };
@@ -993,6 +1005,7 @@ mod tests {
             path: None,
             max_size: None,
             format: None,
+            secret: false,
         }
     }
 
@@ -1095,6 +1108,7 @@ mod tests {
                                 BoundValue::Literal(v) => Binding::literal(v),
                                 BoundValue::Template(t) => Binding::template(t, &param(n, ty)),
                                 BoundValue::File(p) => Binding::file(p),
+                                BoundValue::Secret(input) => Binding::secret(input),
                             },
                         )
                     })

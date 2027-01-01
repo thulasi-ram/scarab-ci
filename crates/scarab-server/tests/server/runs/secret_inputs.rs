@@ -1,4 +1,4 @@
-//! A dispatch with a `type: secret` input (ADR 0108), through the real router,
+//! A dispatch with a secret input (ADR 0108, ADR 0109), through the real router,
 //! the scheduler and the launch decorator: the value reaches the Step that
 //! names it and nothing else, and it is gone after its period. The Run store
 //! is the in-memory one and the sealer is the production one.
@@ -21,8 +21,11 @@ use super::uploads::registry;
 use crate::step_up_harness::*;
 
 const VALUE: &str = "tr0ub4dor-horse-battery-a1b2";
-const ROTATE: &str = "on: { manual: {}, api: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\n    - { name: creds, type: secret, format: json }\nsteps:\n  - { id: rotate, image: busybox, secrets: [{ input: pw, name: new_pw }, { input: creds, env: true }] }\n  - { id: other, image: busybox }\n";
+const ROTATE: &str = "on: { manual: {}, api: {} }\ninterface:\n  inputs:\n    - { name: pw, secret: true }\n    - { name: creds, secret: true, format: json }\n    - { name: pin, type: number, secret: true }\n    - { name: cert, type: file, secret: true }\nsteps:\n  - { id: rotate, image: busybox, secrets: [{ input: pw, name: new_pw }, { input: creds, env: true }, { input: pin }, { input: cert }] }\n  - { id: other, image: busybox }\n";
 const CREDS: &str = "{\"user\": \"billing\", \"password\": \"hunter2\"}";
+/// Bytes that are not text, and how a dispatch sends them.
+const CERT: &[u8] = &[0xff, 0, 1, b'\n'];
+const CERT_SENT: &str = "/wABCg==";
 const DISPATCH: &str = "/v1/repos/acme/web/dispatch";
 
 async fn world() -> (Harness, Sess) {
@@ -48,8 +51,13 @@ fn body(params: Value) -> Option<Value> {
     Some(json!({ "ref": "refs/heads/main", "pipeline": "rotate", "params": params }))
 }
 
-fn both() -> Value {
-    json!({ "pw": { "secret": VALUE }, "creds": { "secret": CREDS } })
+fn all() -> Value {
+    json!({
+        "pw": { "secret": VALUE },
+        "creds": { "secret": CREDS },
+        "pin": { "secret": "0042" },
+        "cert": { "secret_base64": CERT_SENT },
+    })
 }
 
 /// The Step `id` of `run`, and what the backend was launched with for it.
@@ -74,7 +82,7 @@ async fn tick_to_end(h: &Harness, exec: &dyn Executor, run: &RunId) {
     panic!("the Run did not end");
 }
 
-/// The whole life of two values: the dispatch, the Run people read, the
+/// The whole life of the values: the dispatch, the Run people read, the
 /// launch, and the refused Rerun once they are deleted.
 /// Kills: a value in the pinned parameters, the events, the Run or the plan
 /// spec; a Step that names no secret input getting one; a value left after
@@ -82,7 +90,7 @@ async fn tick_to_end(h: &Harness, exec: &dyn Executor, run: &RunId) {
 #[tokio::test]
 async fn a_secret_input_reaches_its_step_and_nothing_else() {
     let (h, s) = world().await;
-    let (st, b) = h.cookie("POST", DISPATCH, body(both()), &s).await;
+    let (st, b) = h.cookie("POST", DISPATCH, body(all()), &s).await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
     let run = RunId(b["id"].as_str().unwrap().to_string());
 
@@ -112,10 +120,20 @@ async fn a_secret_input_reaches_its_step_and_nothing_else() {
         vec![
             ("new_pw".to_string(), VALUE.as_bytes().to_vec()),
             ("creds".to_string(), CREDS.as_bytes().to_vec()),
+            ("pin".to_string(), b"0042".to_vec()),
+            ("cert".to_string(), CERT.to_vec()),
         ]
     );
     let env: Vec<_> = spec.secrets.iter().map(|r| (&*r.name, r.env)).collect();
-    assert_eq!(env, vec![("new_pw", false), ("creds", true)]);
+    assert_eq!(
+        env,
+        vec![
+            ("new_pw", false),
+            ("creds", true),
+            ("pin", false),
+            ("cert", false)
+        ]
+    );
     let (_, other) = launched(&h, &inner, &run, "other").await;
     assert!(other.resolved_secrets.0.is_empty());
 
@@ -127,7 +145,9 @@ async fn a_secret_input_reaches_its_step_and_nothing_else() {
     assert_eq!(
         detail["secret_params"],
         json!([
+            { "name": "cert", "shown": "a file of 4 bytes", "expired": false },
             { "name": "creds", "shown": "42 characters", "expired": false },
+            { "name": "pin", "shown": "4 characters", "expired": false },
             { "name": "pw", "shown": "28 characters, ends in a1b2", "expired": false },
         ])
     );
@@ -137,7 +157,7 @@ async fn a_secret_input_reaches_its_step_and_nothing_else() {
         h.db.events(&run).await.unwrap(),
         h.db.step_spec(&run, &rotate.step).await.unwrap(),
     );
-    for secret in [VALUE, "hunter2"] {
+    for secret in [VALUE, "hunter2", "0042", CERT_SENT] {
         assert!(!kept.contains(secret), "{secret} is in {kept}");
     }
 
@@ -176,7 +196,7 @@ async fn a_secret_input_reaches_its_step_and_nothing_else() {
     };
     assert_eq!(sweep(1_000).await, 0);
     h.clock.advance(1_000);
-    assert_eq!(sweep(1_000).await, 2);
+    assert_eq!(sweep(1_000).await, 4);
     let step = format!("/v1/runs/{}/steps/rotate", run.0);
     for (method, action) in [("POST", "rerun"), ("POST", "retry"), ("GET", "rerun-plan")] {
         let (st, b) = h
@@ -195,14 +215,18 @@ async fn a_secret_input_reaches_its_step_and_nothing_else() {
 async fn a_refused_secret_input_starts_no_run() {
     let (h, s) = world().await;
     let with = |name: &str, v: Value| {
-        let mut params = both();
+        let mut params = all();
         params[name] = v;
         body(params)
     };
+    let mut no_pw = all();
+    no_pw.as_object_mut().unwrap().remove("pw");
     let cases = [
-        (body(json!({ "creds": { "secret": CREDS } })), "`pw`"),
+        (body(no_pw), "`pw`"),
         (with("pw", json!(VALUE)), "`pw`"),
         (with("pw", json!({ "secret": "" })), "`pw`"),
+        (with("pin", json!({ "secret": VALUE })), "`pin`"),
+        (with("cert", json!({ "upload": "u1" })), "`cert`"),
         (
             with("creds", json!({ "secret": "{\"password\": hunter2}" })),
             "is not valid JSON (line 1",

@@ -72,7 +72,7 @@ pub struct RunStatusResponse {
     /// with the Run's other fences: read `snapshot_retention`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_params: Vec<file_params::RunFileParamDto>,
-    /// The `type: secret` inputs the Run was started with, by name, without
+    /// The secret inputs the Run was started with, by name, without
     /// their values. Omitted when it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_params: Vec<secret_params::RunSecretParamDto>,

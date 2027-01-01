@@ -15928,11 +15928,11 @@
         "properties": {
           "bound": {
             "type": "object",
-            "description": "The literal value, the template text, or for a file\n`{input, path}`: the Run's file input and where the Step finds it."
+            "description": "The literal value, the template text, or for a file\n`{input, path}`: the Run's file input and where the Step finds it. For\na secret, the name of the Run's secret input."
           },
           "kind": {
             "type": "string",
-            "description": "`literal` (a value known at compile: the caller's literal or the\ninput's default), `template` (the caller's `${{ … }}`, rendered at\nlaunch) or `file` (a library file input bound to the Run's file\ninput)."
+            "description": "`literal` (a value known at compile: the caller's literal or the\ninput's default), `template` (the caller's `${{ … }}`, rendered at\nlaunch), `file` (a library file input bound to the Run's file input)\nor `secret` (a secret input bound to the Run's)."
           },
           "name": {
             "type": "string"
@@ -17579,7 +17579,7 @@
           },
           "params": {
             "type": "object",
-            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project, or\n`{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`, the file input\n`param` of an earlier Run of this Project, whose file the Run stores\nagain. An app (an OAuth token or a Plugin) may only reuse, and only\nfrom a Run of the same Pipeline file for the same input. The Run\nstores the file before it starts. A `type: secret` input takes exactly\n`{\"secret\": \"<text>\"}`, from a person and never from an app; it is\nstored encrypted, and no answer has it. Absent = none supplied."
+            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project, or\n`{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`, the file input\n`param` of an earlier Run of this Project, whose file the Run stores\nagain. An app (an OAuth token or a Plugin) may only reuse, and only\nfrom a Run of the same Pipeline file for the same input. The Run\nstores the file before it starts. A secret input takes exactly\n`{\"secret\": \"<text>\"}`, or `{\"secret_base64\": \"<the file, in base64>\"}`\nfor a `file`, from a person and never from an app; it is stored\nencrypted, and no answer to a person has it. Absent = none supplied."
           },
           "pipeline": {
             "type": "string",
@@ -18941,6 +18941,10 @@
           "required": {
             "type": "boolean",
             "description": "Whether a Pipeline must pass it (always true for an output)."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "Whether it takes one of the Pipeline's secret inputs: the plugin gets\nthe value, and nobody sees it in Scarab."
           },
           "type": {
             "type": "string",
@@ -22047,7 +22051,7 @@
           },
           "inputs": {
             "type": "object",
-            "description": "The gate's inputs, rendered when it was reached."
+            "description": "The gate's inputs, rendered when it was reached. A secret input is\nhere as its value, always as text: keep it out of logs and out of\nwhat the plugin returns or shows."
           },
           "key": {
             "type": [
@@ -22218,11 +22222,11 @@
           },
           "secret_steps": {
             "type": "object",
-            "description": "The Steps each `type: secret` input's value goes to, by input name:\nno other Step gets it. Omitted when the pipeline has none.",
+            "description": "The Steps each secret input's value goes to, by input name: no other\nStep gets it. Omitted when the pipeline has none.",
             "additionalProperties": {
               "type": "array",
               "items": {
-                "type": "string"
+                "$ref": "#/components/schemas/SecretStepDto"
               }
             },
             "propertyNames": {
@@ -22588,7 +22592,7 @@
               "object",
               "null"
             ],
-            "description": "The inputs rendered when the gate was reached; absent before."
+            "description": "The inputs rendered when the gate was reached; absent before. A\nsecret one is `{\"secret_input\": \"<the Run's input>\"}`, never its value."
           },
           "installation": {
             "type": "string"
@@ -25267,7 +25271,7 @@
       },
       "RunSecretParamDto": {
         "type": "object",
-        "description": "One `type: secret` input of a Run.",
+        "description": "One secret input of a Run.",
         "required": [
           "name",
           "shown",
@@ -25386,7 +25390,7 @@
             "items": {
               "$ref": "#/components/schemas/RunSecretParamDto"
             },
-            "description": "The `type: secret` inputs the Run was started with, by name, without\ntheir values. Omitted when it has none."
+            "description": "The secret inputs the Run was started with, by name, without\ntheir values. Omitted when it has none."
           },
           "secrets_withheld": {
             "type": "boolean",
@@ -26088,6 +26092,32 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        }
+      },
+      "SecretStepDto": {
+        "type": "object",
+        "description": "A Step a secret input's value goes to.",
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "library": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library whose Step it is, when it is not the pipeline's own: an\ninstalled library's name, or the path of a library file."
+          },
+          "plugin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plugin installation that gets the value, when the Step is its gate."
+          },
+          "step": {
+            "type": "string"
           }
         }
       },

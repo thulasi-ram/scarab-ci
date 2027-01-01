@@ -68,6 +68,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_identity::{Action, ChangeRecord};
+use scarab_pipeline::old_secret_declarations;
 use scarab_plugin::{
     validate_installation_name, AdmittedManifest, BrokerJournalFilter, ImageToRun,
     InstallationState, ManifestDiff, PluginInstallation, PluginManifest, PluginStorage,
@@ -177,6 +178,12 @@ async fn read_manifest(
         scarab_yaml::from_str(&content).map_err(|e| e.to_string())
     }
     .map_err(|e| ApiError::BadRequest(format!("{src} is not a plugin manifest: {e}")))?;
+    let gates = raw.as_ref().and_then(|raw| raw["gates"].as_object());
+    for (name, gate) in gates.into_iter().flatten() {
+        if let Some(old) = old_secret_declarations(&gate["interface"]).first() {
+            return Err(refused(format!("gate `{name}`: {old}")));
+        }
+    }
     let manifest = AdmittedManifest::admit(manifest).map_err(|e| refused(e.to_string()))?;
     check_endpoint_operations(&manifest).map_err(refused)?;
     Ok((src, content, manifest))

@@ -117,22 +117,45 @@ pub struct PipelineInterfaceResponse {
     /// options, validate, description) — the compiled `interface.inputs`.
     #[schema(value_type = Vec<Object>)]
     pub inputs: Vec<scarab_pipeline::ParamSpec>,
-    /// The Steps each `type: secret` input's value goes to, by input name:
-    /// no other Step gets it. Omitted when the pipeline has none.
+    /// The Steps each secret input's value goes to, by input name: no other
+    /// Step gets it. Omitted when the pipeline has none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub secret_steps: std::collections::BTreeMap<String, Vec<String>>,
+    pub secret_steps: std::collections::BTreeMap<String, Vec<SecretStepDto>>,
 }
 
-/// The Steps of `ir` that name each secret input, in the pipeline's order.
+/// A Step a secret input's value goes to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SecretStepDto {
+    pub step: String,
+    /// The library whose Step it is, when it is not the pipeline's own: an
+    /// installed library's name, or the path of a library file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<String>,
+    /// The plugin installation that gets the value, when the Step is its gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+/// The Steps of `ir` that get each secret input, in the pipeline's order.
 fn secret_steps(
     ir: &scarab_pipeline::PipelineIr,
-) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
+) -> std::collections::BTreeMap<String, Vec<SecretStepDto>> {
+    use scarab_pipeline::OriginKind;
+    let mut out = std::collections::BTreeMap::<String, Vec<SecretStepDto>>::new();
     for step in &ir.steps {
+        // The innermost link wrote the Step.
+        let from = |kinds: &[OriginKind]| {
+            let wrote = step.origin.last().filter(|o| kinds.contains(&o.kind));
+            wrote.map(|o| o.name.clone())
+        };
         for named in &step.secret_inputs {
             let steps = out.entry(named.input.clone()).or_default();
-            if steps.last() != Some(&step.id) {
-                steps.push(step.id.clone());
+            if steps.last().is_none_or(|s| s.step != step.id) {
+                steps.push(SecretStepDto {
+                    step: step.id.clone(),
+                    library: from(&[OriginKind::File, OriginKind::Library]),
+                    plugin: from(&[OriginKind::Plugin]),
+                });
             }
         }
     }

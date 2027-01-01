@@ -1,6 +1,7 @@
 // Runs in the mock: the run ids, the Run-Pipeline launcher's catalog, the
 // dashboard's repos and runs, per-repo strips, manifests, the plain run detail,
 // the GATES and ENVIRONMENT GATE runs, and the schedules.
+import type { SecretStep } from "../params";
 import { mockStepKey } from "./step-keys";
 import {
   type RefusedRunDto,
@@ -90,8 +91,9 @@ export const mockInputs: Record<string, unknown[]> = {
     { name: "canary", type: "boolean", required: false, default: false },
   ],
   "rotate-password": [
-    { name: "new_password", type: "secret", required: true, description: "The password to set." },
-    { name: "db_creds", type: "secret", required: true, format: "json", description: "The database account to change." },
+    { name: "new_password", type: "string", secret: true, required: true, description: "The password to set." },
+    { name: "db_creds", type: "string", secret: true, required: true, format: "json", description: "The database account to change." },
+    { name: "client_cert", type: "file", secret: true, required: true, description: "The certificate to sign in with." },
     { name: "options", type: "string", required: false, default: "{}", format: "json", description: "Settings of the rotation." },
   ],
   "release-notes": [
@@ -108,8 +110,12 @@ export const mockInputs: Record<string, unknown[]> = {
 };
 
 /** The steps each secret input goes to (`secret_steps`). */
-export const mockSecretSteps: Record<string, Record<string, string[]>> = {
-  "rotate-password": { new_password: ["rotate"], db_creds: ["rotate", "check"] },
+export const mockSecretSteps: Record<string, Record<string, SecretStep[]>> = {
+  "rotate-password": {
+    new_password: [{ step: "rotate" }],
+    db_creds: [{ step: "rotate" }, { step: "check" }],
+    client_cert: [{ step: "notify/send", library: "acme::notify" }],
+  },
 };
 
 // The launcher's dispatch (`POST …/dispatch`) answers as the server does for
@@ -1291,6 +1297,7 @@ export const secretRunStatus = {
   params: { options: "{}" },
   file_params: undefined,
   secret_params: [
+    { name: "client_cert", shown: "a file of 1704 bytes", expired: true },
     { name: "db_creds", shown: "4 lines, 96 characters", expired: true },
     { name: "new_password", shown: "28 characters, ends in a1b2", expired: true },
   ],

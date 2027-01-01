@@ -1362,7 +1362,7 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
     .unwrap();
     let notes = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, \
                  path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
-    let rotate = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\n\
+    let rotate = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, secret: true }\n\
                   steps: [{ id: a, image: busybox, secrets: [{ input: pw }] }]\n";
     let forge = FakeForge::new()
         .with_file(".scarab/notes.yaml", notes)

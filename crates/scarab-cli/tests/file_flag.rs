@@ -30,7 +30,7 @@ const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const OTHER_SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
 const TEXT: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: version, type: string }\nsteps: [{ id: read, image: busybox }]\n";
 const RELEASE: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: notes, type: file, path: notes/release.md, max_size: 4 }\n    - { name: version, type: string, required: false, default: \"1\" }\nsteps: [{ id: read, image: busybox }]\n";
-const ROTATE: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, type: secret }\n    - { name: creds, type: secret, format: json }\n    - { name: region, type: string, required: false, default: eu }\nsteps: [{ id: rotate, image: busybox, secrets: [{ input: pw }, { input: creds }] }]\n";
+const ROTATE: &str = "on: { manual: {} }\ninterface:\n  inputs:\n    - { name: pw, secret: true }\n    - { name: creds, secret: true, format: json }\n    - { name: cert, type: file, secret: true }\n    - { name: region, type: string, required: false, default: eu }\nsteps: [{ id: rotate, image: busybox, secrets: [{ input: pw }, { input: creds }, { input: cert }] }]\n";
 
 struct Server {
     base: String,
@@ -561,14 +561,22 @@ async fn a_secret_is_read_from_a_file_and_never_quoted() {
     std::fs::write(dir.join("pw"), "hunter2\n").unwrap();
     std::fs::write(dir.join("bad.json"), "{\"password\": hunter2}").unwrap();
     std::fs::write(dir.join("creds.json"), "{\"password\": \"hunter2\"}").unwrap();
-    let cases: [(&[&str], &str); 6] = [
+    let cases: [(&[&str], &str); 8] = [
         (
             &["--param", "pw=hunter2"],
             "error: `pw` is a secret input: give it with `--secret pw`",
         ),
         (
             &["--secret", "region=@pw"],
-            "error: `region` is a `string` input, not a secret\n",
+            "error: `region` is not a secret input\n",
+        ),
+        (
+            &["--file", "cert=pw"],
+            "error: `cert` is a secret input; give it with `--secret cert`",
+        ),
+        (
+            &["--secret", "cert"],
+            "error: `cert` is a secret file: give it with `--secret cert=@<path>`",
         ),
         (
             &["--secret", "pw"],
@@ -596,7 +604,9 @@ async fn a_secret_is_read_from_a_file_and_never_quoted() {
     }
     assert!(server.db.list_runs(100).await.unwrap().is_empty());
 
-    let given = ["--secret", "pw=@pw", "--secret", "creds=@creds.json"];
+    std::fs::write(dir.join("cert"), [0xff, 0]).unwrap();
+    let given = ["pw=@pw", "creds=@creds.json", "cert=@cert"].map(|v| ["--secret", v]);
+    let given = given.concat();
     let out = run_as(&server, &server.token, &dir, "rotate", &given).await;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
@@ -608,6 +618,11 @@ async fn a_secret_is_read_from_a_file_and_never_quoted() {
     .await
     .unwrap();
     let shown: Vec<_> = kept.iter().map(|k| (&*k.name, &*k.shown)).collect();
-    assert_eq!(shown, [("creds", "23 characters"), ("pw", "8 characters")]);
+    let want = [
+        ("cert", "a file of 2 bytes"),
+        ("creds", "23 characters"),
+        ("pw", "8 characters"),
+    ];
+    assert_eq!(shown, want);
     let _ = std::fs::remove_dir_all(&dir);
 }

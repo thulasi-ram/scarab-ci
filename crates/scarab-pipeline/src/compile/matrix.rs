@@ -2,7 +2,7 @@
 //! matrixed step becomes.
 
 use crate::cel;
-use crate::compile::bind::Level;
+use crate::compile::level::Level;
 use crate::compile::limits::{
     ir_too_large, json_len, too_many_steps, MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS,
     MAX_MATRIX_COMBINATIONS, MAX_MATRIX_COMBINATIONS_PER_COMPILE, MAX_MATRIX_EXCLUDES,
@@ -86,8 +86,8 @@ pub(crate) fn resolve_matrix_inputs(
         }
         let value = match bindings.and_then(|b| b.get(&name)).map(|b| &b.value) {
             Some(BoundValue::Literal(v)) => v,
-            // A file input has no default, refused above.
-            Some(BoundValue::File(_)) => continue,
+            // A file or a secret input has no default, refused above.
+            Some(BoundValue::File(_) | BoundValue::Secret(_)) => continue,
             Some(BoundValue::Template(t)) => {
                 diagnostics.push(format!(
                     "{reads}, which the caller's `with:` binds to the template `{}`; a matrix \

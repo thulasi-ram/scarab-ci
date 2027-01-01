@@ -12,7 +12,7 @@ use scarab_identity::{ApiTokenStore, IdentityStore, OAuthStore};
 use scarab_plugin::{DelegatedCallStore, PluginStore, PluginTokenVerifier};
 use scarab_policy::library::LibraryStore;
 use scarab_project::EnvironmentGovernanceStore;
-use scarab_secrets::SecretProvider;
+use scarab_secrets::{Sealer, SecretProvider};
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::config::ClientAddresses;
@@ -32,6 +32,8 @@ pub(crate) struct PluginState {
     pub(crate) identities: Option<Arc<dyn IdentityStore>>,
     pub(crate) api_tokens: Option<Arc<dyn ApiTokenStore>>,
     pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
+    /// Opens the secret inputs a Run gives a plugin's gate.
+    pub(crate) sealer: Option<Arc<dyn Sealer>>,
     /// The installation registry. `None`: the Plugin endpoints answer 404.
     pub(crate) plugins: Option<Arc<dyn PluginStore>>,
     pub(crate) plugin_policy: Arc<PluginPolicy>,

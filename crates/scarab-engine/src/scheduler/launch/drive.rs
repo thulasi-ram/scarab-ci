@@ -1704,7 +1704,7 @@ impl<'a> Scheduler<'a> {
             };
             if let Some(input) = declared
                 .iter()
-                .find(|p| p.r#type == scarab_pipeline::ParamType::File && p.path.is_none())
+                .find(|p| p.is_workspace_file() && p.path.is_none())
             {
                 return Ok(Err(format!(
                     "the Run's file input `{}` declares no path",

@@ -10,4 +10,4 @@ mod rerun;
 mod results_contract;
 mod secret_inputs;
 mod spec_preservation;
-mod uploads;
+pub(crate) mod uploads;

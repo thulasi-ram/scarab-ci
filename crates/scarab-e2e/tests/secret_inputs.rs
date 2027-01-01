@@ -1,8 +1,11 @@
-//! A secret input end to end (ADR 0108), on the kind release: the `scarab`
-//! CLI starts a Run with two values, and two Steps run on the cluster.
+//! Secret inputs end to end (ADR 0108, ADR 0109), on the kind release: the
+//! `scarab` CLI starts a Run with a text and a file, and three Steps run on
+//! the cluster.
 //!
-//! - `rotate` names both: it finds each whole value in its file, line breaks
-//!   included, and one of them in a variable too, then prints it.
+//! - `rotate` names both: it finds each whole value in its file, and the text
+//!   in a variable too, then prints it.
+//! - `lib/check`, a library's Step, finds the file under the library's own
+//!   name for it.
 //! - `other` names none and finds neither the files nor the variable.
 //! - The log has `***` in place of the printed value, and neither value is in
 //!   the Run or its events.
@@ -15,21 +18,20 @@ use support::fixture_forge::fixture_repo;
 use support::*;
 
 const PASSWORD: &str = "e2e-typed-secret-value-a1b2";
-const KEY: &str = "first line of the key\nsecond line of the key\n";
+/// Not text: only a secret file may hold it.
+const KEY: &[u8] = b"first line of the key\n\xff\x00\n";
 
 // The Steps compare checksums, so no value is in the Pipeline. busybox runs
 // as root, so each Step takes the `run_as_root` grant.
 fn pipeline_yaml() -> String {
-    use sha2::{Digest, Sha256};
-    let sum = |v: &str| format!("{:x}", Sha256::digest(v.as_bytes()));
     format!(
         r#"
 on:
   manual: {{}}
 interface:
   inputs:
-    - {{ name: password, type: secret }}
-    - {{ name: key, type: secret }}
+    - {{ name: password, secret: true }}
+    - {{ name: key, type: file, secret: true }}
 steps:
   - id: rotate
     image: busybox:latest
@@ -47,6 +49,9 @@ steps:
         echo "{key}  /scarab/secrets/key" | sha256sum -c
         test "$NEW_PASSWORD" = "$(cat /scarab/secrets/NEW_PASSWORD)"
         echo "printed=$NEW_PASSWORD"
+  - id: lib
+    invoke: file:.scarab/lib/check.yaml
+    with: {{ cert: "${{{{ inputs.key }}}}" }}
   - id: other
     image: busybox:latest
     security:
@@ -56,8 +61,35 @@ steps:
       - -c
       - test ! -e /scarab/secrets/NEW_PASSWORD && test ! -e /scarab/secrets/key && test -z "$NEW_PASSWORD"
 "#,
-        password = sum(PASSWORD),
+        password = sum(PASSWORD.as_bytes()),
         key = sum(KEY),
+    )
+}
+
+fn sum(v: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(v))
+}
+
+fn library_yaml() -> String {
+    format!(
+        r#"
+kind: library
+interface:
+  inputs:
+    - {{ name: cert, type: file, secret: true }}
+steps:
+  - id: check
+    image: busybox:latest
+    security:
+      run_as_root: true
+    secrets: [{{ input: cert }}]
+    command:
+      - sh
+      - -c
+      - echo "{cert}  /scarab/secrets/cert" | sha256sum -c && test ! -e /scarab/secrets/NEW_PASSWORD
+"#,
+        cert = sum(KEY),
     )
 }
 
@@ -68,11 +100,15 @@ async fn a_typed_secret_reaches_only_the_step_that_names_it() {
     let base = base_url();
     let http = client();
     let yaml = pipeline_yaml();
+    let library = library_yaml();
     let (org, repo) = fixture_repo(
         &http,
         &base,
         "typed-secret",
-        &[(".scarab/rotate.yaml", yaml.as_str())],
+        &[
+            (".scarab/rotate.yaml", yaml.as_str()),
+            (".scarab/lib/check.yaml", library.as_str()),
+        ],
     )
     .await;
     let dir = std::env::temp_dir().join(format!("scarab-e2e-secrets-{}", std::process::id()));

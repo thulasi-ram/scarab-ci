@@ -5,7 +5,7 @@ use scarab_engine::ports::SecretInput;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-/// One `type: secret` input of a Run.
+/// One secret input of a Run.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunSecretParamDto {
     /// The input's name.

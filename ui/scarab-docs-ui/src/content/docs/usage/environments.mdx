@@ -213,7 +213,7 @@ is queued or waiting for approval, before any Step that uses the Environment's a
 
 ## The approval gate
 
-A Step **uses the Environment's authority** when it declares `secrets:`, asks for a cloud identity
+A Step **uses the Environment's authority** when it declares stored `secrets:`, asks for a cloud identity
 with `identities:`, requests a governed grant or a `k8s_overlay`, asks for `forge_token: write`, or is marked `deploy: true` (itself, or its
 whole pipeline). In an Environment with approvers, no such Step runs until an approver releases an
 **Environment approval gate** upstream of it. The one exception is a Step that uses nothing of the authority but

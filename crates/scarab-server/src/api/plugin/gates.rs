@@ -41,6 +41,7 @@ use scarab_engine::{AttemptId, PendingGateKey, PluginGateError, PluginGateVerdic
 use scarab_plugin::{PluginCapability, PluginInstallation};
 
 use crate::base::error::ApiError;
+use crate::exec::secret_executor::sealed_inputs::{fill_references, NotOpened};
 use crate::govern::gate_release::GateRelease;
 use crate::plugin::gates::api_token_installation;
 use crate::plugin::state::PluginState;
@@ -118,7 +119,9 @@ pub struct PendingGateDto {
     pub waiting_since: i64,
     /// When the wait expires and fails (Unix ms).
     pub expires_at: Option<i64>,
-    /// The gate's inputs, rendered when it was reached.
+    /// The gate's inputs, rendered when it was reached. A secret input is
+    /// here as its value, always as text: keep it out of logs and out of
+    /// what the plugin returns or shows.
     #[schema(value_type = Object)]
     pub inputs: serde_json::Value,
     /// The connection the gate chose in each slot of the plugin's manifest:
@@ -206,7 +209,7 @@ pub(crate) async fn list_pending_gates(
     // once per page.
     let mut irs: std::collections::BTreeMap<String, Option<serde_json::Value>> = Default::default();
     let mut gates = Vec::with_capacity(waits.len());
-    for w in waits {
+    for mut w in waits {
         if !irs.contains_key(&w.run.0) {
             let ir = st.db.run_ir(&w.run).await.map_err(ApiError::Db)?;
             irs.insert(w.run.0.clone(), ir);
@@ -230,6 +233,25 @@ pub(crate) async fn list_pending_gates(
             .and_then(scarab_pipeline::stored_gate)
             .and_then(|g| g.expires_after)
             .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
+        // A gate whose secret cannot be opened now is not listed: the plugin
+        // would act on inputs it was not given. The Run page says so while it
+        // waits, and the plugin's next read tries again.
+        let sealer = st.sealer.as_deref();
+        match fill_references(st.db.as_ref(), sealer, &w.run, &mut w.inputs).await {
+            Ok(()) => {}
+            Err(NotOpened::Db(e)) => return Err(ApiError::Db(e)),
+            Err(e) => {
+                tracing::error!(run = %w.run.0, step = %w.step.0, error = %e,
+                    "a plugin gate is not listed to its plugin");
+                let note = format!("Scarab cannot give the plugin its inputs: {e}");
+                let now = st.clock.now().await;
+                st.db
+                    .set_gate_wait_note(&w.run, &w.step, &w.attempt, &note, now)
+                    .await
+                    .map_err(ApiError::Db)?;
+                continue;
+            }
+        }
         let key = st
             .db
             .step_key(&w.run, &w.step)

@@ -1438,6 +1438,7 @@ impl FromRef<AppState> for PluginState {
             identities: st.identities.clone(),
             api_tokens: st.api_tokens.clone(),
             secrets: st.secrets.clone(),
+            sealer: st.sealer.clone(),
             plugins: st.plugins.clone(),
             plugin_policy: st.plugin_policy.clone(),
             plugin_api_tokens: st.plugin_api_tokens.clone(),
