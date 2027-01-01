@@ -32,7 +32,6 @@ mod plugin_frame_sessions;
 /// `ServiceAccountStore` (ADR-0110).
 mod service_accounts;
 /// Whether signing in gives Reader on every org (ADR-0111).
-mod sign_in_reads;
 /// `SignInLog`, and the writes that start and end a session with its row in
 /// it.
 mod sign_ins;

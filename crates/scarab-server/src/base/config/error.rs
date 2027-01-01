@@ -144,8 +144,8 @@ pub enum ConfigError {
 
     #[error(
         "SCARAB_SIGN_IN_READS=`{0}` is not a value (chart `scarab.oauth.signInReads`): want \
-         `everyone` (whoever signs in can read every org) or `roles` (reading needs a role). \
-         Leave it unset to keep what this install has."
+         `roles` (reading needs a role, the default) or `everyone` (whoever signs in can read \
+         every org)."
     )]
     InvalidSignInReads(String),
 

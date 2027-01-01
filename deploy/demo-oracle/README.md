@@ -355,8 +355,8 @@ hostname it would make every caller, including anonymous ones, a
 synthetic Owner able to dispatch runs and read stored secrets.
 
 Everyone who signs in lands as **Viewer**: read-only, cannot dispatch. `values.yaml`
-says so with `scarab.oauth.signInReads: everyone`; without it a new install gives a
-person who signs in nothing to read until somebody gives them a role.
+says so with `scarab.oauth.signInReads: everyone`; without it a person who signs in has
+nothing to read until somebody gives them a role.
 `SCARAB_OAUTH_OWNERS` is the maintainer's login and is the only path to Owner.
 Leave it empty and nobody can administer the install, including you.
 
@@ -366,7 +366,7 @@ safe: a Viewer can read every run's logs and artifacts, which are the repo's sou
 and build output. `DEMO_ASSUME_PUBLIC_REPO=false` in `.env` makes `deploy.sh`
 refuse, because this mode lets every GitHub user read. `SCARAB_OAUTH_OWNERS`
 elevates a login to Owner, it does not restrict who may log in. For a private
-repository, deploy the chart with `scarab.oauth.signInReads: roles` instead of this demo.
+repository, deploy the chart with the default, `scarab.oauth.signInReads: roles`, instead of this demo.
 
 ### Why in-cluster Postgres on a box that can be reclaimed
 

@@ -735,12 +735,9 @@ scarab:
     #             on all orgs.
     #   everyone  every org, as Reader. Only for an install whose logs and
     #             artifacts anyone who can sign in may read.
-    # Empty keeps what the database says: `roles` on a new install, `everyone`
-    # on one where people had signed in before the upgrade that added this.
-    # Before you set `roles` there, give roles to the people who should keep
-    # reading: the docs page "Deploy with Helm" says how to find them. `roles`
-    # stays once set, also when this line is removed.
-    signInReads: ""
+    # The docs page "Deploy with Helm" says how to see who has no role and how
+    # to give one.
+    signInReads: roles
     # This provider's id (ADR-0069; default `default`). It keeps minting the
     # pre-ADR-0069 bare ids, so existing bindings keep resolving.
     providerId: ""

@@ -280,8 +280,9 @@ pub struct AppState {
     /// the credential-exchange `POST /v1/auth/login` through [`Self::auth`].
     pub oauth_providers: Vec<Arc<oauth::OAuthAuthenticator>>,
     /// What signing in gives a person who holds no role (ADR-0111 §1). The
-    /// server's start always sets it ([`crate::serve::boot`]), from the
-    /// database and the operator's value.
+    /// server's start always sets it ([`crate::serve::boot`]) from the
+    /// operator's value, whose default needs a role. `Everyone` until then is
+    /// for tests that sign people in and are about something else.
     pub(crate) sign_in_reads: crate::base::config::SignInReads,
     /// Scarab's public base URL — where the outside world reaches this server.
     /// The forge-webhook callback every registered hook posts to

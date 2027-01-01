@@ -1,4 +1,4 @@
--- Revert migration 0189 (`sign_in_reads`), so a server built before it
+-- Revert migration 0189 (`all_orgs_roles`), so a server built before it
 -- starts on this database again: such a server refuses to start on a database
 -- with a migration it does not know. Not a migration: the migrator never runs
 -- this file. A second run changes nothing.
@@ -9,12 +9,10 @@
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0189_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --
--- What is kept: the table `sign_in_reads`, which an older server ignores. Dropping
--- it would make the next upgrade choose again, and people have signed in by
--- then, so an install where a role is needed to read would open to everyone.
---
--- Until the next upgrade everyone who signs in can read every org, also where
--- that was off: a server built before 0189 knows no other way.
+-- What is kept: the table `all_orgs_roles`, which an older server ignores. The
+-- people in it have only their roles in each org until the next upgrade, and
+-- then their role on all orgs again. To take it from them for good, run
+-- `DELETE FROM all_orgs_roles;` first.
 --
 -- To go back further, run 0188_revert.sql next, then the scripts it names.
 

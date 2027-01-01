@@ -76,11 +76,9 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
   {{- end }}
   {{- if eq (toString .Values.scarab.oauth.signInReads) "everyone" }}
   Reading:  whoever signs in can read every org (scarab.oauth.signInReads)
-  {{- else if eq (toString .Values.scarab.oauth.signInReads) "roles" }}
-  Reading:  needs a role (scarab.oauth.signInReads)
   {{- else }}
-  Reading:  as this install has it: the server's log says which at start
-            (scarab.oauth.signInReads is empty; a new install needs a role)
+  Reading:  needs a role (scarab.oauth.signInReads). An owner gives the first ones
+            under Organization settings > Members.
   {{- end }}
 {{- else }}
 

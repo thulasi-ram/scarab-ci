@@ -13,7 +13,7 @@ use scarab_org_settings::{Comparison, OrgSettings};
 use scarab_storage::ObjectStore;
 
 use crate::api::org_environments::new_environment_id;
-use crate::config::{Config, ExecutorKind, RunExpiry, SignInReads, StepUpMode};
+use crate::config::{Config, ExecutorKind, RunExpiry, StepUpMode};
 use crate::depot_expiry::RetentionRegistry;
 use crate::forge::router::RegistryForge;
 use crate::serve::relay::EventRelay;
@@ -232,49 +232,6 @@ pub fn spawn_depot_expiry(
     Ok(task)
 }
 
-/// What signing in gives a person who holds no role (ADR-0111 §1): what the
-/// operator set (`scarab.oauth.signInReads`), else what the database says. An
-/// operator's `roles` is stored, with an event, so that it stays when the line
-/// is lost. A database that does not answer fails the start: one replica that
-/// guessed would refuse readers the others let in.
-async fn sign_in_reads(
-    set: Option<SignInReads>,
-    pg: &PostgresDb,
-) -> Result<SignInReads, scarab_identity::IdentityError> {
-    let stored = pg.sign_in_reads().await?;
-    if stored.as_deref().and_then(SignInReads::parse).is_none() {
-        tracing::error!(
-            ?stored,
-            "login: the database does not say what signing in lets a person read; without \
-             scarab.oauth.signInReads, reading needs a role"
-        );
-    }
-    let choice = SignInReads::choose(set, stored.as_deref());
-    if choice.store_roles {
-        let mut event = crate::step_up::event(
-            scarab_identity::security_event_kind::SIGN_IN_READS_ROLES,
-            "server:config",
-            "server:config".to_string(),
-            None,
-            crate::base::oauth::now_ms(),
-        );
-        event.target = Some("scarab.oauth.signInReads".into());
-        event.detail = serde_json::json!({ "old": stored, "new": "roles" });
-        pg.require_a_role_to_read(&event).await?;
-    }
-    tracing::info!(
-        value = choice.in_use.as_str(),
-        from = if set.is_some() {
-            "scarab.oauth.signInReads"
-        } else {
-            "the database"
-        },
-        "login: what a person who signs in can read without a role (everyone: every org; \
-         roles: nothing)"
-    );
-    Ok(choice.in_use)
-}
-
 /// Real authn (ADR-0049) wired into `state`: OAuth/OIDC login, PG-backed
 /// sessions, scoped RBAC, issued API tokens and, under
 /// `SCARAB_STEP_UP=enforce`, step-up. Called only when a login provider is
@@ -391,7 +348,12 @@ pub async fn wire_login(
     for login in providers {
         state = state.with_oauth_login(login);
     }
-    state = state.with_sign_in_reads(sign_in_reads(config.sign_in_reads, pg).await?);
+    tracing::info!(
+        value = config.sign_in_reads.as_str(),
+        "login: what a person who signs in can read without a role (everyone: every org; \
+         roles: nothing; scarab.oauth.signInReads)"
+    );
+    state = state.with_sign_in_reads(config.sign_in_reads);
     state = state
         // Scoped RBAC (ADR-0049 C2): per-request role-in-Org/Project from
         // the native bindings in Postgres.

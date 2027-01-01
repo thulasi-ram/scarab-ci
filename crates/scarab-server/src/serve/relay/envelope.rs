@@ -564,7 +564,6 @@ fn security_kind_is_sent(name: &str) -> Option<bool> {
         | kind::CHART_ITEM_APPLIED
         | kind::CHART_ITEM_TAKEN_OVER
         | kind::CHART_ITEM_RELEASED
-        | kind::SIGN_IN_READS_ROLES
         | kind::CHART_APPROVER_CONFIRMED => Some(true),
         _ => None,
     }

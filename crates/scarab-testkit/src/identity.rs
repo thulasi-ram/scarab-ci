@@ -1251,6 +1251,8 @@ pub struct InMemoryRbac {
     all_orgs: Mutex<std::collections::BTreeMap<String, scarab_identity::AllOrgsRole>>,
     /// The orgs on record, which those roles count in.
     known_orgs: Mutex<std::collections::BTreeSet<String>>,
+    /// How many times a role was read.
+    role_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl InMemoryRbac {
@@ -1259,9 +1261,23 @@ impl InMemoryRbac {
     }
 
     /// Put `org` on record, as the Postgres adapter reads it from the orgs the
-    /// server knows: a role on all orgs counts in it from now on.
+    /// server knows: a role on all orgs counts in it from now on. Not in a name
+    /// that starts with `_`, which is no org of anybody's.
     pub fn know_org(&self, org: &str) {
-        self.known_orgs.lock().unwrap().insert(org.to_string());
+        if !org.starts_with('_') {
+            self.known_orgs.lock().unwrap().insert(org.to_string());
+        }
+    }
+
+    /// How many times a role was read: what a page that asks for each row
+    /// would grow.
+    pub fn role_reads(&self) -> usize {
+        self.role_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn count_role_read(&self) {
+        self.role_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The role `subject` holds on all orgs, where it counts: in the orgs on
@@ -1364,6 +1380,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, IdentityError> {
+        self.count_role_read();
         Ok(self.live_role(&self.rows.lock().unwrap(), subject, scope))
     }
 
@@ -1457,6 +1474,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
     }
 
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError> {
+        self.count_role_read();
         let mut orgs: std::collections::BTreeSet<String> = self
             .rows
             .lock()
@@ -1475,6 +1493,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         &self,
         subject: &str,
     ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
+        self.count_role_read();
         let rows = self.rows.lock().unwrap();
         let on_all_orgs = self.role_on_all_orgs(subject);
         let known = self.known_orgs.lock().unwrap();

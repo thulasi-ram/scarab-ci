@@ -3,7 +3,7 @@
 -- `rbac_bindings`: an older server would take a name that stands for every org
 -- for an org. An older server ignores this table, which gives less access.
 --
--- `rollback/0190_revert.sql` keeps the table, so the roles come back with a
+-- `rollback/0189_revert.sql` keeps the table, so the roles come back with a
 -- second upgrade.
 
 SET LOCAL lock_timeout = '5s';

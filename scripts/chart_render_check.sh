@@ -136,14 +136,16 @@ plain=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
 [ "$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | has("SCARAB_UI_URL")' <<<"$plain")" = false ] \
   || fail "SCARAB_UI_URL renders with scarab.uiUrl empty"
 
-# 1b. What signing in lets a person read: left out when empty, so the database
-#     says, and a word that is neither value fails the render and names both.
+# 1b. What signing in lets a person read: nothing without a role by default, also
+#     when a values file empties the key, and any word but the two fails the
+#     render and names both.
 reads() {
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_SIGN_IN_READS' \
     <<<"$(helm template t "$chart" "${login[@]}" "$@")"
 }
-got=$(reads)
-[ "$got" = null ] || fail "SCARAB_SIGN_IN_READS is '$got' with scarab.oauth.signInReads empty, want none"
+[ "$(reads)" = roles ] || fail "SCARAB_SIGN_IN_READS is '$(reads)' by default, want roles"
+got=$(reads --set "scarab.oauth.signInReads=null")
+[ "$got" = roles ] || fail "scarab.oauth.signInReads=null renders '$got', want roles"
 for value in everyone roles; do
   got=$(reads --set "scarab.oauth.signInReads=$value")
   [ "$got" = "$value" ] || fail "scarab.oauth.signInReads=$value renders '$got'"

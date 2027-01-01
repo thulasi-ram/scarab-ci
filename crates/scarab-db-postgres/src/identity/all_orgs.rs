@@ -1,4 +1,4 @@
-//! The roles people hold on all orgs (ADR-0111 §2, migration 0190), and the
+//! The roles people hold on all orgs (ADR-0111 §2, migration 0189), and the
 //! parts the role queries share to count them: in an org the server has a
 //! record of, one created later included, and in no other name.
 
