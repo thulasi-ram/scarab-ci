@@ -30,6 +30,7 @@ pub(crate) mod duplicate;
 pub(crate) mod governance;
 mod maintainer_change;
 pub(crate) mod maintainers;
+pub(crate) mod repository_differences;
 
 pub use chart_approvers::ConfirmApproverRequest;
 pub use delete::{

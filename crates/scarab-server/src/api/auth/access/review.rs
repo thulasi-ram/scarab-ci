@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures::stream::{self, Stream, StreamExt};
@@ -22,6 +22,7 @@ use crate::api::auth::rbac::administered_org;
 use crate::auth::{AuthState, Caller};
 use crate::base::config::{is_email_owner_entry, SignInReads};
 use crate::base::error::ApiError;
+use crate::base::text::csv;
 use crate::state::AppState;
 use crate::step_up::{self, ops};
 
@@ -193,7 +194,7 @@ pub(crate) async fn access_review(
         }
         Format::Csv => {
             record(&st, &caller, org.as_deref(), format, now).await?;
-            let body = Body::from_stream(csv(review));
+            let body = Body::from_stream(csv_file(review));
             ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], body).into_response()
         }
     };
@@ -449,31 +450,10 @@ async fn record(
     })
 }
 
-/// The review as a file to save, which nothing on the way keeps.
-fn download(mut response: Response, org: Option<&str>, read_at: i64, format: Format) -> Response {
-    let day = utc(read_at);
-    let day = day.split('T').next().unwrap_or_default();
-    // An org's name goes into a header: only what a file name takes as it is.
-    let scope: String = org
-        .unwrap_or("all-orgs")
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
-            _ => '-',
-        })
-        .collect();
-    let extension = format.as_str();
-    let name = format!("attachment; filename=\"scarab-access-{scope}-{day}.{extension}\"");
-    let headers = response.headers_mut();
-    if let Ok(name) = HeaderValue::from_str(&name) {
-        headers.insert(header::CONTENT_DISPOSITION, name);
-    }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    response
+/// The review as a file to save.
+fn download(response: Response, org: Option<&str>, read_at: i64, format: Format) -> Response {
+    let scope = org.unwrap_or("all-orgs");
+    csv::download(response, "access", &[scope], read_at, format.as_str())
 }
 
 const COLUMNS: [&str; 18] = [
@@ -503,8 +483,8 @@ const END: &str = "end_of_review";
 
 /// The review as CSV, sent as it is read. An error cuts the answer off before
 /// the [`END`] row, so a saved file shows too that it is not whole.
-fn csv(review: Review) -> impl Stream<Item = Result<String, std::io::Error>> {
-    let head = COLUMNS.map(cell).join(",") + "\r\n";
+fn csv_file(review: Review) -> impl Stream<Item = Result<String, std::io::Error>> {
+    let head = csv::row(&COLUMNS);
     let rows = stream::try_unfold(Some((review, 0)), |reading| async move {
         let Some((mut review, before)) = reading else {
             return Ok(None);
@@ -535,7 +515,7 @@ fn csv_rows(rows: &[AccessReviewRow]) -> String {
     let mut out = String::new();
     for r in rows {
         let text = |v: &Option<String>| v.clone().unwrap_or_default();
-        let time = |v: Option<i64>| v.map(utc).unwrap_or_default();
+        let time = |v: Option<i64>| v.map(csv::utc).unwrap_or_default();
         let cells: [String; COLUMNS.len()] = [
             r.kind.clone(),
             text(&r.person_id),
@@ -556,57 +536,14 @@ fn csv_rows(rows: &[AccessReviewRow]) -> String {
             time(r.expires_at),
             time(r.read_at),
         ];
-        out.push_str(&cells.map(|c| cell(&c)).join(","));
-        out.push_str("\r\n");
+        out.push_str(&csv::row(&cells));
     }
     out
-}
-
-/// One CSV cell. People choose their own names, and a spreadsheet runs a cell
-/// that starts with one of these as a formula, quoted or not.
-fn cell(value: &str) -> String {
-    let guard = match value.chars().next() {
-        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n') => "'",
-        // Their full-width forms, which some spreadsheets read alike.
-        Some('\u{ff1d}' | '\u{ff0b}' | '\u{ff0d}' | '\u{ff20}') => "'",
-        _ => "",
-    };
-    format!("\"{guard}{}\"", value.replace('"', "\"\""))
-}
-
-/// Unix ms as RFC 3339, in UTC.
-fn utc(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Kills: a handle that a spreadsheet runs, and one that ends its cell and
-    /// writes the next.
-    #[test]
-    fn a_cell_is_quoted_and_never_starts_a_formula() {
-        for (value, wanted) in [
-            ("ada", "\"ada\""),
-            ("", "\"\""),
-            ("=1+1", "\"'=1+1\""),
-            ("+1", "\"'+1\""),
-            ("-1", "\"'-1\""),
-            ("@SUM(A1)", "\"'@SUM(A1)\""),
-            ("\tx", "\"'\tx\""),
-            ("\rx", "\"'\rx\""),
-            ("\n=1", "\"'\n=1\""),
-            ("\u{ff1d}1", "\"'\u{ff1d}1\""),
-            ("a=b", "\"a=b\""),
-            ("a\",\"=b", "\"a\"\",\"\"=b\""),
-            ("a\nb,c", "\"a\nb,c\""),
-        ] {
-            assert_eq!(cell(value), wanted, "{value:?}");
-        }
-    }
 
     /// Kills: a column added in one place, which moves every cell after it.
     #[test]

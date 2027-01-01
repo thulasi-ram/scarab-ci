@@ -54,6 +54,19 @@ pub fn matches(m: &Match, ctx: &MatchContext) -> bool {
         && (m.trigger_kinds.is_empty() || m.trigger_kinds.contains(&ctx.trigger_kind))
 }
 
+/// Whether `m` would select `project` but for its `except_projects`: the
+/// Policy leaves the project out by name. Its Environments and trigger kinds
+/// are not asked.
+pub fn excepts(m: &Match, project: &str) -> bool {
+    let project = project_name_key(project);
+    let any = |globs: &[String]| {
+        globs
+            .iter()
+            .any(|g| glob_matches(&project_name_key(g), &project))
+    };
+    (m.projects.is_empty() || any(&m.projects)) && any(&m.except_projects)
+}
+
 /// The PolicySetDigest: SHA-256 over the sorted lines
 /// `policy_id@version:content_hash` of every Policy at `checkpoint`, matched
 /// or not, across layers.

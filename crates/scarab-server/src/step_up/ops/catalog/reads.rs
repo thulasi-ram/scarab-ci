@@ -70,6 +70,18 @@ pub static ACCESS_REVIEW_READ: Op = {
     op
 };
 
+/// What every repository of an org sets differently from it. Its own operation:
+/// one answer has the exceptions of all of them, and for an Admin the names of
+/// their secrets.
+pub static REPOSITORY_DIFFERENCES_READ: Op = {
+    let mut op = read(
+        "repository_differences.read",
+        "Read what repositories set differently from the org",
+    );
+    op.recorded = Recorded::ByHandler;
+    op
+};
+
 /// Security events, their summary, leak check limits and a plugin's broker
 /// journal.
 pub static SECURITY_READ: Op = read("security.read", "Read security events");

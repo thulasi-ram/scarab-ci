@@ -1,6 +1,7 @@
 //! Text a person reads: which characters hide or rearrange it, what in it
 //! looks like a key, and the matching core of the log redactor.
 
+pub(crate) mod csv;
 pub(crate) mod redact;
 
 /// Does `c` render as nothing, or rearrange or break the text around it?

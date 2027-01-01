@@ -433,6 +433,12 @@ fn route_list(routes: Routes) -> Routes {
             &ops::ACCESS_REVIEW_READ,
             crate::api::auth::access::review::access_review,
         )
+        .get(
+            "/v1/orgs/{org}/repository-differences",
+            &ops::REPOSITORY_DIFFERENCES_READ,
+            crate::api::org_environments::repository_differences::repository_differences,
+        )
+        .strict_query::<crate::api::org_environments::repository_differences::DifferencesQuery>()
         // The roles people hold on all orgs (ADR-0111 §2).
         .put(
             "/v1/all-orgs-roles/{id}",

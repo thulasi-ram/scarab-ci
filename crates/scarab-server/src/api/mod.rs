@@ -20,6 +20,7 @@ pub mod plugin;
 pub mod policies;
 /// An org's Diagnoses and their Repairs (git-bug 38f1443).
 pub mod repairs;
+/// What an org's repositories set differently from it, as a list and as CSV.
 /// Runs: create, read, logs, rerun, gates, results and the Run page views.
 pub mod runs;
 /// A Project's cron schedules and their fires.

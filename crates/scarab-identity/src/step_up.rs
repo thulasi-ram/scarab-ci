@@ -794,6 +794,9 @@ pub mod security_event_kind {
         /// Someone read or exported who has access: to an org, or without one to
         /// the whole install. The detail holds the format and how many rows.
         ACCESS_REVIEW_READ = "access_review.read";
+        /// Someone exported what every repository of the org sets differently
+        /// from it, as CSV. The detail holds the repository it was narrowed to.
+        REPOSITORY_DIFFERENCES_READ = "repository_differences.read";
         /// An org admin created, renamed or deleted a member group (ADR-0098).
         /// The target is its name; the detail holds its id, and for a rename the
         /// old name.
