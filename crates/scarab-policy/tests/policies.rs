@@ -123,6 +123,7 @@ fn base() -> RunCreateInput {
             environment_approval_gate: None,
             upstream_skip_when: None,
             connections: None,
+            secret_inputs: None,
         }]),
         services: None,
         file_inputs: EmptyIfAbsent(cap(vec![])),
@@ -335,6 +336,7 @@ fn every_plugin_gate_is_refused() {
         environment_approval_gate: None,
         upstream_skip_when: None,
         connections: None,
+        secret_inputs: None,
     }]);
     assert!(applies(&s, when, &input));
 }
@@ -458,6 +460,7 @@ fn payments_projects_get_one_plugin() {
             environment_approval_gate: None,
             upstream_skip_when: None,
             connections: None,
+            secret_inputs: None,
         }]);
         input
     };
@@ -1155,6 +1158,7 @@ fn a_rule_refuses_skip_when_on_an_environment_approval_gate() {
         environment_approval_gate: Some(true),
         upstream_skip_when: None,
         connections: None,
+        secret_inputs: None,
     }]);
     assert!(applies(&s, when, &input));
 
@@ -1203,6 +1207,7 @@ fn a_rule_refuses_a_skip_when_upstream_of_an_environment_approval_gate() {
         environment_approval_gate: Some(true),
         upstream_skip_when: upstream.map(strings),
         connections: None,
+        secret_inputs: None,
     };
     let mut input = base();
     input.gates = cap(vec![gate(Some(&["noop"]))]);

@@ -321,6 +321,11 @@ policy_struct! {
         /// existed, so a rule reads it as
         /// `has(g.connections) && g.connections.exists(c, …)`.
         pub connections: Option<Capped<GateConnection, MAX_CONNECTION_SLOTS>>,
+        /// The Run's secret inputs a plugin gate passes to its plugin, by
+        /// input name. Empty on other gates. Absent from inputs recorded
+        /// before it existed, so a rule reads it as
+        /// `has(g.secret_inputs) && 'NAME' in g.secret_inputs`.
+        pub secret_inputs: Option<Capped<String, MAX_SECRET_INPUTS>>,
     }
 }
 
@@ -485,7 +490,7 @@ pub fn identity_targets(
     capped(targets, owner, "cloud identity targets")
 }
 
-/// The secret inputs `step` names, each once.
+/// The secret inputs `step`, or a plugin gate, names, each once.
 pub fn secret_inputs(
     step: &scarab_pipeline::StepSpec,
     owner: &dyn Fn() -> String,
@@ -798,6 +803,7 @@ pub fn input_from_pipeline(
                         capped(chosen, &gate_what, "connection slots")
                     })
                     .transpose()?,
+                secret_inputs: Some(secret_inputs(s, &gate_what)?),
             });
             continue;
         }

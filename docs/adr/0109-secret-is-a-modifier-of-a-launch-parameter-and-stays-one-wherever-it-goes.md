@@ -83,7 +83,9 @@ A library and a plugin gate declare a secret input the same way, and the caller 
 - A Pipeline of 0.35 with `type: secret` does not compile until its line is changed. A new IR version makes older replicas refuse a Run
   that has a secret input.
 - In an Environment, a Step that names a secret input and uses nothing else of the Environment's authority now runs before the approval,
-  and from a ref the Environment does not allow. The changelog says how to keep the approval.
+  and from a ref the Environment does not allow. A `gate: manual` with only such Steps after it is a plain gate, without the Environment's
+  approver rules, and such a Step is no commit point of a `replace-waiting` group. The changelog says how to keep the approval.
+- A Policy sees the secret inputs of a Step and of a plugin gate (`secret_inputs`).
 - A Step that runs before the approval can print the value. Its log has `***` in place of the value and of each string of 16 bytes or more
   in a JSON one; a shorter string in it is not replaced. The docs show how to print only what changed.
 - A plugin that gets a secret is trusted with it, as it is with its connections. Scarab does not look for the value in what the plugin

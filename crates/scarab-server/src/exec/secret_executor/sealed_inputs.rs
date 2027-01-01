@@ -62,19 +62,19 @@ fn open(
 /// plugin gate of it stored, names them ([`referenced_secret`]): each as the
 /// text that was given, a number too, as a Step gets it. Only for the answer
 /// to the plugin itself: what is stored, and everything a person sees, keeps
-/// the names.
+/// the names. Returns whether `inputs` named any.
 pub(crate) async fn fill_references(
     db: &dyn Db,
     sealer: Option<&dyn Sealer>,
     run: &RunId,
     inputs: &mut serde_json::Value,
-) -> Result<(), NotOpened> {
+) -> Result<bool, NotOpened> {
     let named = |v: &serde_json::Value| referenced_secret(v).map(str::to_string);
     let Some(inputs) = inputs
         .as_object_mut()
         .filter(|o| o.values().any(|v| named(v).is_some()))
     else {
-        return Ok(());
+        return Ok(false);
     };
     let stored = db.sealed_secret_inputs(run).await?.into_iter().collect();
     for value in inputs.values_mut() {
@@ -83,7 +83,7 @@ pub(crate) async fn fill_references(
         let value_text = open(sealer, run, &stored, &name)?;
         *value = String::from_utf8_lossy(&value_text).into_owned().into();
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The values of the secret inputs a Step names, opened for one launch.
