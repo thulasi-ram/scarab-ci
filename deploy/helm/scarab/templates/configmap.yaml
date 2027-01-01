@@ -64,6 +64,14 @@ data:
   {{- with .Values.scarab.oauth.owners }}
   SCARAB_OAUTH_OWNERS: {{ join "," . | quote }}
   {{- end }}
+  {{- /* `with` would drop `false` in silence. */}}
+  {{- $reads := .Values.scarab.oauth.signInReads }}
+  {{- if not (or (kindIs "invalid" $reads) (eq (toString $reads) "")) }}
+  {{- if not (has (toString $reads) (list "everyone" "roles")) }}
+  {{- fail (printf "scarab: scarab.oauth.signInReads is `%v` — want `everyone` (whoever signs in can read every org) or `roles` (reading needs a role), or leave it empty to keep what this install has." $reads) }}
+  {{- end }}
+  SCARAB_SIGN_IN_READS: {{ $reads | quote }}
+  {{- end }}
   {{- with .Values.scarab.oauth.providers }}
   {{- /* Further login providers (ADR-0069). Each secret is named by
          client_secret_env and injected by the Deployment's secretKeyRef. */}}

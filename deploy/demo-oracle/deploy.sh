@@ -224,10 +224,10 @@ EOF
     ;;
 esac
 
-# 2. The two assumptions this whole mode rests on (see .env.example). There is
-#    no sign-in allowlist in scarab-server: SCARAB_OAUTH_OWNERS only ELEVATES a
-#    login to Owner, and every other authenticated subject is admitted as
-#    Viewer — who can read every run's logs and artifacts, which is the repo's
+# 2. The two assumptions this whole mode rests on (see .env.example).
+#    SCARAB_OAUTH_OWNERS only ELEVATES a login to Owner, and values.yaml admits
+#    every other authenticated subject as Viewer
+#    (scarab.oauth.signInReads: everyone) — who can read every run's logs and artifacts, which is the repo's
 #    source and build output. Letting arbitrary GitHub users in is only safe
 #    because that content is already public.
 if [ "${DEMO_ASSUME_PUBLIC_REPO:-true}" != "true" ]; then
@@ -237,10 +237,8 @@ refusing: DEMO_ASSUME_PUBLIC_REPO is not "true".
 This mode admits ANY GitHub user as Viewer, and a Viewer reads every run's logs
 and artifacts. That is safe only while the demo repo is public.
 
-scarab-server has no sign-in allowlist today — SCARAB_OAUTH_OWNERS elevates a
-login to Owner, it does not restrict who may log in — so there is no value you
-can set here that makes a private repo safe. Closing this gap is a server
-feature (a subject allowlist at authenticate()), not a deploy knob.
+For a private repo, deploy the chart (deploy/helm/scarab) with
+scarab.oauth.signInReads set to "roles": then reading needs a role.
 EOF
   exit 1
 fi

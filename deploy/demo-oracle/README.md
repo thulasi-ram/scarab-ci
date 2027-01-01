@@ -354,7 +354,9 @@ chart refuses to render it alongside `scarab.oauth` anyway. On a box with a real
 hostname it would make every caller, including anonymous ones, a
 synthetic Owner able to dispatch runs and read stored secrets.
 
-Everyone who signs in lands as **Viewer**: read-only, cannot dispatch.
+Everyone who signs in lands as **Viewer**: read-only, cannot dispatch. `values.yaml`
+says so with `scarab.oauth.signInReads: everyone`; without it a new install gives a
+person who signs in nothing to read until somebody gives them a role.
 `SCARAB_OAUTH_OWNERS` is the maintainer's login and is the only path to Owner.
 Leave it empty and nobody can administer the install, including you.
 
@@ -362,10 +364,9 @@ This rests on **two assumptions**: the demo repo is *public*, and the demo is
 *login-gated*. Together they are why admitting any GitHub user as a Viewer is
 safe: a Viewer can read every run's logs and artifacts, which are the repo's source
 and build output. `DEMO_ASSUME_PUBLIC_REPO=false` in `.env` makes `deploy.sh`
-refuse, because `scarab-server` has **no sign-in allowlist**: `SCARAB_OAUTH_OWNERS`
-elevates a login to Owner, it does not restrict who may log in. There is no
-value that makes a private repo safe here; that would be a server feature (a
-subject allowlist at `authenticate()`).
+refuse, because this mode lets every GitHub user read. `SCARAB_OAUTH_OWNERS`
+elevates a login to Owner, it does not restrict who may log in. For a private
+repository, deploy the chart with `scarab.oauth.signInReads: roles` instead of this demo.
 
 ### Why in-cluster Postgres on a box that can be reclaimed
 

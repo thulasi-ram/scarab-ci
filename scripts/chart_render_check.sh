@@ -136,6 +136,27 @@ plain=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
 [ "$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | has("SCARAB_UI_URL")' <<<"$plain")" = false ] \
   || fail "SCARAB_UI_URL renders with scarab.uiUrl empty"
 
+# 1b. What signing in lets a person read: left out when empty, so the database
+#     says, and a word that is neither value fails the render and names both.
+reads() {
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_SIGN_IN_READS' \
+    <<<"$(helm template t "$chart" "${login[@]}" "$@")"
+}
+got=$(reads)
+[ "$got" = null ] || fail "SCARAB_SIGN_IN_READS is '$got' with scarab.oauth.signInReads empty, want none"
+for value in everyone roles; do
+  got=$(reads --set "scarab.oauth.signInReads=$value")
+  [ "$got" = "$value" ] || fail "scarab.oauth.signInReads=$value renders '$got'"
+done
+for bad in role Everyone false; do
+  if said=$(helm template t "$chart" "${login[@]}" --set "scarab.oauth.signInReads=$bad" 2>&1); then
+    fail "scarab.oauth.signInReads=$bad rendered; want a failure"
+  fi
+  for want in everyone roles; do
+    grep -q "\`$want\`" <<<"$said" || fail "scarab.oauth.signInReads=$bad does not name $want: $said"
+  done
+done
+
 # 2. Each provider's secret, in the server: "<env>=<secret>/<key>".
 want="SCARAB_OAUTH_SECRET_GITHUB=scarab-oauth-github/client-secret
 SCARAB_OAUTH_SECRET_MY_IDP=idp/client-secret"

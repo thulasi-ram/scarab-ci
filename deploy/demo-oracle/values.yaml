@@ -94,6 +94,9 @@ scarab:
     # `read:org`: a public demo asking for repository access is a demo nobody
     # signs into.
     scopes: "read:user"
+    # Whoever signs in reads every org: the demo's repository is public, and
+    # looking around is what the demo is for.
+    signInReads: everyone
     # Plain OAuth2, not OIDC: GitHub returns no id_token, so the Principal comes
     # from userinfoUrl. Leaving scarab.oauth.issuer unset is what selects that
     # mode — setting it would make the server expect an id_token that never
