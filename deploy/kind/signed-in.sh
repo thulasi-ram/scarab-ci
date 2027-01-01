@@ -14,17 +14,19 @@
 #      https address, and the OAuth authorization server is on. The UI's origin
 #      is http://localhost:<port>, a port-forward to the server's Service:
 #      browsers give passkeys to localhost, not to an IP address;
-#   3. ui/scarab-web-ui/e2e-live/passkey.spec.ts, then
+#   3. ui/scarab-web-ui/e2e-live/passkey.spec.ts and no-role.spec.ts, then
 #      crates/scarab-e2e/tests/mcp_file_reuse.rs;
 #   4. however the pass ends: helm upgrade back to the saved e2e values, and
 #      the two installations stopped through the API.
 #
-# Both upgrades roll the server; the Depot keeps its configuration. The person
-# is a new Forgejo user each time: a passkey enrolled by an earlier run's
+# Both upgrades roll the server; the Depot keeps its configuration. The people
+# are new Forgejo users each time: a passkey enrolled by an earlier run's
 # browser is gone with that browser, and a person who holds a passkey can add
-# another only by confirming with it.
+# another only by confirming with it. Reading needs a role (the chart's
+# default), so each has what their case needs: two are owners in
+# scarab.oauth.owners, and the newcomer has nothing until one of them gives it.
 #
-# What a run leaves: one Forgejo user, one OAuth application (reused), the
+# What a run leaves: three Forgejo users, one OAuth application (reused), the
 # Secret scarab-oauth-forgejo (reused), two stopped plugin installations, and
 # the rows of the e2e database.
 set -euo pipefail
@@ -151,11 +153,13 @@ printf 'authorization: token %s\n' "${SCARAB_TEST_FORGEJO_TOKEN:?}" > "$work/for
 fj() { # $1 method, $2 path, the JSON body on stdin
   curl -sS -f -X "$1" -H "@$work/forgejo-auth" -H 'content-type: application/json' --data @- "$forgejo/api/v1$2"
 }
-person="person-$stamp"
+person="person-$stamp"; giver="giver-$stamp"; newcomer="newcomer-$stamp"
 person_password="$(openssl rand -hex 16)"
-step "a Forgejo user to sign in as: $person"
-printf '{"username":"%s","password":"%s","email":"%s@verify.invalid","must_change_password":false}' \
-  "$person" "$person_password" "$person" | fj POST /admin/users >/dev/null || fail "creating $person"
+step "Forgejo users to sign in as: $person, $giver, $newcomer"
+for who in "$person" "$giver" "$newcomer"; do
+  printf '{"username":"%s","password":"%s","email":"%s@verify.invalid","must_change_password":false}' \
+    "$who" "$person_password" "$who" | fj POST /admin/users >/dev/null || fail "creating $who"
+done
 
 port="$(free_port)"
 app_name=scarab-e2e-login
@@ -178,7 +182,7 @@ hc get values "$release" -n "$ns" -o json > "$work/e2e-values.json"
 [ "$(json 'd["scarab"]["devInsecure"]' < "$work/e2e-values.json")" = True ] \
   || fail "the release is not on its e2e values (an earlier signed-in pass was killed?); run \`just test e2e signed-in\`"
 openssl rand -hex 32 | tr -d '\n' > "$work/refresh-key"
-V_CLIENT_ID="$client_id" V_PERSON="$person" V_PORT="$port" V_FORGEJO="$forgejo_https" \
+V_CLIENT_ID="$client_id" V_OWNERS="$person $giver" V_PORT="$port" V_FORGEJO="$forgejo_https" \
 python3 -I - "$work/refresh-key" > "$work/login-values.json" <<'PY'
 import json, os, sys
 e = os.environ
@@ -188,7 +192,7 @@ json.dump({
         "devInsecure": False,
         "uiUrl": "http://localhost:" + e["V_PORT"],
         "oauth": {
-            "owners": ["forgejo:" + e["V_PERSON"]],
+            "owners": ["forgejo:" + who for who in e["V_OWNERS"].split()],
             "providers": [{
                 "id": "forgejo",
                 "name": "Forgejo",
@@ -236,14 +240,17 @@ echo "    $site offers the Forgejo login"
 # --- 3. the cases ----------------------------------------------------------------
 rc=0
 forward scarab-forgejo-tls 443; tls_port="$fwd_port"
-step "a passkey enrolled and asked for, in the browser"
+step "a passkey enrolled and asked for, and a first role given, in the browser"
 [ -d "$ui/node_modules" ] || npm --prefix "$ui" ci
 ( cd "$ui" && npx playwright install chromium )
 SCARAB_E2E_URL="$site" \
 SCARAB_E2E_FORGEJO_TLS_PORT="$tls_port" \
 SCARAB_E2E_PERSON="$person" \
 SCARAB_E2E_PERSON_PASSWORD="$person_password" \
-  npm --prefix "$ui" run test:e2e-live -- passkey.spec.ts || { rc=1; echo "==> FAILED: passkey"; }
+SCARAB_E2E_GIVER="$giver" \
+SCARAB_E2E_NEWCOMER="$newcomer" \
+  npm --prefix "$ui" run test:e2e-live -- passkey.spec.ts no-role.spec.ts \
+  || { rc=1; echo "==> FAILED: passkey and no-role"; }
 
 # A forward of this script's own: crash_resume, before this pass, restarts the
 # node's containerd, which can end e2e.sh's.

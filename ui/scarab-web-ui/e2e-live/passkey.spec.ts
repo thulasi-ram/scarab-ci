@@ -3,58 +3,15 @@
 // Forgejo. The ceremony's JSON crosses three parties (the browser, the page,
 // the server), and the server's own tests stand in for the first two.
 import { test, expect } from "@playwright/test";
-
-function env(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`${name} is not set; run this through \`just test e2e signed-in\``);
-  return v;
-}
+import { THROUGH_FORGEJO, enrollPasskey, env, signIn } from "./signing-in";
 
 const org = env("SCARAB_E2E_UI_ORG");
-const person = env("SCARAB_E2E_PERSON");
-const password = env("SCARAB_E2E_PERSON_PASSWORD");
-const forgejoHost = new URL(env("SCARAB_TEST_FORGEJO_HTTPS_URL")).hostname;
 
-test.use({
-  // Forgejo's address resolves inside the cluster only; its certificate is from
-  // the stack's own CA.
-  launchOptions: {
-    args: [`--host-resolver-rules=MAP ${forgejoHost} 127.0.0.1:${env("SCARAB_E2E_FORGEJO_TLS_PORT")}`],
-  },
-  ignoreHTTPSErrors: true,
-});
+test.use(THROUGH_FORGEJO);
 
 test("a person signs in, enrolls a passkey, and confirms a secret write with it", async ({ page }) => {
-  // Sign in through Forgejo, and come back to the page that asked for it.
-  await page.goto("/settings/security");
-  await page.getByRole("link", { name: "Sign in" }).click();
-  await page.locator("#user_name").fill(person);
-  await page.locator("#password").fill(password);
-  await page.locator("#password").press("Enter");
-  await page.locator("#authorize-app").click();
-  await expect(page).toHaveURL(/\/settings\/security$/);
-
-  // The browser's authenticator: a platform one that verifies its user and
-  // answers every prompt.
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      transport: "internal",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
-    },
-  });
-
-  // The first passkey: this login is fresh, so nothing else is asked.
-  await page.getByRole("button", { name: "Add passkey" }).click();
-  const add = page.getByRole("dialog", { name: "Add a passkey" });
-  await add.getByRole("textbox", { name: "Passkey name" }).fill("e2e key");
-  await add.getByRole("button", { name: "Add passkey" }).click();
-  await expect(page.getByText('Passkey "e2e key" added.')).toBeVisible();
+  await signIn(page, env("SCARAB_E2E_PERSON"), env("SCARAB_E2E_PERSON_PASSWORD"));
+  await enrollPasskey(page, "e2e key");
 
   // A secret write is refused until the passkey confirms it; the page then
   // sends it again by itself.
