@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::base::approvers::asked_by::RecordedAsk;
 use crate::base::error::{ApiError, JsonBody};
 use crate::base::run_facts::{may_skip_approval, trigger_is_fork_code};
 use crate::exec::cloud_identity::IdentityLookup;
@@ -620,6 +621,8 @@ async fn admit_unrecorded(
         }
         _ => linked.clone(),
     };
+    let asked_by =
+        RecordedAsk::of_new_run(db, event, linked.as_ref().map(|p| p.id.as_str())).await?;
     // ADR-0078 §1-3: the Environment adds its approval gate (or refuses the
     // Run), and every `manual` gate is marked an Environment approval gate
     // or not — before anything below reads the Run's Steps, so the Policies
@@ -734,6 +737,7 @@ async fn admit_unrecorded(
         placement: ports.placement,
         registry_auth_off: &registry_auth_off,
         started_by: started_by.as_ref(),
+        asked_by: &asked_by,
         connections: &connections,
     };
     // Rendered before the Policies are consulted: a key that cannot be

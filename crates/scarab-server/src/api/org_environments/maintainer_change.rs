@@ -10,7 +10,7 @@ use scarab_identity::security_event_kind as kind;
 use scarab_identity::{names_a_group, Action, SecurityEvent};
 use scarab_project::{
     EnvironmentMaintainerStore, EnvironmentProtectionRules, Loosening, OrgEnvironment,
-    ReplaceWaitingRuns, WritePrecondition,
+    ReplaceWaitingRuns, SelfApproval, WritePrecondition,
 };
 
 use super::EnvironmentProtectionRulesDto;
@@ -227,6 +227,9 @@ impl MaintainerChange<'_> {
             && n.replace_waiting_runs == ReplaceWaitingRuns::Refuse
         {
             out.push("no longer lets a newer Run replace waiting Runs".to_string());
+        }
+        if o.self_approval != n.self_approval && n.self_approval == SelfApproval::Refuse {
+            out.push("no longer lets the person who started a Run approve it".to_string());
         }
         if out.is_empty() {
             out.push("changes the order or the spelling of the approvers".to_string());

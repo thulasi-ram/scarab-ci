@@ -610,6 +610,10 @@ pub struct StepStatusDto {
     /// anyone with write on the repository releases it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approvers_needed: bool,
+    /// On a waiting Environment approval gate: whose approval does not count.
+    /// Absent where the Environment's `self_approval` is `allow`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_approval: Option<gate_view::SelfApprovalDto>,
     /// A waiting `gate: plugin` node: why its plugin has not answered yet,
     /// as the plugin last said. Absent when the gate is not waiting or the
     /// plugin posted no note.
@@ -1113,7 +1117,7 @@ pub(crate) async fn get_run(
     // from the deploy context and the stored specs, and recorded at launch.
     let deploy_context = st.db.run_deploy_context(&run).await?;
     // Read once, for the first waiting Environment approval gate.
-    let mut approvers_needed: Option<bool> = None;
+    let mut waiting_approval = None;
     let withheld_log = scarab_engine::WithheldLog::from_events(&events);
     let credentials_log = scarab_engine::StepCredentialsLog::from_events(&events);
     // What this server's config withholds, and the stored Pipeline, read
@@ -1215,26 +1219,29 @@ pub(crate) async fn get_run(
             .collect();
         let allowed_failure = s.is_allowed_failure();
         let credentials = given.cloned().map(credentials::StepCredentialsDto::from);
-        let waits_on_approvers = if origin_view.environment_approval_gate
+        let waits_on = if origin_view.environment_approval_gate
             && s.status == StepStatus::Pending
             && s.attempts
                 .last()
                 .is_some_and(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
         {
-            match approvers_needed {
-                Some(needed) => needed,
-                None => {
-                    let needed = crate::govern::gate_release::approval_waits_on_approvers(
-                        st.environment_governance.as_deref(),
-                        deploy_context.as_ref(),
-                    )
-                    .await;
-                    approvers_needed = Some(needed);
-                    needed
-                }
+            if waiting_approval.is_none() {
+                let read = crate::govern::gate_release::WaitingApproval::read(
+                    st.environment_governance.as_deref(),
+                    st.approvers(),
+                    deploy_context.as_ref(),
+                );
+                waiting_approval = Some(read.await);
             }
+            waiting_approval.as_ref()
         } else {
-            false
+            None
+        };
+        let self_approval = match waits_on.and_then(|w| w.refuses_self_approval.as_ref()) {
+            Some(rules) => {
+                gate_view::self_approval(&st, rules, &events, &s, &caller.principal.subject).await
+            }
+            None => None,
         };
         let step_guarded_off =
             s.status == scarab_engine::StepStatus::Skipped && guarded_off.contains(&s.step);
@@ -1265,7 +1272,8 @@ pub(crate) async fn get_run(
             plugin_gate: origin_view.plugin_gate,
             environment_approval_gate: origin_view.environment_approval_gate,
             approval_release_at: view.approval_release_at,
-            approvers_needed: waits_on_approvers,
+            approvers_needed: waits_on.is_some_and(|w| w.needs_approvers),
+            self_approval,
             gate_note: view.gate_note,
             approve_when: origin_view.approve_when,
             gate_condition: view.gate_condition,

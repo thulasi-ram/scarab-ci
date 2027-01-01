@@ -199,6 +199,7 @@ async fn fixture(
                     required_approvals: Some(1),
                     max_approval_age_s: 600,
                     replace_waiting_runs: scarab_project::ReplaceWaitingRuns::Refuse,
+                    self_approval: scarab_project::SelfApproval::Refuse,
                 },
             },
             expected: None,
@@ -466,7 +467,8 @@ async fn a_duplicate_copies_rules_eligibility_projects_and_secret_values() {
                 "added_gate_expiry_s": 3600,
                 "required_approvals": 1,
                 "max_approval_age_s": 600,
-                "replace_waiting_runs": "refuse"
+                "replace_waiting_runs": "refuse",
+                "self_approval": "refuse"
             }
         })
     );

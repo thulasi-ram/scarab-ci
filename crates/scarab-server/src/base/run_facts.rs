@@ -4,6 +4,10 @@
 
 use scarab_engine::{Db, DbError, RunId, RunStatus, StepStatus};
 
+/// The field of a Run's trigger record that says who asked for the Run, as
+/// ids (ADR 0112). Only the count of approvals reads it.
+pub(crate) const ASKED_BY: &str = "asked_by";
+
 /// The trigger context (`event`) a Run was created from, and its actor, as
 /// [`persist_run_from_ir`] recorded them on the Run's event log. Reads only
 /// that record ([`JournalStore::run_trigger_record`]), not the whole log: a launch

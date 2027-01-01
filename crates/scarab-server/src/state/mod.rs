@@ -1277,6 +1277,41 @@ impl AppState {
         }
     }
 
+    /// `rules` for gate `step` of `run`: where they refuse self-approval, with
+    /// who asked for it (ADR 0112). Nothing is read where they allow it.
+    pub(crate) async fn for_whoever_asked(
+        &self,
+        rules: scarab_project::ApproverRules,
+        run: &scarab_engine::RunId,
+        step: &scarab_engine::StepId,
+    ) -> Result<scarab_project::ApproverRules, scarab_engine::DbError> {
+        if !rules.refuses_self_approval() {
+            return Ok(rules);
+        }
+        let events = self.db.events(run).await?;
+        self.asked_in(rules, run, &events, step).await
+    }
+
+    /// [`for_whoever_asked`](Self::for_whoever_asked) with the Run's `events`
+    /// at hand.
+    pub(crate) async fn asked_in(
+        &self,
+        rules: scarab_project::ApproverRules,
+        run: &scarab_engine::RunId,
+        events: &[scarab_engine::EventKind],
+        step: &scarab_engine::StepId,
+    ) -> Result<scarab_project::ApproverRules, scarab_engine::DbError> {
+        let identities = self.identities.as_deref();
+        let asked = crate::base::approvers::asked_by::asked_at_gate(
+            self.db.as_ref(),
+            identities,
+            run,
+            events,
+            step,
+        );
+        Ok(rules.asked_by(asked.await?))
+    }
+
     /// The Principals `refs` (ids or handles, mixed) name, looked up once
     /// (ADR-0080 §3).
     pub(crate) async fn people<'a>(

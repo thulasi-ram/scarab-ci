@@ -39,6 +39,11 @@ fn baseline(json: &Value) -> EnvironmentProtectionRules {
                 .replace_waiting_runs
                 .map(Into::into)
                 .unwrap_or_default(),
+            self_approval: b
+                .approval_gate
+                .self_approval
+                .map(Into::into)
+                .unwrap_or_default(),
         },
     }
 }

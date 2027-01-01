@@ -708,8 +708,20 @@ async fn awaited_approvals(
         &st.db.gate_wait_approvers(&w.run, &w.step).await?,
     )
     .await;
-    let rule = ApprovalRule::of(approval_gate, Some(environment.as_deref()));
     let person = &caller.principal.subject;
+    // Who asked is read only for a person whose approval would count.
+    let asked = match environment.as_deref() {
+        Some(p) if approval_gate && p.refuses_self_approval() => {
+            let anyone = p.whoever_asked();
+            if anyone.has_approvers() && !anyone.counts_approval_of(person) {
+                return Ok(None);
+            }
+            Some(st.for_whoever_asked(p.clone(), &w.run, &w.step).await?)
+        }
+        _ => None,
+    };
+    let rules = asked.as_ref().or(environment.as_deref());
+    let rule = ApprovalRule::of(approval_gate, Some(rules));
     let progress = match rule.waiting_on(&given, person) {
         None => return Ok(None),
         // The scheduler releases it when the timer runs out.

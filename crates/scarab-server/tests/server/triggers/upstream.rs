@@ -957,7 +957,10 @@ steps:
 /// dispatches ci, and the deploy Run ci's ending starts records alice as
 /// its starter, where a `gate.resolve` Policy reads it. Kills: a follow-up
 /// with no starter, on whose gates a rule against self-approval never
-/// matches.
+/// matches. Who asked for it also holds bob, who reran ci (ADR 0112), and is
+/// unknown where ci's own starter is.
+/// Kills: a second pipeline as the way to release one's own Rerun, and an
+/// unknown starter that is forgotten one Run later.
 #[tokio::test]
 async fn a_follow_up_keeps_the_starter_of_its_chain() {
     const ON_MANUAL: &str = r#"
@@ -996,4 +999,29 @@ steps:
         serde_json::json!({ "id": "alice", "handle": "alice" }),
         "{record}"
     );
+    let asked = |people: &[&str], unknown: bool| serde_json::json!({ "people": people, "unknown": unknown });
+    assert_eq!(record["asked_by"], asked(&["alice"], false), "{record}");
+
+    let build = scarab_engine::StepId("build".into());
+    scarab_engine::rerun_step(&w.db, &w.clock, &ci, &build, Some("bob".into()))
+        .await
+        .unwrap();
+    w.finish(&ci, ExecState::Succeeded).await;
+    assert_eq!(w.drain().await, 1);
+    let again = w.runs_of("deploy").await;
+    let again = again.iter().find(|r| r.run != deploy).expect("a second");
+    let record = w.db.run_trigger_record(&again.run).await.unwrap().unwrap();
+    assert_eq!(
+        record["asked_by"],
+        asked(&["alice", "bob"], false),
+        "{record}"
+    );
+
+    let w = World::new(&[(".scarab/ci.yaml", CI), (".scarab/deploy.yaml", DEPLOY)]);
+    let ci = w.start(&push()).await.remove(0);
+    w.finish(&ci, ExecState::Succeeded).await;
+    assert_eq!(w.drain().await, 1);
+    let deploy = w.runs_of("deploy").await.remove(0).run;
+    let record = w.db.run_trigger_record(&deploy).await.unwrap().unwrap();
+    assert_eq!(record["asked_by"], asked(&[], true), "{record}");
 }

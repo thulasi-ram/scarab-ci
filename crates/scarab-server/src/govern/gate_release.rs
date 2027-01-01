@@ -223,6 +223,10 @@ pub(crate) enum ApprovalRule<'a> {
     /// gate of an Environment with no approvers: the first approval of a
     /// person with write on the repository releases it.
     Plain,
+    /// An Environment approval gate of an Environment with no approvers that
+    /// refuses self-approval (ADR 0112): a person with write on the repository
+    /// releases it, but nobody who asked for the Run.
+    SomebodyElse(&'a ApproverRules),
     /// An Environment approval gate of an Environment with approvers: only
     /// theirs count, as many as its rules need, and each needs a step-up.
     Approvers(&'a ApproverRules),
@@ -252,6 +256,7 @@ impl<'a> ApprovalRule<'a> {
         match rules {
             _ if !approval_gate => ApprovalRule::Plain,
             Some(Some(p)) if p.has_approvers() => ApprovalRule::Approvers(p),
+            Some(Some(p)) if p.refuses_self_approval() => ApprovalRule::SomebodyElse(p),
             Some(_) => ApprovalRule::Plain,
             None => ApprovalRule::Held,
         }
@@ -288,7 +293,7 @@ impl<'a> ApprovalRule<'a> {
                     needed: 1,
                 }))
             }
-            ApprovalRule::Approvers(p) => p
+            ApprovalRule::Approvers(p) | ApprovalRule::SomebodyElse(p) => p
                 .waiting_on(given, person)
                 .map(Awaits::Approval)
                 .or_else(|| p.waiting_on_again(given, person).map(Awaits::Again)),
@@ -296,19 +301,47 @@ impl<'a> ApprovalRule<'a> {
     }
 }
 
-/// Whether a waiting Environment approval gate of a Run under `ctx` (its
-/// deploy context) waits on the Environment's approvers (flow audit 0.14.0
-/// M10): its rules resolve with approvers, or cannot be resolved now (the
-/// gate is held). `false` when they resolve with none: the first approval
-/// of anyone with write releases it, as [`ApprovalRule::of`] decides. A
-/// group is an approver whoever is in it, so nothing asks who is.
-pub(crate) async fn approval_waits_on_approvers(
-    governance: Option<&dyn EnvironmentGovernanceStore>,
-    ctx: Option<&DeployContext>,
-) -> bool {
-    match environment_rules(governance, ctx, "held").await {
-        Ok(rules) => rules.is_some_and(|p| !p.approvers.is_empty()),
-        Err(_) => true,
+/// What the page of a Run under `ctx` (its deploy context) says of its
+/// waiting Environment approval gates, from the Environment's rules resolved
+/// once.
+pub(crate) struct WaitingApproval {
+    /// Whether they wait on the Environment's approvers (flow audit 0.14.0
+    /// M10): its rules resolve with approvers, or cannot be resolved now (the
+    /// gate is held). `false` when they resolve with none: the first approval
+    /// of anyone with write releases it, as [`ApprovalRule::of`] decides. A
+    /// group is an approver whoever is in it, so nothing asks who is.
+    pub(crate) needs_approvers: bool,
+    /// The rules, where whoever asked for the Run does not count
+    /// (ADR 0112), not yet told who that is. `None` also when a group could
+    /// not be read: the page then does not say it, and the approve route does.
+    pub(crate) refuses_self_approval: Option<ApproverRules>,
+}
+
+impl WaitingApproval {
+    pub(crate) async fn read(
+        governance: Option<&dyn EnvironmentGovernanceStore>,
+        approvers: Approvers<'_>,
+        ctx: Option<&DeployContext>,
+    ) -> Self {
+        let Ok(rules) = environment_rules(governance, ctx, "held").await else {
+            return Self {
+                needs_approvers: true,
+                refuses_self_approval: None,
+            };
+        };
+        let needs_approvers = rules.as_ref().is_some_and(|p| !p.approvers.is_empty());
+        let refuses_self_approval = match (rules, ctx) {
+            (Some(p), Some(c)) if p.refuses_self_approval() => approvers
+                .rules(&c.org, &p, &[])
+                .await
+                .inspect_err(|e| tracing::warn!(org = %c.org, error = %e, "a Run page does not say whose approval is left out: a group could not be read"))
+                .ok(),
+            _ => None,
+        };
+        Self {
+            needs_approvers,
+            refuses_self_approval,
+        }
     }
 }
 
