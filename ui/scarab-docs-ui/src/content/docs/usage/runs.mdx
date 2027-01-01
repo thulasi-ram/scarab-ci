@@ -171,8 +171,9 @@ needs are set and that values have the right type and are allowed options; the p
   name none under **Other**. Click a category to close it; the browser remembers that. The bars are
   the pipeline's newest Runs, on any branch: the colour is the result and the height is the time it took.
 - **The branch button** picks where the pipeline is read from: a branch, a tag, or a commit that you
-  paste. It starts on the default branch. What you typed stays when you pick another branch or another
-  pipeline, except for secrets: type those again.
+  paste. It starts on the default branch. A name that is not in the list is taken as you type it, such as
+  `refs/pull/7/head`. What you typed stays when you pick another branch or another pipeline, except for secrets: type
+  those again.
 - **What will run** is the pipeline at that branch, before any `when:` is decided, so a Run can skip
   a Step that is drawn here. An approval shows how many people must approve when the Environment
   sets one number for it. When the Environment takes no Run from this branch or this repository, the
@@ -290,7 +291,7 @@ A key is 1 to 128 visible ASCII characters, with no space. The rules:
 
 - It counts for as long as the Run exists. It does not expire.
 - It is yours: another person's `release-1.4` starts another Run, and so does yours in another
-  repository, or sent by an app that acts for you.
+  repository, or sent by an app or an agent that acts for you.
 - It counts for the repository's name. After a repository is renamed or moved to another org, a request
   sent to the new name with an old key starts a new Run.
 - Once the server has begun a start with a key, it goes on when the connection drops. The same request

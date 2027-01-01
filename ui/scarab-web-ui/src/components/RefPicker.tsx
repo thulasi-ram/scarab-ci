@@ -55,8 +55,9 @@ export default function RefPicker(props: {
     const sha = commit();
     if (sha) return [...rows, { value: sha, text: `Use commit ${sha.slice(0, 7)}`, note: "", commit: true }];
     const typed = query().trim();
-    // No list to find it in: the name is taken as it is typed.
-    if (props.listed?.error && typed) return [{ value: typed, text: `Use “${typed}”`, note: "" }];
+    // The list may be older than the branch, and holds no ref such as
+    // `refs/pull/7/head`: a name that is not in it is taken as it is typed.
+    if (typed && !rows.some((r) => r.text === typed)) rows.push({ value: typed, text: `Use “${typed}”`, note: "" });
     return rows;
   });
   const isPicked = (o: Option) =>
@@ -102,7 +103,7 @@ export default function RefPicker(props: {
   );
 
   const nothing = () => {
-    if (options().length > 0) return null;
+    if (found().rows.length > 0 || commit()) return null;
     const typed = query().trim();
     const what = kind() === "branch" ? "branch" : "tag";
     return typed ? `No ${what} matches “${typed}”.` : `This repository has no ${what === "branch" ? "branches" : "tags"}.`;

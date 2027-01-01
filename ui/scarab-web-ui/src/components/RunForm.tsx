@@ -231,8 +231,8 @@ export function createRunForm(props: RunFormProps) {
     const left = withoutSecrets(Object.fromEntries(Object.entries(all).filter(([k]) => touched.has(k))));
     return { ...left, secrets: [...toRetype(), ...left.secrets], reason: reason() };
   };
-  /** The secrets typed before another pipeline or branch was picked, and not
-   * typed again yet. */
+  /** The secrets typed for another pipeline, branch or commit, and not typed
+   * again yet. */
   const toRetype = () => {
     const asked = new Set((ifaceValue()?.inputs ?? []).filter((s) => s.secret).map((s) => s.name));
     return (start()?.secrets ?? []).filter((name) => asked.has(name) && !values()[name]);
@@ -360,7 +360,9 @@ export function createRunForm(props: RunFormProps) {
       const ref = moved();
       const i = ifaceValue();
       if (!ref) return;
-      setStart({ values: i ? formValuesToKeep(i.inputs, values()) : {}, secrets: toRetype(), from: start()?.from });
+      // The new commit may send a secret to other steps.
+      const left = withoutSecrets(i ? formValuesToKeep(i.inputs, values()) : {});
+      setStart({ values: left.values, secrets: [...toRetype(), ...left.secrets], from: start()?.from });
       setReread({ ref });
     },
   };
@@ -443,8 +445,8 @@ export function CarriedNotices(p: { form: RunForm }) {
       </Show>
       <Show when={f.toRetype().length > 0}>
         <Notice>
-          Type <span class="mono">{f.toRetype().join(", ")}</span> again. A secret is not kept when
-          you pick another pipeline or branch.
+          Type <span class="mono">{f.toRetype().join(", ")}</span> again. A secret is not kept for
+          another pipeline, branch or commit.
         </Notice>
       </Show>
       <Show when={f.notCarried().length > 0}>
