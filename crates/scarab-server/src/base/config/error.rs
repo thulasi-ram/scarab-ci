@@ -235,6 +235,12 @@ pub enum ConfigError {
     )]
     InvalidRunExpiry(String),
 
+    #[error(
+        "SCARAB_ACCESS_LOG={0:?} is not a mode of the access log: want `sensitive` (a line for \
+         each read of a log, a file or a security record) or `off`."
+    )]
+    InvalidAccessLog(String),
+
     #[error("SCARAB_METRICS_ADDR cannot be used: {0}")]
     InvalidMetricsAddr(String),
 

@@ -108,6 +108,7 @@ Try it from outside: `curl -i https://ci.example.com/metrics`.
 | `scarab_scheduler_last_pass_age_seconds` | gauge | | seconds since the scheduler loop made progress. Only on the server that holds the scheduler lease. If no server has it, none schedules |
 | `scarab_security_events_lost_total` | counter | | changes that were made and are not in the [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log). See [Lost records](#lost-records) |
 | `scarab_sign_in_records_lost_total` | counter | | sign-ins, sign-outs and refused sign-ins that are not in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
+| `scarab_access_refused_unauthenticated_total` | counter | | sensitive reads refused because the request had no valid credential. They are not in the [access log](/scarab-ci/get-started/deploy-helm/#the-access-log), and are counted only while it is on |
 | `scarab_plugin_journal_lost_total` | counter | | calls by a plugin, or to a credential a plugin uses, whose record was not written |
 | `scarab_forge_status_failures_total` | counter | | commit statuses the forge refused. Each is tried again |
 | `scarab_forge_status_dead_lettered_total` | counter | | commit statuses given up after the last try. The commit never gets them |

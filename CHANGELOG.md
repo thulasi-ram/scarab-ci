@@ -91,6 +91,10 @@ release.yml uses that version's section as the GitHub Release text. See
   it. The docs also say how to block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway.
   With `serviceMonitor.enabled`, the chart now has Prometheus read the Data Depot too.
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
+- **The server can write down who read a log or a file.** With `scarab.accessLog: sensitive` (`SCARAB_ACCESS_LOG`) it writes one line to its
+  own log for each read of a log, a workspace, an artifact, a file input, the security events and a few more: who, through which token or
+  plugin, what, and whether it was refused. No query string, content or email address is in it. It is off until you set it.
+  [The access log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-access-log).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

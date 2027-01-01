@@ -1048,4 +1048,16 @@ for wrong in 0 70000 9090/tcp; do
   refuses "metrics.port=$wrong" "from 1 to 65535" --set "metrics.port=$wrong"
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts and the port of /metrics render as expected"
+# 20. The access log. An unquoted `off` is a boolean in YAML.
+for unset in '""' null; do
+  helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.accessLog=$unset" | grep -q SCARAB_ACCESS_LOG && fail "scarab.accessLog=$unset renders SCARAB_ACCESS_LOG"
+done
+for mode in sensitive off '"off"'; do
+  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x -f <(echo "scarab: {accessLog: $mode}"))
+  [ "$(pick ConfigMap t-scarab .data.SCARAB_ACCESS_LOG)" = "\"${mode//\"/}\"" ] || fail "scarab.accessLog: $mode does not reach SCARAB_ACCESS_LOG"
+done
+for wrong in all true; do
+  refuses "scarab.accessLog=$wrong" "it takes sensitive or off" --set "scarab.accessLog=$wrong"
+done
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics and the access log render as expected"

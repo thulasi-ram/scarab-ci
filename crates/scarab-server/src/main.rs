@@ -1187,6 +1187,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(f) => state = state.with_library_fetcher(Arc::new(f)),
         Err(e) => tracing::warn!(error = %e, "anonymous library fetches are off"),
     }
+    // Who reads logs, files and security records (SCARAB_ACCESS_LOG).
+    state = state.with_access_log(config.access_log);
     // Which header the proxy writes the client's address into
     // (SCARAB_CLIENT_IP_HEADER), read from SCARAB_TRUSTED_PROXIES peers only;
     // unset, per-client limits count the peer IP.

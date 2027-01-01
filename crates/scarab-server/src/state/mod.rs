@@ -291,6 +291,8 @@ pub struct AppState {
     pub(crate) repository_settings: Option<Arc<scarab_db_postgres::PostgresDb>>,
     /// How long a new token and a new session last at most (ADR-0111 §6).
     pub(crate) credential_limits: crate::base::config::CredentialLimits,
+    /// Whether each sensitive read gets a line in the server's own log.
+    pub(crate) access_log: crate::base::config::AccessLog,
     /// `/metrics` has a port of its own, so the API's answers 404 for it.
     pub(crate) metrics_elsewhere: bool,
     /// Scarab's public base URL — where the outside world reaches this server.
@@ -509,6 +511,7 @@ impl AppState {
             person_access: None,
             repository_settings: None,
             credential_limits: crate::base::config::CredentialLimits::default(),
+            access_log: crate::base::config::AccessLog::default(),
             metrics_elsewhere: false,
             public_url: "http://localhost:8080".into(),
             ui_url: None,
@@ -1426,6 +1429,13 @@ impl AppState {
     /// How long a new token and a new session last at most (ADR-0111 §6).
     pub fn with_credential_limits(mut self, limits: crate::base::config::CredentialLimits) -> Self {
         self.credential_limits = limits;
+        self
+    }
+
+    /// Whether each sensitive read gets a line in the server's own log
+    /// (`SCARAB_ACCESS_LOG`).
+    pub fn with_access_log(mut self, access_log: crate::base::config::AccessLog) -> Self {
+        self.access_log = access_log;
         self
     }
 

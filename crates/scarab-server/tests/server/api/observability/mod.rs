@@ -2,6 +2,8 @@
 //! outbox gauges in Prometheus text form, /readyz reflects dependency health,
 //! and every response carries a correlating x-request-id.
 
+mod metrics_reference;
+
 use std::sync::Arc;
 
 use axum::body::Body;

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::common::{fresh_db, TestDb};
-use scarab_db_postgres::event_log::lost_sign_in_records;
+use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     session_id_hash, EndSessions, LoginKind, Principal, Session, SessionStore, SignInFilter,
@@ -139,7 +139,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     let old = session("sid-old", "amy", 1_000);
     db.put(&old, None).await.unwrap();
     let written = all(&db).await;
-    let lost = lost_sign_in_records();
+    let lost = EventLog::SignIns.lost();
 
     let mut holder = tdb.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE sign_ins IN ACCESS EXCLUSIVE MODE")
@@ -168,7 +168,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     assert_eq!(db.get("sid-old").await.unwrap(), None);
     assert_eq!(all(&db).await, written);
     // The refused one and the sweep answer with their error: whoever asked counts.
-    assert_eq!(lost_sign_in_records(), lost + 2);
+    assert_eq!(EventLog::SignIns.lost(), lost + 2);
 
     sqlx::query("DROP TABLE sign_ins")
         .execute(&tdb.pool)

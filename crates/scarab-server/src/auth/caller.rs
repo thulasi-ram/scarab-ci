@@ -63,6 +63,36 @@ pub(crate) struct SessionFacts {
     pub(crate) fresh_login_until: Option<i64>,
 }
 
+/// [`Caller::event_label`] of a login session presented `via`.
+pub(super) fn session_label(via: AuthVia) -> &'static str {
+    match via {
+        AuthVia::Cookie => "session:cookie",
+        AuthVia::Bearer => "session:bearer",
+    }
+}
+
+/// [`Caller::event_label`] of a token, and of the plugin that uses it for its
+/// owner.
+pub(crate) fn token_label(
+    token: &scarab_identity::ApiToken,
+    plugin_installation: Option<&str>,
+) -> String {
+    let holder = match token.kind {
+        PrincipalTokenKind::Issued | PrincipalTokenKind::Oauth => "api_token",
+        PrincipalTokenKind::Agent => "agent_token",
+        PrincipalTokenKind::Service => "service_account_token",
+    };
+    match plugin_installation {
+        Some(installation) => {
+            format!(
+                "{holder}:{} via plugin_installation:{installation}",
+                token.id
+            )
+        }
+        None => format!("{holder}:{}", token.id),
+    }
+}
+
 impl Caller {
     /// A caller with no token narrowing and no session behind it — the
     /// dev-insecure synthetic Owner.
@@ -87,22 +117,8 @@ impl Caller {
     /// The `caller` column of an OrgSecurityEventLog row.
     pub(crate) fn event_label(&self) -> String {
         match (&self.grant, self.via) {
-            (Some(token), _) => {
-                let holder = match token.kind {
-                    PrincipalTokenKind::Issued | PrincipalTokenKind::Oauth => "api_token",
-                    PrincipalTokenKind::Agent => "agent_token",
-                    PrincipalTokenKind::Service => "service_account_token",
-                };
-                match &self.plugin_installation {
-                    Some(installation) => format!(
-                        "{holder}:{} via plugin_installation:{installation}",
-                        token.id
-                    ),
-                    None => format!("{holder}:{}", token.id),
-                }
-            }
-            (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
-            (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
+            (Some(token), _) => token_label(token, self.plugin_installation.as_deref()),
+            (None, Some(via)) => session_label(via).to_string(),
             (None, None) => "dev:insecure".to_string(),
         }
     }

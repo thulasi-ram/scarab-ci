@@ -8,12 +8,9 @@
 
 pub(crate) mod cursors;
 mod fence;
-mod lost;
 pub(crate) mod security_events;
 
 pub use cursors::{
     EventCursors, LogPlace, LogRecord, LogRow, NextRows, Passed, RunEntries, RunLabel,
 };
 pub use fence::{EventLog, EventLogMark, LogPoint, MarkedRows};
-pub(crate) use lost::count_sign_in_record;
-pub use lost::{lost_security_events, lost_sign_in_records};

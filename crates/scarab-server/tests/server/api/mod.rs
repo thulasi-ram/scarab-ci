@@ -1,6 +1,5 @@
 mod cas_gc_meanwhile;
 mod event_relay;
-mod metrics_reference;
 mod nul_text;
 mod observability;
 mod openapi;

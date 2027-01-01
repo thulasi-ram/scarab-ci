@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json, Router};
 use uuid::Uuid;
 
+use crate::auth::access_log::RequestId;
 use crate::serve::routes;
 use crate::serve::routes::route_table;
 use crate::state::AppState;
@@ -15,7 +16,7 @@ use crate::step_up;
 /// Request-id middleware (ADR-0053): every response carries `x-request-id`
 /// (honoring an inbound one), and a tracing span correlates the logs.
 pub async fn request_id_middleware(
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let id = req
@@ -24,6 +25,7 @@ pub async fn request_id_middleware(
         .and_then(|v| v.to_str().ok())
         .map(String::from)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    req.extensions_mut().insert(RequestId(id.clone()));
     let span = tracing::info_span!("request", request_id = %id, method = %req.method(), path = %req.uri().path());
     // Entered on each poll only, not through a `span.enter()` guard held
     // across the await. A held guard keeps the span on the worker thread's

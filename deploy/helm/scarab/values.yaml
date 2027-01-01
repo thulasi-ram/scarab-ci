@@ -166,6 +166,10 @@ scarab:
   createNamespace: true
   # Address scarab-server binds inside the container.
   addr: "0.0.0.0:8080"
+  # Write a line to the server's log for each read of a log, an artifact, a
+  # workspace file, a file input, the security events and a few more
+  # (SCARAB_ACCESS_LOG): `sensitive` or `off`. Empty uses the server's default.
+  accessLog: ""
   # Extra plain (non-secret) env vars, e.g. RUST_LOG. The server gets all of
   # them; the Data Depot gets its own settings, RUST_*, MALLOC_*,
   # GLIBC_TUNABLES, AWS_*, PG*, SSL_CERT_*, TZ and the proxy variables.

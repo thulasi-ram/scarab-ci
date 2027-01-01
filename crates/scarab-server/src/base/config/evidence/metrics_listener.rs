@@ -2,13 +2,13 @@
 
 use std::net::SocketAddr;
 
-use super::error::ConfigError;
-use super::plugins::{listeners_clash, PluginsConfig};
+use crate::base::config::error::ConfigError;
+use crate::base::config::plugins::{listeners_clash, PluginsConfig};
 
 /// The address, or `None` while `/metrics` stays on the API's. It must not be
 /// another listener's: the second of the two to bind would stop the server with
 /// an error that names neither setting.
-pub(super) fn from_env(
+pub(in crate::base::config) fn from_env(
     env: &impl Fn(&str) -> Option<String>,
     api_addr: &str,
     plugins: &PluginsConfig,

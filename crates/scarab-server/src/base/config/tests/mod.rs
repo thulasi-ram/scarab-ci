@@ -1,3 +1,4 @@
+mod access_log;
 mod client_address;
 mod connections;
 mod event_webhook;

@@ -10,6 +10,7 @@ use scarab_identity::{
     WhenUnrecorded,
 };
 
+use super::EventLog;
 use crate::{identity_err, PostgresDb};
 
 /// Append one OrgSecurityEventLog row, on a pool or inside a transaction.
@@ -79,7 +80,7 @@ pub(crate) async fn record_change(
     match append_within_lock_timeout(&mut savepoint, event).await {
         Ok(_) => savepoint.commit().await,
         Err(e) => {
-            super::lost::count_security_event();
+            EventLog::Security.count_lost();
             tracing::error!(
                 error = %e,
                 event = %event.for_server_log(),

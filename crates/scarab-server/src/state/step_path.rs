@@ -37,6 +37,7 @@ impl FromRequestParts<AppState> for RunStep {
         let step = resolve_step(st.db.as_ref(), &RunId(run.clone()), segment)
             .await
             .map_err(IntoResponse::into_response)?;
+        crate::auth::access_log::note_step(&step.0);
         Ok(RunStep { run, step: step.0 })
     }
 }

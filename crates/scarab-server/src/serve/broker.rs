@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -49,11 +49,14 @@ use scarab_plugin::{
     PluginStoreError, PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
 };
 
+use crate::auth::access_log::recorded;
 use crate::base::error::ApiError;
 use crate::plugin::broker_proxy;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
 use crate::state::AppState;
+use crate::step_up::guard::{route_entry, sensitive_read};
 
 /// The broker's request body cap. The read proxy forwards reads only, so a
 /// plugin has no reason to send a large body.
@@ -185,12 +188,23 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            |State(st): State<crate::plugin::state::PluginState>, req: Request, next: Next| {
-                crate::api::plugin::api::authenticate_delegated_call(
-                    crate::serve::routes::route_table(),
-                    st,
-                    req,
-                    next,
+            |State(st): State<AppState>, req: Request, next: Next| {
+                let table = crate::serve::routes::route_table();
+                // Around the check of the handle, so that a read it refuses
+                // has its line too.
+                let read = st.access_log.is_on().then(|| {
+                    let matched = req.extensions().get::<MatchedPath>();
+                    route_entry(table, req.method(), matched.map(|m| m.as_str()))
+                        .and_then(|entry| sensitive_read(entry, &req))
+                });
+                recorded(
+                    read.flatten(),
+                    Box::pin(crate::api::plugin::api::authenticate_delegated_call(
+                        table,
+                        PluginState::from_ref(&st),
+                        req,
+                        next,
+                    )),
                 )
             },
         ));

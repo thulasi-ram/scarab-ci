@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use scarab_db_postgres::event_log::{lost_security_events, lost_sign_in_records};
+use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::run_expiry::RunExpiryReport;
 
 /// Commit-status posts the forge rejected (any `ForgePort::set_status` error).
@@ -48,8 +48,8 @@ pub fn forge_status_dead_lettered() -> u64 {
 }
 
 /// Audit records the server lost: what they record was done, and the log did
-/// not take them. The stores count their own ([`lost_security_events`],
-/// [`lost_sign_in_records`]); `/metrics` shows the sum, from 0, so that an
+/// not take them. The stores count their own
+/// ([`EventLog::lost`]); `/metrics` shows the sum, from 0, so that an
 /// alert can be written before anything fails.
 static SECURITY_EVENTS_LOST: AtomicU64 = AtomicU64::new(0);
 static SIGN_IN_RECORDS_LOST: AtomicU64 = AtomicU64::new(0);
@@ -70,14 +70,23 @@ pub fn record_plugin_journal_lost(records: usize) {
     PLUGIN_JOURNAL_LOST.fetch_add(records as u64, Ordering::Relaxed);
 }
 
+/// Sensitive reads refused for want of a valid credential, which get no line in
+/// the access log: whoever can reach the server could fill it.
+static ACCESS_REFUSED_UNAUTHENTICATED: AtomicU64 = AtomicU64::new(0);
+
+/// Count one such read.
+pub fn record_access_refused_unauthenticated() {
+    ACCESS_REFUSED_UNAUTHENTICATED.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Security events lost since process start.
 pub fn security_events_lost() -> u64 {
-    SECURITY_EVENTS_LOST.load(Ordering::Relaxed) + lost_security_events()
+    SECURITY_EVENTS_LOST.load(Ordering::Relaxed) + EventLog::Security.lost()
 }
 
 /// Sign-in records lost since process start.
 pub fn sign_in_records_lost() -> u64 {
-    SIGN_IN_RECORDS_LOST.load(Ordering::Relaxed) + lost_sign_in_records()
+    SIGN_IN_RECORDS_LOST.load(Ordering::Relaxed) + EventLog::SignIns.lost()
 }
 
 /// Marked (reachable) workspace objects the LAST CAS GC pass found MISSING
@@ -399,10 +408,14 @@ scarab_sign_in_records_lost_total {}
 # HELP scarab_plugin_journal_lost_total Calls by and for plugins whose record was not written to a journal.
 # TYPE scarab_plugin_journal_lost_total counter
 scarab_plugin_journal_lost_total {}
+# HELP scarab_access_refused_unauthenticated_total Sensitive reads refused for want of a valid credential. Counted while SCARAB_ACCESS_LOG is sensitive.
+# TYPE scarab_access_refused_unauthenticated_total counter
+scarab_access_refused_unauthenticated_total {}
 ",
         security_events_lost(),
         sign_in_records_lost(),
         PLUGIN_JOURNAL_LOST.load(Ordering::Relaxed),
+        ACCESS_REFUSED_UNAUTHENTICATED.load(Ordering::Relaxed),
     ));
     out.push_str(&format!(
         "# HELP scarab_cas_gc_cold_residue Reachable workspace objects the last GC pass found missing from cold storage (torn cold tier; alarmed).

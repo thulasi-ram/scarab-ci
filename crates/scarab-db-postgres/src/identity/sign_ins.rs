@@ -14,6 +14,7 @@ use scarab_identity::{
 
 use super::refuse_removed;
 use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
+use crate::event_log::EventLog;
 use crate::{identity_err, PostgresDb};
 
 /// How long an append or a sweep may wait for a lock on the log. Each one
@@ -61,7 +62,7 @@ async fn append_or_log(
     match insert(&mut savepoint, row).await {
         Ok(()) => savepoint.commit().await,
         Err(e) => {
-            crate::event_log::count_sign_in_record();
+            EventLog::SignIns.count_lost();
             tracing::error!(
                 error = %e,
                 kind = %row.kind,

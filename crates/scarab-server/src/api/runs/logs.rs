@@ -15,6 +15,7 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
+use crate::auth::access_log::{note_attempt, note_object, note_resumed};
 use crate::auth::still_allowed::until_refused;
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
@@ -113,6 +114,7 @@ pub(crate) async fn get_step_logs(
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
     let step = StepId(step);
+    note_what(q.attempt.as_deref(), q.sidecar, q.from.is_some());
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
@@ -164,6 +166,19 @@ pub(crate) async fn get_step_logs(
         until_refused(st.clone(), caller, Action::Read, scope),
     )
     .await
+}
+
+/// For the access log: which of a Step's logs a request asks for, as it asks.
+fn note_what(attempt: Option<&str>, sidecar: Option<usize>, resumed: bool) {
+    if let Some(attempt) = attempt {
+        note_attempt(attempt);
+    }
+    if let Some(sidecar) = sidecar {
+        note_object(|| format!("sidecar {sidecar}"));
+    }
+    if resumed {
+        note_resumed();
+    }
 }
 
 /// The selector for a raw log download: the attempt id, default the Step's
@@ -317,6 +332,7 @@ pub(crate) async fn get_step_logs_raw(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let step = StepId(step);
+    note_what(q.attempt.as_deref(), q.sidecar, false);
     let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
@@ -357,6 +373,7 @@ pub(crate) async fn get_step_logs_raw(
             })?,
     };
     let attempt = sr.attempts[try_no - 1].id.clone();
+    note_attempt(&attempt.0);
     let read_step = match q.sidecar {
         Some(i) => crate::logs::sidecar_stream_key(&step, i),
         None => step.clone(),
@@ -443,6 +460,9 @@ pub(crate) async fn get_service_logs(
     Path((id, service)): Path<(String, String)>,
     Query(q): Query<ServiceLogsQuery>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
+    if q.from.is_some() {
+        note_resumed();
+    }
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
@@ -450,6 +470,7 @@ pub(crate) async fn get_service_logs(
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
+    note_attempt(&attempt.0);
     let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
     crate::logs::log_stream::sse(
         &st.db,
@@ -528,6 +549,7 @@ pub(crate) async fn get_service_logs_raw(
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
+    note_attempt(&attempt.0);
     let filename = raw_service_log_filename(&run, &service, take);
     let markers = raw_markers(q.markers.as_deref())?;
     raw_log_response(&st, &run, &step, &attempt, &filename, markers).await

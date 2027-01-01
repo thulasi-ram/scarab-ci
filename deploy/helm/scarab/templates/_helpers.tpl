@@ -274,6 +274,22 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* SCARAB_ACCESS_LOG: scarab.accessLog, with an unquoted `off` (a boolean in
+     YAML) turned back into the word; empty when it is not set. The server
+     refuses to start with another word. */}}
+{{- define "scarab.accessLog" -}}
+{{- $mode := .Values.scarab.accessLog -}}
+{{- if kindIs "bool" $mode -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $mode) -}}
+{{- if not (has (toString $mode) (list "" "sensitive" "off")) -}}
+{{- fail (printf "scarab.accessLog is %q: it takes sensitive or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
 {{/* SCARAB_RUN_EXPIRY: retention.runExpiry as written, with an unquoted `on` or
      `off` read as in scarab.depotExpiry. `on` and any other word fail the
      render: the server would refuse to start with them. */}}

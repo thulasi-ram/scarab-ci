@@ -49,6 +49,7 @@ use scarab_identity::{security_event_kind as kind, Action, Scope, SecurityEvent}
 use scarab_secrets::SecretScope;
 
 use crate::api::secrets::{orgs_value_refusal, replaces_org_environment_secret};
+use crate::auth::access_log::recorded;
 use crate::auth::preset::{authenticated_as_this_request, with_route_operation, RouteOperation};
 use crate::auth::roles::holds_role_in;
 use crate::auth::tokens::{count_token_use_once, counting_with_this_request};
@@ -59,7 +60,8 @@ use crate::base::run_facts::run_scope;
 use crate::base::write_headers::idempotency;
 use crate::state::AppState;
 use crate::step_up::guard::{
-    op_canonical_form, path_params, route_entry, sorted_query, RouteEntry, GUARD_BODY_LIMIT,
+    op_canonical_form, path_params, route_entry, sensitive_read, sorted_query, RouteEntry,
+    GUARD_BODY_LIMIT,
 };
 use crate::step_up::ops::{self, Class, Op, OpInput, OrgOf, ProjectOf, Recorded};
 use crate::step_up::requests::replay_authority;
@@ -85,14 +87,19 @@ pub(crate) async fn guard(
 #[doc(hidden)]
 pub async fn guard_with(table: &[RouteEntry], st: AppState, req: Request, next: Next) -> Response {
     let matched = req.extensions().get::<MatchedPath>().map(|m| m.as_str());
-    let operation = route_entry(table, req.method(), matched).map(|e| RouteOperation {
+    let entry = route_entry(table, req.method(), matched);
+    let operation = entry.map(|e| RouteOperation {
         id: e.op.id,
         label: e.op.label,
     });
+    let read = entry
+        .filter(|_| st.access_log.is_on())
+        .and_then(|entry| sensitive_read(entry, &req));
     // Boxed: a confirmed request runs the router, and so this guard, again
     // inside the first request's, and each level's futures would sit on one
     // stack.
-    with_route_operation(operation, Box::pin(guard_route(table, st, req, next))).await
+    let work = Box::pin(guard_route(table, st, req, next));
+    recorded(read, with_route_operation(operation, work)).await
 }
 
 /// [`guard_with`] once the route's operation is set.

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 
 use super::read::file_params::declared_file_path;
-use crate::auth::{authorize_scoped, authorize_scoped_caller};
+use crate::auth::{access_log, authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::depot::run_files::{open_run_file, ReadFailed};
@@ -142,6 +142,8 @@ pub(crate) async fn download_artifact(
             .map(|&i| &artifacts[i]),
     }
     .ok_or(ApiError::NotFound)?;
+    access_log::note_step(&artifact.step.0);
+    access_log::note_attempt(&artifact.attempt.0);
     let read = store
         .open(&artifact.meta.object_key)
         .await
@@ -565,6 +567,18 @@ fn workspace_segments(path: &str) -> Result<Vec<String>, ApiError> {
     Ok(segs)
 }
 
+/// For the access log: the file or folder a request asks for, and the Attempt if
+/// it names one. They are in the query, which the log never has.
+fn note_path(q: &WorkspacePathQuery) {
+    if let Some(attempt) = &q.attempt {
+        access_log::note_attempt(attempt);
+    }
+    access_log::note_object(|| match q.path.as_deref() {
+        None | Some("") => "/".to_string(),
+        Some(path) => path.to_string(),
+    });
+}
+
 /// Walk `segments` down from `root`, returning the [`scarab_storage::TreeTarget`]
 /// they name (a sub-tree or a blob) plus whether the final entry is a symlink
 /// (a blob whose content is the link target path, ADR-0061 s7 — `false` for the
@@ -643,6 +657,7 @@ pub(crate) async fn list_workspace(
 ) -> Result<Json<WorkspaceListing>, ApiError> {
     use scarab_storage::TreeTarget;
     let run = RunId(id);
+    note_path(&q);
     let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
@@ -730,6 +745,7 @@ pub(crate) async fn get_workspace_file(
 ) -> Result<Response, ApiError> {
     use scarab_storage::TreeTarget;
     let run = RunId(id);
+    note_path(&q);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     // A download slot before any read; a streamed body holds it, a file

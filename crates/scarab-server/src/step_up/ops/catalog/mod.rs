@@ -22,7 +22,7 @@ use crate::step_up::ops::describe::{
     describe_cloud_identity, describe_generic, describe_secret_match,
 };
 use crate::step_up::ops::{
-    Class, Mode, Op, OrgOf, ProjectOf, Recorded, StepUpMachineUse, DEFAULT_MAX_REQUEST_BODY,
+    Access, Class, Mode, Op, OrgOf, ProjectOf, Recorded, StepUpMachineUse, DEFAULT_MAX_REQUEST_BODY,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -42,6 +42,7 @@ const fn op(
         label,
         class,
         recorded,
+        access: Access::Ordinary("a change has its own record"),
         adr,
         min_role,
         org_of,
