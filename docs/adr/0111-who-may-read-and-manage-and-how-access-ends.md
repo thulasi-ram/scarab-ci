@@ -158,7 +158,12 @@ org's log:
 - give a colleague Admin in an org, which stays when the all-orgs grant ends;
 - add, rotate and delete **each org's own connections**, as an org Admin does. On most installs that is every connection there is. Connections
   with no org, the first connection of a new org, and moving a connection to another org stay with Owners;
-- approve a gate that is not an Environment approval gate, which any Writer may.
+- approve a deploy to an Environment that names no approver, and any gate that is not an Environment approval gate: any Writer may. Where the
+  Environment names approvers, the role makes nobody one of them;
+- get a role of their own in an org by a way that names them nowhere. Three are open: **Re-sync collaborators** on a repository where the forge
+  lists them, which gives the role they have there; a second account of theirs that is made Admin and later linked into the first, whose roles
+  the first then holds; and an API token they make for a service account. Each leaves an event in the org's log, and the access review shows
+  the role or the token.
 
 An org that needs more keeps its Environments and Policies in Helm, where nobody can change them in Scarab (ADR 0101). Policies refuse and
 never grant (ADR 0075), so no Policy can raise a role.

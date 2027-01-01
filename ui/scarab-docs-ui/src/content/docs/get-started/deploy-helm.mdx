@@ -625,11 +625,12 @@ included. They cannot:
 - make or change an Owner, or reset anyone's passkeys;
 - end a person's sessions, or read the sign-in records and the install-wide security log;
 - add the first connection of a new org, move a connection to another org, or use one that serves no org;
-- approve a deploy because of this role: an approver still has to be named by the Environment;
+- approve a deploy to an Environment that names approvers, unless they are one of them. Where an Environment names none, anyone who may write
+  approves, this Admin included;
 - give themselves a role in an org, or add themselves to an approver list or a [group](/scarab-ci/usage/groups/), unless they are also an Admin
   given in that org. Somebody else can add them.
 
-The API is `GET /v1/all-orgs-roles`, `PUT /v1/all-orgs-roles/{id}` with `{"role": "viewer"}` or `{"role": "admin"}`, and `DELETE
+The API is `PUT /v1/all-orgs-roles/{id}` with `{"role": "viewer"}` or `{"role": "admin"}`, and `DELETE
 /v1/all-orgs-roles/{id}`, where `id` is the person's id or handle.
 
 ### The security event log

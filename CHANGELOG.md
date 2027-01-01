@@ -37,7 +37,8 @@ release.yml uses that version's section as the GitHub Release text. See
 ### Features
 
 - **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
-  page under Members. It covers orgs added later, and its holder is not an approver through it.
+  page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
+  write approves, this Admin included.
   [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
 
 ### Documentation
