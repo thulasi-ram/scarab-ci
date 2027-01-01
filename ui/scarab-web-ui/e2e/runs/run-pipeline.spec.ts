@@ -38,6 +38,13 @@ test("a pipeline is found, its branch picked, filled in and started without the 
   await expect(refButton(page)).toBeFocused();
   await expect(refButton(page)).toHaveAccessibleName("Start from branch feat/checkout-timeouts");
 
+  // A name that is not in the list is taken as typed.
+  await page.keyboard.press("Enter");
+  await box.fill("pushed-just-now");
+  await expect(page.getByText("No branch matches “pushed-just-now”.")).toBeVisible();
+  await expect(page.getByRole("option")).toHaveAccessibleName("Use “pushed-just-now”");
+  await box.press("Escape");
+
   // A needed input with nothing in it: said, and focused.
   await expect(form(page).getByRole("button", { name: "Run release" })).toBeEnabled();
   await page.keyboard.press("Control+Enter");

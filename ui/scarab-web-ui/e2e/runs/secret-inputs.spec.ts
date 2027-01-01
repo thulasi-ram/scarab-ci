@@ -75,6 +75,28 @@ test("a typed secret is not kept for another branch or after another pipeline", 
   await expect(secret).toHaveValue("");
 });
 
+// The commit the form is read again at may send it to other steps.
+test("a typed secret is not kept when the form is read again at a newer commit", async ({ page }) => {
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: "rotate-password", exact: true }).click();
+  const form = page.getByRole("region", { name: "Run", exact: true });
+  const secret = form.getByRole("textbox", { name: "new_password" });
+  await secret.fill(TYPED);
+  await form.getByRole("textbox", { name: "db_creds" }).fill(CREDS);
+  const choosing = page.waitForEvent("filechooser");
+  await form.getByRole("button", { name: "Choose file" }).click();
+  await (await choosing).setFiles({ name: "client.p12", mimeType: "application/x-pkcs12", buffer: Buffer.from([0xff, 0]) });
+  await expect(form).toContainText("client.p12");
+  await page.evaluate(() => {
+    (window as unknown as { __scarabMockDispatchMoved: string }).__scarabMockDispatchMoved = "89abcdef".repeat(5);
+  });
+  await form.getByRole("button", { name: "Run rotate-password" }).click();
+  await form.getByRole("button", { name: "Read the form again" }).click();
+  await expect(form.getByText("Type new_password, db_creds, client_cert again.")).toBeVisible();
+  await expect(secret).toHaveValue("");
+  await expect(form).not.toContainText("client.p12");
+});
+
 test("a run shows what its secrets were, never the values, and asks for them again", async ({ page }) => {
   await page.goto(`${SECRET_RUN}?tab=inputs`);
   await page.getByRole("tab", { name: "Inputs 4" }).click();

@@ -1025,11 +1025,13 @@ mod tests {
         }
     }
 
-    /// An app acting for a person must not learn, by guessing a key, what the
-    /// person started: neither through an OAuth token nor through a Plugin.
+    /// An app or an agent acting for a person must not learn, by guessing a key,
+    /// what the person started: not through an OAuth token, a Plugin or a token
+    /// made for an agent.
     /// Kills: a key scoped by the person alone.
     #[test]
     fn an_app_does_not_meet_the_keys_of_its_person() {
+        use scarab_identity::PrincipalTokenKind;
         let request = json!({});
         let key_of = |caller: &Caller| digests(caller, DISPATCH, None, &request).0;
         let person = key_of(&wes());
@@ -1037,7 +1039,7 @@ mod tests {
             plugin_installation: Some("inst-1".into()),
             ..wes()
         });
-        let by_client = |client: Option<&str>| {
+        let by_token = |kind, client: Option<&str>| {
             key_of(&Caller {
                 grant: Some(scarab_identity::ApiToken {
                     id: "t1".into(),
@@ -1051,7 +1053,7 @@ mod tests {
                     last_used_at: None,
                     use_count: 0,
                     revoked_at: None,
-                    kind: scarab_identity::PrincipalTokenKind::Issued,
+                    kind,
                     operations: None,
                     audience: None,
                     oauth_client: client.map(str::to_string),
@@ -1060,9 +1062,11 @@ mod tests {
             })
         };
         assert_ne!(by_plugin, person);
-        assert_ne!(by_client(Some("client-1")), person);
-        assert_ne!(by_client(Some("client-1")), by_client(Some("client-2")));
+        let by_client = |client| by_token(PrincipalTokenKind::Oauth, Some(client));
+        assert_ne!(by_client("client-1"), person);
+        assert_ne!(by_client("client-1"), by_client("client-2"));
+        assert_ne!(by_token(PrincipalTokenKind::Agent, None), person);
         // The person's own API token is the person.
-        assert_eq!(by_client(None), person);
+        assert_eq!(by_token(PrincipalTokenKind::Issued, None), person);
     }
 }
