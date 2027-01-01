@@ -125,6 +125,8 @@ describe("event rows", () => {
   it("names how the caller came in", () => {
     expect(callerLabel("session:bearer")).toBe("CLI session");
     expect(callerLabel("api_token:tok-9")).toBe("API token tok-9");
+    expect(callerLabel("agent_token:tok-9")).toBe("an agent's API token tok-9");
+    expect(callerLabel("service_account_token:tok-9")).toBe("service account token tok-9");
     expect(callerLabel("operator:break-glass")).toBe("operator");
     expect(callerLabel("operator:grant")).toBe("operator");
   });

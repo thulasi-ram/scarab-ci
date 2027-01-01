@@ -23,8 +23,9 @@ use axum::http::StatusCode;
 use scarab_identity::{Principal, PrincipalToken, Role};
 
 use crate::auth::roles::still_install_owner;
+use crate::auth::roles::token_owner_roles;
 use crate::auth::session::session_hash;
-use crate::auth::tokens::{token_owner_roles, usable_on_core_routes};
+use crate::auth::tokens::usable_on_core_routes;
 use crate::auth::{AuthPorts, AuthVia, Caller, SessionFacts, SessionSecret};
 use crate::base::error::ApiError;
 use crate::base::people::People;
@@ -189,6 +190,7 @@ pub(super) async fn replay_caller(
                 via: Some(AuthVia::Bearer),
                 session: None,
                 plugin_installation: None,
+                service_account_roles: None,
             })
         }
         ReplayRequester::BearerSession(sid) => {
@@ -226,6 +228,7 @@ pub(super) async fn replay_caller(
                     fresh_login_until: None,
                 }),
                 plugin_installation: None,
+                service_account_roles: None,
             })
         }
     }
@@ -311,6 +314,7 @@ pub(super) async fn delegated_caller(
         via: Some(AuthVia::Bearer),
         session: None,
         plugin_installation: Some(call.installation_id.clone()),
+        service_account_roles: None,
     })
 }
 

@@ -18,6 +18,27 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Minting an API token needs `used_by`.** A request to `POST /v1/me/tokens` or `POST /v1/orgs/{org}/tokens` says who uses the
+  token: `"used_by": "me"`, or `"agent"` for an agent or a service that acts for you. Without it the answer is 400. Change scripts
+  that mint tokens when every server runs this release: 0.36 refuses the field. Tokens that exist keep working as they are.
+- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0186_revert.sql`. It deletes the
+  service accounts, and revokes their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36
+  refuses both kinds of token. Create the first service account when every server runs this release.
+- **A login provider with the id `service` stops the server at startup**, as does an entry of `SCARAB_OAUTH_OWNERS` that starts with
+  `service:`. Service accounts use that name.
+
+### Features
+
+- **Service accounts.** An agent that a whole team asks, or a service such as a monitor, gets a name, a role and tokens of its own, and no
+  longer uses a person's. An org admin creates it, and it goes on working when a person leaves. In this release it can only read.
+  `GET /v1/orgs/{org}/tokens` lists its tokens too, with the kind `service`.
+  [Service accounts](https://thulasi-ram.github.io/scarab-ci/usage/service-accounts/).
+- **An API token can be made for an agent.** It is yours and does at most what you may, and it approves no gate, gives no secret
+  input, uploads no file and sends you nothing to confirm.
+  [A token for an agent](https://thulasi-ram.github.io/scarab-ci/usage/api-tokens/#a-token-for-an-agent).
+
 ## [0.36.0] - 2027-01-01
 
 ### Breaking changes

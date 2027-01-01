@@ -2106,7 +2106,7 @@
             }
           },
           "400": {
-            "description": "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
+            "description": "bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
           },
           "403": {
             "description": "the caller holds no role in the target scope, or is itself a token — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -11070,6 +11070,581 @@
         ]
       }
     },
+    "/v1/orgs/{org}/service-accounts": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "An org's service accounts",
+        "operationId": "list_service_accounts",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceAccountDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "service accounts cannot be stored on this server"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Create a service account (step-up)",
+        "operationId": "create_service_account",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a name that is empty, too long or has a character it may not have, a contact who is not a person or a group with access to the org, or a reserved org"
+          },
+          "403": {
+            "description": "not an org admin, `browser_session_required`, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "service accounts cannot be stored on this server"
+          },
+          "409": {
+            "description": "the name was given out before"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}": {
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Delete a service account",
+        "operationId": "delete_service_account",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "deleted"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such service account in the org"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}/contact": {
+      "put": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Change a service account's contact",
+        "operationId": "put_service_account_contact",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceAccountContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a contact who is not a person or a group with access to the org"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such service account in the org"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}/disable": {
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Disable a service account",
+        "operationId": "disable_service_account",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such service account in the org"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}/enable": {
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Enable a service account (step-up)",
+        "operationId": "enable_service_account",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin, `browser_session_required`, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such service account in the org"
+          },
+          "409": {
+            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}/roles": {
+      "put": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Give a service account a role (step-up)",
+        "operationId": "give_service_account_role",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceAccountRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a role a service account cannot have"
+          },
+          "403": {
+            "description": "not an org admin, `browser_session_required`, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such service account in the org"
+          },
+          "409": {
+            "description": "the org has no such repository"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Remove a service account's role",
+        "operationId": "remove_service_account_role",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The repository the role is on; absent for the role on the org.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such service account in the org, or it has no role there"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/service-accounts/{id}/tokens": {
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Create a service account token - the plaintext is returned ONCE (step-up)",
+        "operationId": "mint_service_account_token",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the service account's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MintServiceAccountTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MintedTokenDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a bad name or lifetime, no operation, or one a service account cannot use"
+          },
+          "403": {
+            "description": "not an org admin, `browser_session_required`, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such service account in the org"
+          },
+          "409": {
+            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/tokens": {
       "get": {
         "tags": [
@@ -11191,7 +11766,7 @@
             }
           },
           "400": {
-            "description": "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
+            "description": "bad role, name, or lifetime, no `used_by`, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
           },
           "403": {
             "description": "the caller holds no role in the target scope, or is itself a token — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -15393,7 +15968,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`issued`: a token a person minted (an API token)."
+            "description": "`issued`: an API token its owner uses; `agent`: one they made for an\nagent or a service; `service`: a service account's."
           },
           "last_used_at": {
             "type": [
@@ -17201,6 +17776,25 @@
             "description": "The Run's status now. Absent only when an earlier request started the\nRun and the caller's token or Plugin may not read Runs (`run.read`)."
           }
         }
+      },
+      "CreateServiceAccountRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/service-accounts` body.",
+        "required": [
+          "name",
+          "contact"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string",
+            "description": "Whom to ask about it: a person's handle or id, or a group's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 lowercase letters, digits and `-`. It never changes, and it is\nnot given out again after the service account is deleted."
+          }
+        },
+        "additionalProperties": false
       },
       "CreatedConnectionDto": {
         "type": "object",
@@ -20940,7 +21534,8 @@
           "org",
           "name",
           "role",
-          "expires_in_days"
+          "expires_in_days",
+          "used_by"
         ],
         "properties": {
           "expires_in_days": {
@@ -20977,6 +21572,10 @@
           "role": {
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`, never more\nthan the caller holds in this scope."
+          },
+          "used_by": {
+            "$ref": "#/components/schemas/TokenUser",
+            "description": "Who uses it. See [`MintTokenRequest::used_by`]."
           }
         },
         "additionalProperties": false
@@ -21057,13 +21656,43 @@
           }
         }
       },
+      "MintServiceAccountTokenRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/service-accounts/{id}/tokens` body.",
+        "required": [
+          "name",
+          "expires_in_days",
+          "operations"
+        ],
+        "properties": {
+          "expires_in_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lifetime in days, `1..=365`.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "What tells this token from the others in the list."
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ApiOperations it may use, at least one of `account.read`,\n`repo.read`, `run.read`, `run.artifacts.read`, `step.logs.read` and\n`step.workspace.read`."
+          }
+        },
+        "additionalProperties": false
+      },
       "MintTokenRequest": {
         "type": "object",
         "description": "`POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a\ncredential with no verb and no expiry is the shape this repo already learned\nnot to mint twice. A key it does not name is 400: a misspelt `project` or\n`operations` must not mint a wider token.",
         "required": [
           "name",
           "role",
-          "expires_in_days"
+          "expires_in_days",
+          "used_by"
         ],
         "properties": {
           "expires_in_days": {
@@ -21096,6 +21725,10 @@
           "role": {
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`. Never more than\nthe minter holds in this scope, and capped again at each request by what\nthe owner holds *then*."
+          },
+          "used_by": {
+            "$ref": "#/components/schemas/TokenUser",
+            "description": "Who uses it: `me`, or `agent` for an agent or a service that acts for\nyou. It cannot be changed later. A request without it is refused."
           }
         },
         "additionalProperties": false
@@ -26141,7 +26774,7 @@
           },
           "caller": {
             "type": "string",
-            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org),\n`server:identity_link` (two accounts became one) or `server:chart` (the\nHelm chart's values, at a server's start)."
+            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`agent_token:<id>` (an API token made for an agent),\n`service_account_token:<id>`, `operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org),\n`server:identity_link` (two accounts became one) or `server:chart` (the\nHelm chart's values, at a server's start)."
           },
           "confirmation_id": {
             "type": [
@@ -26239,6 +26872,158 @@
             "description": "Pass as `cursor` for the next page; absent on the last."
           }
         }
+      },
+      "ServiceAccountContactDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApproverDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "has_access"
+            ],
+            "properties": {
+              "has_access": {
+                "type": "boolean",
+                "description": "`false` when the person holds no role in the org any more, or the\ngroup is gone or empty: name someone else."
+              }
+            }
+          }
+        ],
+        "description": "Whom to ask about a service account."
+      },
+      "ServiceAccountContactRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/service-accounts/{id}/contact` body.",
+        "required": [
+          "contact"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string",
+            "description": "A person's handle or id, or a group's id."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServiceAccountDto": {
+        "type": "object",
+        "description": "A service account of an org.",
+        "required": [
+          "id",
+          "name",
+          "handle",
+          "contact",
+          "created_by",
+          "created_at",
+          "roles",
+          "tokens"
+        ],
+        "properties": {
+          "contact": {
+            "$ref": "#/components/schemas/ServiceAccountContactDto"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The handle of the admin who created it."
+          },
+          "disabled_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms since when its tokens are refused; absent while it works."
+          },
+          "handle": {
+            "type": "string",
+            "description": "`service:<org>/<name>`: how Scarab shows it wherever it acts."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms of the last request with any of `tokens`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceAccountRoleDto"
+            }
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiTokenDto"
+            },
+            "description": "Its tokens, newest first: the records, never a value."
+          }
+        }
+      },
+      "ServiceAccountRoleDto": {
+        "type": "object",
+        "description": "A role a service account holds.",
+        "required": [
+          "role",
+          "given_by",
+          "given_at"
+        ],
+        "properties": {
+          "given_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "given_by": {
+            "type": "string",
+            "description": "The handle of the admin who gave it."
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository; absent for the whole org."
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "ServiceAccountRoleRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/service-accounts/{id}/roles` body.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository the role is on; absent for the whole org."
+          },
+          "role": {
+            "type": "string",
+            "description": "`viewer`: a service account can only read."
+          }
+        },
+        "additionalProperties": false
       },
       "ServiceStatusDto": {
         "type": "object",
@@ -27312,6 +28097,14 @@
           "created"
         ]
       },
+      "TokenUser": {
+        "type": "string",
+        "description": "Who uses a new API token.",
+        "enum": [
+          "me",
+          "agent"
+        ]
+      },
       "TrustGrantDto": {
         "type": "string",
         "description": "What an org's trust in a library source grants. Each is trusted on its\nown.",
@@ -27863,7 +28656,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "scarab_pat",
-        "description": "An issued API token: `Authorization: Bearer scarab_pat_…`. Mint one at `POST /v1/orgs/{org}/tokens`; it is scoped to one Org or Project, carries a role ceiling, and expires. This is what `scarab --token` / `SCARAB_TOKEN` sends."
+        "description": "An issued API token: `Authorization: Bearer scarab_pat_…`. Mint one at `POST /v1/orgs/{org}/tokens`; it is scoped to one Org or Project, carries a role ceiling, and expires. This is what `scarab --token` / `SCARAB_TOKEN` sends. A service account's token, `scarab_sat_…`, is sent the same way; an org admin creates it on the org's Service accounts page."
       },
       "sessionCookie": {
         "type": "apiKey",

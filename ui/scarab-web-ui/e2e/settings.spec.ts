@@ -15,13 +15,13 @@ test("an admin lands on their org's settings", async ({ page }) => {
 // lists its own sections and none of the other's.
 for (const [start, heading, count] of [
   ["/settings/profile", "Account settings", 5],
-  ["/orgs/acme/settings/connections", "Organization settings", 12],
+  ["/orgs/acme/settings/connections", "Organization settings", 13],
 ] as const) {
   test(`${heading} lists only its own sections, each at its own URL`, async ({ page }) => {
     const errors = collectErrors(page);
     await page.goto(start);
     const nav = page.getByRole("navigation", { name: "Settings" });
-    // An org's twelve sections sit under four headings, in place of one.
+    // An org's sections sit under four headings, in place of one.
     const groups = heading === "Organization settings" ? ["Code", "People", "Deploys", "Guardrails"] : [heading];
     for (const group of groups) await expect(nav.getByText(group, { exact: true })).toBeVisible();
     const links = nav.getByRole("link");

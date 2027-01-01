@@ -187,6 +187,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.ends_with("/members")
         || path.ends_with("/visitors")
         || path.contains("/tokens")
+        || path.contains("/service-accounts")
         || path.contains("/groups")
         || path.contains("/forge-groups")
         || path.contains("/forge-teams")
@@ -325,7 +326,9 @@ impl utoipa::Modify for SecuritySchemes {
                         "An issued API token: `Authorization: Bearer scarab_pat_…`. \
                          Mint one at `POST /v1/orgs/{org}/tokens`; it is scoped to one \
                          Org or Project, carries a role ceiling, and expires. This is \
-                         what `scarab --token` / `SCARAB_TOKEN` sends.",
+                         what `scarab --token` / `SCARAB_TOKEN` sends. A service \
+                         account's token, `scarab_sat_…`, is sent the same way; an org \
+                         admin creates it on the org's Service accounts page.",
                     ))
                     .build(),
             ),
@@ -596,6 +599,15 @@ impl utoipa::Modify for StepUpResponses {
         api::groups::member_groups::delete_group,
         api::groups::member_groups::add_group_members,
         api::groups::member_groups::remove_group_member,
+        api::auth::service_accounts::list_service_accounts,
+        api::auth::service_accounts::create_service_account,
+        api::auth::service_accounts::delete_service_account,
+        api::auth::service_accounts::put_service_account_contact,
+        api::auth::service_accounts::give_service_account_role,
+        api::auth::service_accounts::remove_service_account_role,
+        api::auth::service_accounts::disable_service_account,
+        api::auth::service_accounts::enable_service_account,
+        api::auth::service_accounts::mint_service_account_token,
         api::groups::forge_groups::list_forge_teams,
         api::groups::forge_groups::list_forge_groups,
         api::groups::forge_groups::add_forge_group,
@@ -778,6 +790,13 @@ impl utoipa::Modify for StepUpResponses {
         fork_run_approval::ForkRunApprovalDto,
         fork_run_approval::ForkRunApprovalSettingDto,
         fork_run_approval::ForkRunApprovalUpdate,
+        api::auth::service_accounts::ServiceAccountDto,
+        api::auth::service_accounts::ServiceAccountContactDto,
+        api::auth::service_accounts::ServiceAccountRoleDto,
+        api::auth::service_accounts::CreateServiceAccountRequest,
+        api::auth::service_accounts::ServiceAccountContactRequest,
+        api::auth::service_accounts::ServiceAccountRoleRequest,
+        api::auth::service_accounts::MintServiceAccountTokenRequest,
         api::groups::member_groups::MemberGroupDto,
         api::groups::member_groups::GroupMemberDto,
         api::groups::member_groups::GroupUseDto,

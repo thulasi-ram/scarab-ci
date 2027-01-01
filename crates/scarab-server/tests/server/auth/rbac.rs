@@ -763,8 +763,7 @@ async fn identity_requests_contract() {
         };
         req.body(body).unwrap()
     };
-    let mint =
-        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30 });
+    let mint = serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 30, "used_by": "me" });
     let mut token = String::new();
     for case in contract["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

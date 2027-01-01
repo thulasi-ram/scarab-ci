@@ -259,7 +259,7 @@ fn db_error(e: scarab_identity::IdentityError) -> ApiError {
 /// credential is checked before the org list is read, and the authority on
 /// the org the server knows: a role is never written to, or read from, an org
 /// that is only another spelling of a known one.
-async fn administered_org(
+pub(super) async fn administered_org(
     st: &AppState,
     headers: &HeaderMap,
     typed: &str,
@@ -396,6 +396,7 @@ pub(crate) async fn search_principals(
         .await
         .map_err(store_err)?
         .into_iter()
+        .filter(|p| p.kind == scarab_identity::PrincipalKind::Person)
         .filter(|p| p.merged_into.is_none() && !found.iter().any(|m| m.id == p.id))
         .collect();
     let inside: Vec<String> = exact

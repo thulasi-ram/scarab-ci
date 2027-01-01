@@ -191,7 +191,7 @@ async fn an_api_token_records_nothing() {
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
-                        "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7
+                        "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7, "used_by": "me"
                     })
                     .to_string(),
                 ))

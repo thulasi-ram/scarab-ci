@@ -53,6 +53,14 @@ pub use oauth::{
     OAUTH_ACCESS_TOKEN_LIFETIME_MS, OAUTH_AUTHORIZATION_CODE_LIFETIME_MS,
     OAUTH_GRANT_IDLE_LIFETIME_MS, OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
+/// Service accounts (ADR-0110).
+mod service_accounts;
+pub use service_accounts::{
+    bound_role_in, service_account_handle, service_account_name, PrincipalKind, ServiceAccount,
+    ServiceAccountError, ServiceAccountRole, ServiceAccountStore, MAX_SERVICE_ACCOUNT_NAME_CHARS,
+    MAX_SERVICE_ACCOUNT_ROLE, SERVICE_ACCOUNT_HANDLE_PROVIDER, SERVICE_ACCOUNT_OPERATIONS,
+    SERVICE_ACCOUNT_TOKEN_PREFIX,
+};
 /// The log of sign-ins and sign-outs.
 mod sign_in;
 pub use sign_in::{SignInFilter, SignInKind, SignInLog, SignInRecord, SignInRefusal};
@@ -748,14 +756,35 @@ pub enum PrincipalTokenKind {
     /// A token granted to an app through a consent page. It is accepted only
     /// at its audience, never approves a Gate, and nothing mints one yet.
     Oauth,
+    /// A `scarab_pat_` token a person minted for an agent or a service that
+    /// acts for them (ADR-0110 §8). It is theirs, with the limits of an app.
+    /// A kind of its own rather than a mark beside `issued`: a server that
+    /// does not know it refuses the token, where it would ignore a mark.
+    Agent,
+    /// A `scarab_sat_` token of a service account (ADR-0110 §4).
+    Service,
 }
 
 impl PrincipalTokenKind {
-    /// The stored and wire name: `issued` or `oauth`.
+    /// Does the person who owns the token use it themselves? Every other kind
+    /// is in the hands of an app, an agent or a service, which may not
+    /// approve a gate, give a secret input, upload a file or ask its owner to
+    /// confirm anything. The one place that decides it: a new kind answers
+    /// here.
+    pub fn used_by_its_owner(self) -> bool {
+        match self {
+            Self::Issued => true,
+            Self::Oauth | Self::Agent | Self::Service => false,
+        }
+    }
+
+    /// The stored and wire name: `issued`, `oauth`, `agent` or `service`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Issued => "issued",
             Self::Oauth => "oauth",
+            Self::Agent => "agent",
+            Self::Service => "service",
         }
     }
 
@@ -765,6 +794,8 @@ impl PrincipalTokenKind {
         match name {
             "issued" => Some(Self::Issued),
             "oauth" => Some(Self::Oauth),
+            "agent" => Some(Self::Agent),
+            "service" => Some(Self::Service),
             _ => None,
         }
     }
@@ -833,7 +864,8 @@ impl PrincipalToken {
     /// whose operation is unknown.
     pub fn admits_operation(&self, operation: Option<&str>) -> bool {
         match &self.operations {
-            None => true,
+            // A service account's token always has a list (ADR-0110 §4).
+            None => self.kind != PrincipalTokenKind::Service,
             Some(allowed) => operation.is_some_and(|op| allowed.iter().any(|a| a == op)),
         }
     }
@@ -1000,6 +1032,9 @@ pub struct PrincipalRecord {
     pub claimed_at: Option<i64>,
     /// The id of the Principal this one was folded into, once it has been.
     pub merged_into: Option<String>,
+    /// A person, or a service account (ADR-0110 §2).
+    #[serde(default)]
+    pub kind: PrincipalKind,
 }
 
 /// A Principal as a search returns it (ADR-0069 §3): enough for an admin to
@@ -1401,6 +1436,11 @@ pub async fn lookup_principal<S: IdentityStore + ?Sized>(
 /// no such Principal was ever minted, which is a refusal: a string nobody
 /// holds would be claimed by whoever next produced it at sign-in. Two
 /// case-only duplicates matching is a `Conflict` naming both.
+///
+/// A service account is a `Conflict` too (ADR-0110 §2): everything typed
+/// through here names a person (an approver, a group's member, a
+/// maintainer, whoever gets a role), and a service account gets its roles on
+/// its own page.
 pub async fn resolve_principal_record(
     store: &dyn IdentityStore,
     subject: &str,
@@ -1438,6 +1478,12 @@ pub async fn resolve_principal_record(
     // bound keeps a corrupt cycle from spinning.
     for _ in 0..16 {
         match p.merged_into.clone() {
+            None if p.kind == PrincipalKind::ServiceAccount => {
+                return Err(IdentityError::Conflict(format!(
+                    "`{}` is a service account, and only a person can be named here",
+                    p.handle
+                )))
+            }
             None => return Ok(Some(p)),
             Some(next) => match store.principal(&next).await? {
                 Some(n) => p = n,

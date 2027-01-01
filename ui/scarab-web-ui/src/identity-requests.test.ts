@@ -62,7 +62,7 @@ const sends: Record<string, () => Promise<unknown>> = {
   "grant an org role": () => grantRole("acme", { subject: "amy", role: "viewer" }),
   "revoke a project role": () => revokeRole("acme", "amy", "app"),
   "import from the forge": () => importFromForge("acme", "app"),
-  "mint a token": () => mintMyApiToken({ org: "acme", name: "ci", role: "viewer", expires_in_days: 30 }, "k1"),
+  "mint a token": () => mintMyApiToken({ org: "acme", name: "ci", role: "viewer", expires_in_days: 30, used_by: "me" }, "k1"),
   "list own tokens": () => listMyApiTokens(),
   "list org tokens": () => listApiTokens("acme", "use_count"),
   "revoke own token": () => revokeMyApiToken(TOKEN),
@@ -99,7 +99,7 @@ describe("identity requests", () => {
 // Kills: a mint with no key, which leaves two tokens after a lost answer; and a
 // lost answer shown as "Failed to fetch", which does not say to press again.
 describe("a mint with an idempotency key", () => {
-  const mint = () => mintMyApiToken({ org: "acme", name: "ci", role: "viewer", expires_in_days: 30 }, "k1");
+  const mint = () => mintMyApiToken({ org: "acme", name: "ci", role: "viewer", expires_in_days: 30, used_by: "me" }, "k1");
   const refused = (code: string, message: string) => async () =>
     new Response(JSON.stringify({ code, message }), {
       status: 409,

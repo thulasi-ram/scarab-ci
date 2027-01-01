@@ -1,7 +1,7 @@
 // Environments in the mock: the org Environments, their project overlays and
 // privilege grants, and the merge that resolves them.
 import type { components } from "../api/schema";
-import { detailsOf, personOf } from "./groups";
+import { detailsOf, personOf } from "./people/groups";
 import {
   type EffectiveDto,
   type EnvironmentProjectDto,

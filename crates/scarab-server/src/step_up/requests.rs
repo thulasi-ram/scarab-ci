@@ -114,6 +114,9 @@ pub(crate) enum Unrequestable {
     BrowserOnly,
     /// An API token can never perform it ([`StepUpMachineUse::NotByToken`]).
     NotByToken,
+    /// The token is in the hands of an app, an agent or a service account
+    /// (ADR-0110 §5), which never sends a person something to confirm.
+    NotByApp,
     /// It acts on a scope (an Org, or an Org-level write for a Project
     /// token) the API token's scope does not reach.
     OutsideTokenScope,
@@ -125,6 +128,7 @@ impl Unrequestable {
         match self {
             Self::BrowserOnly => "browser_session_required",
             Self::NotByToken => "not_by_api_token",
+            Self::NotByApp => "not_by_app",
             Self::OutsideTokenScope => "outside_token_scope",
         }
     }
@@ -138,6 +142,10 @@ impl Unrequestable {
             ),
             Self::NotByToken => format!(
                 "{what} can never be done with an API token, so no confirmation request was raised"
+            ),
+            Self::NotByApp => format!(
+                "{what} needs a person to confirm it with a passkey, and a token of an agent or \
+                 a service account never asks anyone to; do it from a signed-in browser"
             ),
             Self::OutsideTokenScope => format!(
                 "{what} acts outside this API token's scope, so it could never run with it and \
@@ -156,6 +164,9 @@ pub(crate) fn requestable(op: &Op, p: &Prepared) -> Result<(), Unrequestable> {
         return Err(Unrequestable::BrowserOnly);
     }
     if let Some(token) = &p.caller.grant {
+        if !token.kind.used_by_its_owner() {
+            return Err(Unrequestable::NotByApp);
+        }
         if op.machine == StepUpMachineUse::NotByToken {
             return Err(Unrequestable::NotByToken);
         }

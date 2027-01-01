@@ -334,6 +334,10 @@ pub struct AppState {
     /// routes answer 404, and an approver entry that names a group is met by
     /// nobody.
     pub member_groups: Option<Arc<dyn scarab_identity::MemberGroupStore>>,
+    /// Each org's service accounts (`/v1/orgs/{org}/service-accounts`).
+    /// `None` (login not configured, a hand-built state): the routes answer
+    /// 404 and their tokens 401.
+    pub service_accounts: Option<Arc<dyn scarab_identity::ServiceAccountStore>>,
     /// The Environments and Policies the Helm chart owns, which the pages
     /// show as read-only. `None` (a hand-built state): the chart owns
     /// nothing.
@@ -497,6 +501,7 @@ impl AppState {
             security_events: None,
             leak_check_limits: None,
             member_groups: None,
+            service_accounts: None,
             chart_items: None,
             forge_teams: None,
             fork_run_approval: None,
@@ -628,6 +633,16 @@ impl AppState {
     /// ([`AppState::member_groups`]).
     pub fn with_member_groups(mut self, store: Arc<dyn scarab_identity::MemberGroupStore>) -> Self {
         self.member_groups = Some(store);
+        self
+    }
+
+    /// Keep each org's service accounts in `store`
+    /// ([`AppState::service_accounts`]).
+    pub fn with_service_accounts(
+        mut self,
+        store: Arc<dyn scarab_identity::ServiceAccountStore>,
+    ) -> Self {
+        self.service_accounts = Some(store);
         self
     }
 
@@ -1366,6 +1381,7 @@ impl AuthState for AppState {
             clock: self.clock.as_ref(),
             sessions: self.sessions.as_deref(),
             api_tokens: self.api_tokens.as_deref(),
+            service_accounts: self.service_accounts.as_deref(),
             api_token_uses: &self.api_token_uses,
             rbac: self.rbac.as_deref(),
             identities: self.identities.as_deref(),
@@ -1381,6 +1397,7 @@ impl AppState {
             self.clock.clone(),
             self.sessions.clone(),
             self.api_tokens.clone(),
+            self.service_accounts.clone(),
             self.api_token_uses.clone(),
             self.rbac.clone(),
             self.identities.clone(),

@@ -1,7 +1,7 @@
 // Who is signed in: the session, issued API tokens, sign-in identities,
 // members and their roles.
 import type { components } from "./schema";
-import { api, csrfToken, errorText, send, setUnauthenticated } from "./http";
+import { api, csrfToken, errorText, RefusedError, send, setUnauthenticated } from "./http";
 
 /** The authenticated principal (`GET /v1/me`) — the identity menu. */
 export type Me = components["schemas"]["MeResponse"];
@@ -327,4 +327,63 @@ export async function searchPrincipals(org: string, q: string): Promise<Principa
     "GET",
   );
   return (await res.json()) as PrincipalMatch[];
+}
+
+// --- An org's service accounts, and the tokens an admin makes for them. ---
+
+export type ServiceAccount = components["schemas"]["ServiceAccountDto"];
+export type MintServiceAccountTokenRequest = components["schemas"]["MintServiceAccountTokenRequest"];
+
+const serviceAccountsPath = (org: string, id?: string) =>
+  `/v1/orgs/${encodeURIComponent(org)}/service-accounts${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
+
+/** The org's service accounts, by name. `null`: this server keeps none. */
+export async function listServiceAccounts(org: string): Promise<ServiceAccount[] | null> {
+  const res = await fetch(serviceAccountsPath(org));
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) {
+    throw new RefusedError(
+      (await res.text()).trim() || `could not list the service accounts (${res.status})`,
+      res.status,
+    );
+  }
+  return (await res.json()) as ServiceAccount[];
+}
+
+/** Create one, with no role. `contact`: a person's handle or a group's id. */
+export async function createServiceAccount(org: string, name: string, contact: string): Promise<ServiceAccount> {
+  return (await (await send(serviceAccountsPath(org), "POST", { name, contact })).json()) as ServiceAccount;
+}
+
+export async function setServiceAccountContact(org: string, id: string, contact: string): Promise<void> {
+  await send(`${serviceAccountsPath(org, id)}/contact`, "PUT", { contact });
+}
+
+/** Let it read the org, or one `project` of it. */
+export async function giveServiceAccountRole(org: string, id: string, project: string | null): Promise<void> {
+  await send(`${serviceAccountsPath(org, id)}/roles`, "PUT", { role: "viewer", ...(project === null ? {} : { project }) });
+}
+
+export async function removeServiceAccountRole(org: string, id: string, project: string | null): Promise<void> {
+  const query = project === null ? "" : `?project=${encodeURIComponent(project)}`;
+  await send(`${serviceAccountsPath(org, id)}/roles${query}`, "DELETE");
+}
+
+/** Refuse its tokens until it is enabled again, or accept them again. */
+export async function switchServiceAccount(org: string, id: string, to: "disable" | "enable"): Promise<void> {
+  await send(`${serviceAccountsPath(org, id)}/${to}`, "POST");
+}
+
+export async function deleteServiceAccount(org: string, id: string): Promise<void> {
+  await send(serviceAccountsPath(org, id), "DELETE");
+}
+
+/** Make a token for it. The answer has its value, this one time. */
+export async function mintServiceAccountToken(
+  org: string,
+  id: string,
+  body: MintServiceAccountTokenRequest,
+): Promise<MintedToken> {
+  return (await (await send(`${serviceAccountsPath(org, id)}/tokens`, "POST", body)).json()) as MintedToken;
 }

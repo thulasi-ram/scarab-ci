@@ -40,6 +40,38 @@ pub(crate) async fn is_install_owner<S: AuthState + ?Sized>(
     }))
 }
 
+/// The global roles an issued token can re-derive for `subject` on **every**
+/// request: the C1 bootstrap owners list, and nothing else.
+///
+/// Deliberately not `Principal::roles` off a session. Those are a login-time
+/// snapshot — including the blanket `Viewer` login hands every human — and a
+/// token capped by them would be capped by authority nothing can re-check
+/// later, which is the frozen-authority trap this design exists to avoid. The
+/// mint endpoint bounds a grant with exactly this view too, so what a minter is
+/// allowed to issue and what the token will actually do cannot drift.
+pub(crate) async fn token_owner_roles<S: AuthState + ?Sized>(st: &S, subject: &str) -> Vec<Role> {
+    let st = st.auth_ports();
+    // An owners entry naming an id since merged into this Principal still
+    // means them (ADR-0069 §6). A store failure leaves only the subject's
+    // id, which only ever costs authority. An entry is typed as a handle and
+    // may be an id (ADR-0080 §4), so both of each name count.
+    let names = principal_names(st.identities, subject)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(subject, error = %e, "could not read the Principal's names; only its id is matched against the owners entries");
+            vec![subject.to_string()]
+        });
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // The owners list is install-wide (ADR-0069), so any provider's view of it
+    // answers; `max` keeps this correct should they ever differ.
+    st.oauth_providers
+        .iter()
+        .filter_map(|o| o.bootstrap_owner_role(&names))
+        .max()
+        .into_iter()
+        .collect()
+}
+
 /// The person a login session belongs to, with the global role they hold
 /// **now**. The session keeps the roles of the sign-in, and the owners list can
 /// change while it lasts: someone taken off it is a `Viewer` from their next
@@ -127,6 +159,22 @@ pub(crate) async fn holds_role_in<S: AuthState + ?Sized>(
     }
 }
 
+/// Does the person `id` have access to Org `org` now: a role there, or an
+/// install-wide one?
+pub(crate) async fn principal_has_access<S: AuthState + ?Sized>(
+    st: &S,
+    id: &str,
+    org: &str,
+) -> bool {
+    let person = Principal {
+        subject: id.to_string(),
+        handle: String::new(),
+        display_name: None,
+        roles: token_owner_roles(st, id).await,
+    };
+    holds_role_in(st, &person, org).await
+}
+
 /// Every role `principal` holds **right now**, from the same two sources as
 /// [`live_role_in`]: its global roles and its bindings, read once, so one
 /// request can ask which tenants allow several actions.
@@ -136,6 +184,16 @@ pub(crate) struct LiveRoles {
 }
 
 impl LiveRoles {
+    /// The roles of a service account: its own, and no global one.
+    pub(super) fn of_service_account(
+        bound: Vec<(scarab_identity::Scope, scarab_identity::Role)>,
+    ) -> Self {
+        Self {
+            global: None,
+            bound,
+        }
+    }
+
     /// The tenants in which the roles allow `action`: every tenant for a
     /// global role that allows it, else the orgs where an Org binding's role
     /// allows it and the repositories where a Project binding's does (an

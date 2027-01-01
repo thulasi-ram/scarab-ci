@@ -187,6 +187,12 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
  *  chart by its name. */
 export const actorName = (actor: string) => (actor === "server:chart" ? "Helm chart" : actor);
 
+const TOKEN_CALLERS = [
+  ["api_token:", "API token"],
+  ["agent_token:", "an agent's API token"],
+  ["service_account_token:", "service account token"],
+] as const;
+
 /** How the caller reached the server, in words. */
 export function callerLabel(caller: string): string {
   if (caller === "session:cookie") return "browser";
@@ -195,7 +201,9 @@ export function callerLabel(caller: string): string {
   if (caller === "server:forge_membership") return "forge membership check";
   if (caller === "server:chart") return "server start";
   if (caller === "server:identity_link") return "account link";
-  if (caller.startsWith("api_token:")) return `API token ${caller.slice("api_token:".length)}`;
+  for (const [prefix, holder] of TOKEN_CALLERS) {
+    if (caller.startsWith(prefix)) return `${holder} ${caller.slice(prefix.length)}`;
+  }
   return caller;
 }
 

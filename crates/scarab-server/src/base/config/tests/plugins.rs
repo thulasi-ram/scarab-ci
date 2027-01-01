@@ -203,8 +203,9 @@ fn only_the_api_roles_serve_the_broker() {
 }
 
 #[test]
-fn no_login_provider_may_mint_plugin_principal_ids() {
+fn no_login_provider_may_mint_plugin_or_service_account_handles() {
     assert!(!is_provider_id("plugin"));
+    assert!(!is_provider_id("service"));
     assert!(is_provider_id("plugins"));
 }
 

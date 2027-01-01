@@ -1,4 +1,3 @@
-mod api_tokens;
 mod binding_project_case;
 mod identity_links;
 mod left_org;
@@ -10,5 +9,5 @@ mod rbac;
 mod redteam_open_bugs;
 mod sign_ins;
 mod step_up;
-mod token_operations;
+mod tokens;
 mod typed_subjects;

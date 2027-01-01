@@ -4,8 +4,11 @@ description: Personal tokens for the CLI, scripts and CI jobs on other systems. 
 ---
 
 An API token lets something that is not a browser call Scarab as you: `scarab-cli`, a CI job on
-another system, a status poller, an agent that starts Runs. Send it as
+another system, a status poller, an agent that starts Runs for you. Send it as
 `Authorization: Bearer scarab_pat_…`, or give it to the CLI as `SCARAB_TOKEN`.
+
+An agent that a whole team asks, or a service with nobody behind its requests, needs a
+[service account](/scarab-ci/usage/service-accounts/) and not your token.
 
 ## Your tokens
 
@@ -16,12 +19,13 @@ the same columns as [the org's list](#the-orgs-list) except the owner. Through t
 | Call | What it does |
 |------|--------------|
 | `GET /v1/me/tokens` | your tokens, in every org, newest first. Called with a token, it lists only your tokens inside that token's scope |
-| `POST /v1/me/tokens` | mint one; the body names `org`, `name`, `role`, `expires_in_days` and, optionally, `project` and `operations` |
+| `POST /v1/me/tokens` | mint one; the body names `org`, `name`, `role`, `expires_in_days`, `used_by` and, optionally, `project` and `operations` |
 | `DELETE /v1/me/tokens/{id}` | revoke one of yours. A token cannot call it (403): sign in, or ask an org admin |
 
 You may mint a token in any org or project where you hold a role, Reader included.
 When you mint a token you choose:
 
+- **Who uses it**: you, or an agent or a service that acts for you. See [A token for an agent](#a-token-for-an-agent).
 - **Scope**: one org, or one project in it. A project-scoped token cannot see another
   project's Runs.
 - **Role ceiling**: Reader, Writer, Admin or Owner (see [Roles](#roles)), never higher than the role
@@ -40,6 +44,21 @@ Minting needs a passkey confirmation each time, and a token cannot mint tokens. 
 shown once, in the mint response. Scarab stores only its SHA-256, so a lost token is replaced,
 not recovered.
 
+### A token for an agent
+
+Scarab cannot see who holds a token, so it asks when you mint one. In the API, `used_by` is `me` or `agent`. There is no
+default: a request without it is refused with 400. The choice cannot be changed later.
+
+A token for an agent is still yours and never does more than you may. It also has the limits of a
+[connected app](/scarab-ci/usage/connected-apps/):
+
+- it approves no gate, gives no [secret input](/scarab-ci/usage/secrets/#a-secret-typed-when-a-run-starts) and uploads no file;
+- where you would be asked for a passkey, it is refused, and you get no confirmation request;
+- a Run it starts counts as started by an agent for [Fork Run approval](/scarab-ci/usage/fork-run-approval/).
+
+The lists mark it **agent**, and the org's security events name it "an agent's API token". Tokens minted before 0.37 stay as they
+are: if an agent uses one, mint a new one for the agent and revoke the old one.
+
 ### When the answer to a mint is lost
 
 If the connection drops while you mint a token, the token may exist and nobody has its value. **New token**
@@ -55,7 +74,7 @@ it sends the same request again with the same key:
 | 201 | The token is minted. |
 | 200, `replaced: true` | An earlier request minted it and it was never used. It has a new value, in `token`; the one before it no longer works. Its id, creation time and expiry stay as they were. |
 | 409, `token_already_created` | An earlier request minted it, and it was used, was revoked or has expired since, or was deleted after that. Nothing is changed. If it was used and you do not have its value, revoke it. To mint another, use a new key. |
-| 409, `idempotency_key_reused` | Another request minted a token with this key: another name, scope, role, lifetime or operation list. Nothing is minted. |
+| 409, `idempotency_key_reused` | Another request minted a token with this key: another name, scope, role, lifetime, user or operation list. Nothing is minted. |
 | 409, `idempotency_key_in_progress` | The same request is being handled now. If neither gave you a value, send it again after the seconds in `Retry-After`. |
 | 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
 
@@ -118,9 +137,9 @@ its protection rules with a token needs an org admin's.
 
 ## Approving a gate with a token
 
-A token never approves a gate by itself. Its approval of any `manual` gate, a plain one
+A token never approves a gate by itself. One made for an agent is refused. For one you use yourself, its approval of any `manual` gate, a plain one
 included, is refused with `403 step_up_required` and a link to a confirmation request; the
-approval is recorded once you confirm it with your passkey. A token can reject a gate without a
+approval is recorded once you confirm it with your passkey. Either token can reject a gate without a
 confirmation. This does not hold on a server run with `SCARAB_DEV_INSECURE`, where step-up is
 off and a token's approval is recorded at once.
 

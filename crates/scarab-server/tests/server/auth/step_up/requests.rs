@@ -737,7 +737,7 @@ async fn a_confirmed_request_runs_with_its_idempotency_key() {
             .unwrap()
     };
     let mint = |key: &str| {
-        let body = json!({"name": "ci", "role": "member", "expires_in_days": 7});
+        let body = json!({"name": "ci", "role": "member", "expires_in_days": 7, "used_by": "me"});
         send("/v1/orgs/acme/tokens", body, key)
     };
     let (st, b) = h.send(mint("has space")).await;
@@ -1019,7 +1019,7 @@ async fn a_request_the_requester_could_never_execute_is_not_raised() {
     h.grant("amy", Scope::Org("beta".into()), Role::Owner).await;
     let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Owner).await;
     let cli = h.session(owner("amy"), LoginKind::Api).await;
-    let mint = json!({"name": "next", "role": "admin", "expires_in_days": 1});
+    let mint = json!({"name": "next", "role": "admin", "expires_in_days": 1, "used_by": "me"});
     let beta_secret = json!({"org": "beta", "name": "DB_PASSWORD", "value": "v"});
     let cases: Vec<(&str, &str, Option<Value>, &str, &str)> = vec![
         (

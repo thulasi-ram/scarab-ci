@@ -1,8 +1,8 @@
 //! The authenticated caller of a request, and the session it rode on.
 
-use scarab_identity::{Action, Principal};
+use scarab_identity::{bound_role_in, Action, Principal, PrincipalTokenKind, Role, Scope};
 
-use crate::auth::roles::{live_role_in, live_roles};
+use crate::auth::roles::{live_role_in, live_roles, LiveRoles};
 use crate::auth::session::AuthVia;
 use crate::auth::AuthState;
 use crate::base::error::ApiError;
@@ -43,6 +43,10 @@ pub(crate) struct Caller {
     /// PluginApi with a DelegatedCallerHandle (ADR-0086 §4). A delegated
     /// call never raises or satisfies a step-up.
     pub(crate) plugin_installation: Option<String>,
+    /// The roles of the service account behind the request (ADR-0110), read
+    /// with its token. They are all it has: the role bindings of people are
+    /// never asked for it. `None` for everybody else.
+    pub(crate) service_account_roles: Option<Vec<(Scope, Role)>>,
 }
 
 /// What ADR-0073 needs to know about the session a request rode on.
@@ -69,6 +73,7 @@ impl Caller {
             via: None,
             session: None,
             plugin_installation: None,
+            service_account_roles: None,
         }
     }
 
@@ -82,15 +87,20 @@ impl Caller {
     /// The `caller` column of an OrgSecurityEventLog row.
     pub(crate) fn event_label(&self) -> String {
         match (&self.grant, self.via) {
-            (Some(token), _) => match &self.plugin_installation {
-                Some(installation) => {
-                    format!(
-                        "api_token:{} via plugin_installation:{installation}",
+            (Some(token), _) => {
+                let holder = match token.kind {
+                    PrincipalTokenKind::Issued | PrincipalTokenKind::Oauth => "api_token",
+                    PrincipalTokenKind::Agent => "agent_token",
+                    PrincipalTokenKind::Service => "service_account_token",
+                };
+                match &self.plugin_installation {
+                    Some(installation) => format!(
+                        "{holder}:{} via plugin_installation:{installation}",
                         token.id
-                    )
+                    ),
+                    None => format!("{holder}:{}", token.id),
                 }
-                None => format!("api_token:{}", token.id),
-            },
+            }
             (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
             (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
             (None, None) => "dev:insecure".to_string(),
@@ -105,25 +115,50 @@ impl Caller {
             return SignedInVia::Plugin;
         }
         match (&self.grant, self.via) {
-            (Some(token), _) if token.kind == scarab_identity::PrincipalTokenKind::Oauth => {
-                SignedInVia::Oauth
-            }
-            (Some(_), _) => SignedInVia::ApiToken,
+            (Some(token), _) => match token.kind {
+                PrincipalTokenKind::Issued => SignedInVia::ApiToken,
+                PrincipalTokenKind::Oauth => SignedInVia::Oauth,
+                PrincipalTokenKind::Agent => SignedInVia::AgentToken,
+                PrincipalTokenKind::Service => SignedInVia::ServiceAccount,
+            },
             (None, Some(AuthVia::Cookie)) => SignedInVia::Session,
             (None, Some(AuthVia::Bearer)) => SignedInVia::CliSession,
             (None, None) => SignedInVia::DevInsecure,
         }
     }
 
-    /// Is this caller an app acting for a person: an OAuth token or a
-    /// Plugin? An app may not put a file into a Run (ADR 0096 §3): it
-    /// neither uploads one nor names an Upload in a dispatch.
+    /// Is this caller anything but a person: a Plugin, an app's OAuth token,
+    /// a token its owner made for an agent, or a service account
+    /// ([`used_by_its_owner`](scarab_identity::PrincipalTokenKind::used_by_its_owner))?
+    /// An app may not put a file into a Run (ADR 0096 §3): it neither uploads
+    /// one nor names an Upload in a dispatch. Nor may it give a secret input.
     pub(crate) fn is_app(&self) -> bool {
-        use scarab_engine::ports::SignedInVia;
-        matches!(
-            self.signed_in_via(),
-            SignedInVia::Oauth | SignedInVia::Plugin
-        )
+        self.plugin_installation.is_some()
+            || self
+                .grant
+                .as_ref()
+                .is_some_and(|token| !token.kind.used_by_its_owner())
+    }
+
+    /// The role the Principal behind this caller holds in `scope` now: a
+    /// service account's own, or a person's.
+    async fn principal_role_in<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        scope: &Scope,
+    ) -> Result<Option<Role>, ApiError> {
+        match &self.service_account_roles {
+            Some(bound) => Ok(bound_role_in(bound, scope)),
+            None => live_role_in(st, &self.principal, scope).await,
+        }
+    }
+
+    /// [`Self::principal_role_in`] for every scope at once.
+    async fn principal_roles<S: AuthState + ?Sized>(&self, st: &S) -> Result<LiveRoles, ApiError> {
+        match &self.service_account_roles {
+            Some(bound) => Ok(LiveRoles::of_service_account(bound.clone())),
+            None => live_roles(st, &self.principal).await,
+        }
     }
 
     /// May this caller act on an **untenanted** resource — one belonging to no
@@ -143,7 +178,7 @@ impl Caller {
         st: &S,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, ApiError> {
-        let live = live_role_in(st, &self.principal, scope).await?;
+        let live = self.principal_role_in(st, scope).await?;
         match &self.grant {
             None => Ok(live),
             Some(token) if token.covers(scope) => Ok(token.effective_role(live)),
@@ -188,13 +223,17 @@ impl Caller {
     /// May the person behind this caller perform `action` in `scope`, by
     /// their own live role, whatever the token they called with is capped
     /// to? What a list of what waits on a person asks: a read-only token
-    /// may list the gates its owner can decide.
+    /// may list the gates its owner can decide. Never for a service account,
+    /// which has no person behind it.
     pub(crate) async fn person_may<S: AuthState + ?Sized>(
         &self,
         st: &S,
         action: Action,
         scope: &scarab_identity::Scope,
     ) -> Result<bool, ApiError> {
+        if self.service_account_roles.is_some() {
+            return Ok(false);
+        }
         Ok(live_role_in(st, &self.principal, scope)
             .await?
             .is_some_and(|role| role.allows(action)))
@@ -208,7 +247,7 @@ impl Caller {
         st: &S,
         action: Action,
     ) -> Result<scarab_engine::TenantScope, ApiError> {
-        let roles = live_roles(st, &self.principal).await?;
+        let roles = self.principal_roles(st).await?;
         Ok(self.token_capped(roles.tenants_where(action), action))
     }
 
@@ -221,7 +260,7 @@ impl Caller {
         &self,
         st: &S,
     ) -> Result<scarab_engine::TenantScope, ApiError> {
-        let roles = live_roles(st, &self.principal).await?;
+        let roles = self.principal_roles(st).await?;
         let readable = self.token_capped(roles.tenants_where(Action::Read), Action::Read);
         Ok(readable.intersect(&roles.tenants_where(Action::Write)))
     }
@@ -259,5 +298,54 @@ impl Caller {
             .role_in(st, scope)
             .await?
             .is_some_and(|role| role.allows(action)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kills: a kind of token taken for the person who owns it, so an app, an
+    /// agent or a service account uploads a file or gives a secret input.
+    #[test]
+    fn only_a_token_its_owner_uses_is_not_an_app() {
+        for (kind, is_app, via) in [
+            (PrincipalTokenKind::Issued, false, "api_token"),
+            (PrincipalTokenKind::Oauth, true, "oauth"),
+            (PrincipalTokenKind::Agent, true, "agent_token"),
+            (PrincipalTokenKind::Service, true, "service_account"),
+        ] {
+            let caller = Caller {
+                principal: Principal {
+                    subject: "p_1".into(),
+                    handle: "amy".into(),
+                    display_name: None,
+                    roles: vec![],
+                },
+                grant: Some(scarab_identity::PrincipalToken {
+                    id: "t1".into(),
+                    name: "t1".into(),
+                    owner_subject: "p_1".into(),
+                    scope: Scope::Org("acme".into()),
+                    role: Role::Viewer,
+                    expires_at: 2,
+                    created_by: "p_1".into(),
+                    created_at: 1,
+                    last_used_at: None,
+                    use_count: 0,
+                    revoked_at: None,
+                    kind,
+                    operations: None,
+                    audience: None,
+                    oauth_client: None,
+                }),
+                via: Some(AuthVia::Bearer),
+                session: None,
+                plugin_installation: None,
+                service_account_roles: None,
+            };
+            assert_eq!(caller.is_app(), is_app, "{kind:?}");
+            assert_eq!(caller.signed_in_via().as_str(), via, "{kind:?}");
+        }
     }
 }

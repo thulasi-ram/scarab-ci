@@ -122,6 +122,7 @@ export default defineConfig({
             { label: 'Secrets', slug: 'usage/secrets' },
             { label: 'API tokens', slug: 'usage/api-tokens' },
             { label: 'Connected apps', slug: 'usage/connected-apps' },
+            { label: 'Service accounts', slug: 'usage/service-accounts' },
             { label: 'Runs', slug: 'usage/runs' },
             { label: 'File parameters', slug: 'usage/file-parameters' },
             { label: 'Run logs', slug: 'usage/run-logs' },

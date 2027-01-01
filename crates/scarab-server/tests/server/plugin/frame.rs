@@ -609,7 +609,7 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
         "POST",
         "/v1/me/tokens",
         &[("authorization", bearer.as_str())],
-        Some(json!({ "org": "acme", "name": "ci", "role": "member", "expires_in_days": 1 })),
+        Some(json!({ "org": "acme", "name": "ci", "role": "member", "expires_in_days": 1, "used_by": "me" })),
     )
     .await;
     assert_eq!(minted.status, StatusCode::CREATED, "{:?}", minted.json());
