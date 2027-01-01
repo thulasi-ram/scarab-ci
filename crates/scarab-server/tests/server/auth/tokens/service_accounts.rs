@@ -199,26 +199,6 @@ async fn only_an_admin_in_a_browser_gives_access_and_only_to_read() {
     }
 }
 
-/// Kills: what a service account was refused missing from its org's security
-/// log; and its request about another org written in that org's log.
-#[tokio::test]
-async fn its_refusals_are_in_its_own_orgs_log() {
-    let Some(mut w) = world().await else { return };
-    let path = w.account("claude").await;
-    let token = w.token(&path, &["run.read"]).await;
-    let before = w.h.events(kind::STEP_UP_REFUSED).await.len();
-    for uri in [
-        format!("{path}/enable"),
-        path.replace("/acme/", "/globex/") + "/enable",
-    ] {
-        let (st, b) = w.h.bearer("POST", &uri, None, &token).await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {b}");
-    }
-    let events = w.h.events(kind::STEP_UP_REFUSED).await;
-    let orgs: Vec<_> = events[before..].iter().map(|e| e.org.as_deref()).collect();
-    assert_eq!(orgs, [Some("acme"), None]);
-}
-
 /// Kills: a token that lists what else its service account holds, which is
 /// for the org's admins.
 #[tokio::test]

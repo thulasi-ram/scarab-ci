@@ -494,12 +494,8 @@ async fn run_recorded(
 /// not land in another Org's log. Hers is Org-less, so redacted there.
 async fn event_org(st: &AppState, caller: &Caller, scope: Option<&Scope>) -> Option<String> {
     let org = scope?.org();
-    let member = match &caller.grant {
-        // A service account holds no person's role; it is of its token's org.
-        Some(token) if caller.service_account_roles.is_some() => token.scope.org() == org,
-        _ => holds_role_in(st, &caller.principal, org).await,
-    };
-    (!org.is_empty() && member).then(|| org.to_string())
+    let member = !org.is_empty() && holds_role_in(st, &caller.principal, org).await;
+    member.then(|| org.to_string())
 }
 
 /// Did the handler do what was asked: a 2xx, or the debug shell's upgrade.
