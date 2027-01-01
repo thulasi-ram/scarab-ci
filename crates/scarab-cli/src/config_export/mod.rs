@@ -20,7 +20,7 @@ use clap::{Args, Subcommand};
 use scarab_pipeline::url_path_segment;
 use serde_json::Value;
 
-use crate::security::{sanitize, Api, Conn, GetFailure};
+use crate::security::{print_server_file, sanitize, Api, Conn, GetFailure};
 use shape::{Node, Printer, Shape};
 
 /// The exit code when something was not read and the rest was printed.
@@ -54,6 +54,34 @@ pub enum ConfigCommand {
     /// then 3. Secrets are printed by name only. With `--chart`, prints the
     /// Environments and Policies as Helm values instead.
     Export(ExportArgs),
+    /// Print what the repositories of an org set differently from it, as CSV.
+    ///
+    /// For whoever reads the org; the names of secrets and cloud identities
+    /// are in it for an org admin only. The server records each file as a
+    /// security event.
+    Differences(DifferencesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DifferencesArgs {
+    /// The org.
+    org: String,
+    /// Only this repository.
+    #[arg(long)]
+    repository: Option<String>,
+    #[command(flatten)]
+    conn: Conn,
+}
+
+async fn differences(args: DifferencesArgs) -> i32 {
+    let mut path = format!(
+        "/v1/orgs/{}/repository-differences?format=csv",
+        url_path_segment(&args.org)
+    );
+    if let Some(repository) = &args.repository {
+        path.push_str(&format!("&repository={}", url_path_segment(repository)));
+    }
+    print_server_file(&args.conn, &path, Some("end_of_differences")).await
 }
 
 #[derive(Debug, Args)]
@@ -90,6 +118,7 @@ pub async fn run(cmd: ConfigCommand) -> i32 {
             Export::new(&args).print_for_chart(args.allow_empty).await
         }
         ConfigCommand::Export(args) => Export::new(&args).print_snapshot(args.allow_empty).await,
+        ConfigCommand::Differences(args) => differences(args).await,
     }
 }
 

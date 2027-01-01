@@ -4,7 +4,7 @@
 use clap::{Args, Subcommand, ValueEnum};
 use scarab_pipeline::url_path_segment;
 
-use crate::security::{Api, Conn};
+use crate::security::{print_server_file, Conn};
 
 #[derive(Debug, Subcommand)]
 pub enum AccessCommand {
@@ -45,27 +45,6 @@ pub async fn run(cmd: AccessCommand) -> i32 {
     if let Some(org) = &args.org {
         path.push_str(&format!("&org={}", url_path_segment(org)));
     }
-    let api = Api::new(&args.conn.server, &args.conn.token);
-    match api.get_file(&path).await {
-        Ok(text) if matches!(args.format, Format::Csv) && !is_whole(&text) => {
-            eprintln!(
-                "error: the access review was cut off before its last row, so it is not whole; \
-                 run the command again"
-            );
-            1
-        }
-        Ok(text) => {
-            print!("{text}");
-            0
-        }
-        Err(code) => code,
-    }
-}
-
-/// Does the CSV have the row that the server writes last, when it has written
-/// all the others? No cell can look like it: a quote in one is doubled.
-fn is_whole(csv: &str) -> bool {
-    csv.strip_suffix("\r\n")
-        .and_then(|rows| rows.rsplit("\r\n").next())
-        .is_some_and(|last| last.starts_with("\"end_of_review\","))
+    let last = matches!(args.format, Format::Csv).then_some("end_of_review");
+    print_server_file(&args.conn, &path, last).await
 }
