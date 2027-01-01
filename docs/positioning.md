@@ -42,7 +42,7 @@ CI tools fall into two groups, and neither does the whole job:
 | Group | Examples | Durable engine | Forge-native CI product |
 |---|---|---|---|
 | **Workflow engines** | Argo, Tekton, Temporal, Kestra | ✅ yes | ❌ you build it (webhooks, in-repo config, PR checks, identity, secrets, DSL, UI) |
-| **Forge-native CIs** | GitHub Actions, GitLab, Woodpecker, Drone | ❌ job runner (restart → orphaned/lost run) | ✅ batteries included |
+| **Forge-native CIs** | GitHub Actions, GitLab, Woodpecker, Drone | ❌ job runner | ✅ batteries included |
 | *Edge cases* | Concourse (partly durable, weak forge integration); Tekton + Pipelines-as-Code (the closest overlap with Scarab) | ~ | ~ |
 
 **Scarab aims to be both:** a forge-native CI with the batteries included, on a
@@ -82,10 +82,9 @@ with a live Pod is tested only for a server container restarted in the same Pod
   fencing tokens on a transactional outbox."
 - "Built on a **durable execution engine** (the DBOS/Temporal pattern, applied to
   CI)." Use it as a supporting line, never the H1.
-- Self-hosted comparison: "Where Drone and Woodpecker orphan in-flight builds on a
-  server restart (stuck `running`, dangling containers — woodpecker-ci#3427,
-  drone#2189), a Scarab run continues where it left off." Cite the issues; the
-  links make the point better than any joke.
+- Self-hosted comparison, about the **agent** and never the server: "When a Woodpecker agent is
+  lost, its workflow starts over (woodpecker-ci#220); Scarab keeps the steps that finished."
+  Check woodpecker-ci#6077 first: it would change this.
 
 **Don't:**
 - ❌ "Durable execution" as a bare H1 or a one-word pitch.
@@ -96,6 +95,11 @@ with a live Pod is tested only for a server container restarted in the same Pod
 - ❌ "**Unlike** Argo/Tekton/Temporal, we're durable." They are durable too, so
   it makes us look uninformed. Never compare ourselves with that group on
   durability.
+- ❌ "Woodpecker and Drone orphan builds on a **server** restart." We said this until 2027-01-01,
+  citing woodpecker-ci#3427 and drone#2189. The first is a MySQL duplicate-key bug; in the second the
+  maintainer says restarting the server is safe. Jenkins documents that it survives restarts too.
+- ❌ One sentence about what GitHub Actions, GitLab, Woodpecker and Drone all do when a runner is lost. They
+  differ. Name one tool and link its source.
 - ❌ "Time-travel" or "replay" as a shipped feature. It follows from the event
   log, but the only endpoint streams the log as it is (`GET /v1/runs/{id}/events`);
   nothing reconstructs past state or replays a run. At most: "an append-only event log
@@ -160,7 +164,7 @@ forge-native CI without enterprise overhead. Woodpecker's limits shaped it just
 as much: the many backends it has to support, and the pace a volunteer project
 can keep up. Supporting only Kubernetes drops the extra backends on purpose
 ([ADR-0005](adr/0005-tenancy-and-k8s-only.md)), and the durable core addresses
-the orphaned-build problem that Woodpecker and Drone operators hit.
+the whole-workflow restart that Woodpecker users get when an agent is lost.
 Show respect and say where we differ; never take a swipe.
 
 The home page says Scarab was born out of frustration with Jenkins, Drone and Woodpecker: we found
