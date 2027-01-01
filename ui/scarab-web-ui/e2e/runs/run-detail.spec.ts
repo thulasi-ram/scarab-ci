@@ -437,7 +437,7 @@ test("a run's inputs: the Inputs tab and a new run filled in with them", async (
   // A required input left empty is refused here, before any dispatch.
   await dialog.getByLabel("version").fill("");
   await dialog.getByRole("button", { name: "Run" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("required");
+  await expect(dialog.getByRole("alert")).toContainText("Needed to start the run.");
   await dialog.getByLabel("version").fill("0.8.2");
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(dialog).toHaveCount(0);

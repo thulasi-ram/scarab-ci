@@ -1,8 +1,6 @@
-// Runs in the mock: the run ids, the Run-Pipeline launcher's catalog, the
+// Runs in the mock: the run ids, a dispatch, the
 // dashboard's repos and runs, per-repo strips, manifests, the plain run detail,
 // the GATES and ENVIRONMENT GATE runs, and the schedules.
-import type { SecretStep } from "../params";
-import { mockStepKey } from "./step-keys";
 import {
   type RefusedRunDto,
   type RunManifestDto,
@@ -13,6 +11,7 @@ import {
   json,
   min,
   now,
+  mockStepKey,
 } from "./base";
 
 export const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
@@ -54,74 +53,14 @@ export const FILE_EXPIRED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d43";
 // step cannot run again.
 export const SECRET_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d44";
 
-// ── Run pipeline launcher ─────────────────────────────────────────────────
-// The manual catalog at any ref: `release` takes a spread of typed inputs,
-// `deploy` a few, `docs` none, `release-notes` a file, and one file that does
-// not parse.
+// ── Starting a run by hand ────────────────────────────────────────────────
+/** The commit the Run pipeline page reads (the rest of it is in pipelines.ts). */
 export const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
-export const MOCK_REFS = [
-  { name: "main", kind: "branch", short_sha: MOCK_PIPELINE_SHA.slice(0, 7) },
-  { name: "feature/shared-postgres", kind: "branch", short_sha: "4be1f2a" },
-  // The head branch of pull request #131.
-  { name: "feat/shared-postgres", kind: "branch", short_sha: "7c2e91d" },
-  { name: "v0.8.0", kind: "tag", short_sha: "c0790f1" },
-];
-export const mockCatalog = [
-  { name: "ci", manual: true, api: false },
-  { name: "release", manual: true, api: true },
-  { name: "deploy", manual: true, api: false },
-  { name: "docs", manual: true, api: false },
-  { name: "release-notes", manual: true, api: true },
-  { name: "rotate-password", manual: true, api: false },
-  { name: "nightly-bench", manual: false, api: false, error: "line 14: unknown key `timout` (did you mean `timeout`?)" },
-];
-export const mockInputs: Record<string, unknown[]> = {
-  release: [
-    { name: "version", type: "string", required: true, description: "Semver of the release, without the leading v." },
-    { name: "channel", type: "choice", required: true, options: ["stable", "beta", "nightly"], description: "Where the images are published." },
-    { name: "platforms", type: "choice", required: false, default: "linux/amd64,linux/arm64", options: ["linux/amd64", "linux/arm64", "linux/amd64,linux/arm64"] },
-    { name: "parallelism", type: "number", required: false, default: 4, description: "Build jobs run at once." },
-    { name: "sign_images", type: "boolean", required: false, default: true, description: "Sign every pushed image with the release key." },
-    { name: "dry_run", type: "boolean", required: false, default: false, description: "Build and test, push nothing." },
-    { name: "notes", type: "string", required: false, default: "", description: "Extra text for the GitHub Release body." },
-  ],
-  deploy: [
-    { name: "environment", type: "choice", required: true, options: ["staging", "production"] },
-    { name: "image_tag", type: "string", required: true },
-    { name: "canary", type: "boolean", required: false, default: false },
-  ],
-  "rotate-password": [
-    { name: "new_password", type: "string", secret: true, required: true, description: "The password to set." },
-    { name: "db_creds", type: "string", secret: true, required: true, format: "json", description: "The database account to change." },
-    { name: "client_cert", type: "file", secret: true, required: true, description: "The certificate to sign in with." },
-    { name: "options", type: "string", required: false, default: "{}", format: "json", description: "Settings of the rotation." },
-  ],
-  "release-notes": [
-    {
-      name: "notes",
-      type: "file",
-      required: true,
-      path: "notes/release.md",
-      max_size: 5 * 1024 * 1024,
-      description: "The release notes, in Markdown.",
-    },
-    { name: "version", type: "string", required: true },
-  ],
-};
 
-/** The steps each secret input goes to (`secret_steps`). */
-export const mockSecretSteps: Record<string, Record<string, SecretStep[]>> = {
-  "rotate-password": {
-    new_password: [{ step: "rotate" }],
-    db_creds: [{ step: "rotate" }, { step: "check" }],
-    client_cert: [{ step: "notify/send", library: "acme::notify" }],
-  },
-};
-
-// The launcher's dispatch (`POST …/dispatch`) answers as the server does for
+// The dispatch (`POST …/dispatch`) answers as the server does for
 // the checks a body alone decides, and opens the RICH run otherwise. It
 // records every body it is sent in `window.__scarabMockDispatches`, so a
-// Playwright spec can read what the Run dialog sent. A spec makes the branch
+// Playwright spec can read what the run form sent. A spec makes the branch
 // move under the form by setting `window.__scarabMockDispatchMoved` to the new
 // commit before the app boots: a form read at a branch or tag then reads at
 // that commit, and a dispatch whose `sha` is not that commit is refused with

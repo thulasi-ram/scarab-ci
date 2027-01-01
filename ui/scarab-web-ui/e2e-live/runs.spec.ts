@@ -36,12 +36,13 @@ const stepNode = (page: Page, id: string) => page.getByRole("button", { name: ne
  * the new Run's page. */
 async function startFromUi(page: Page, pipeline: string, inputs: Record<string, string> = {}) {
   await page.goto(`/${org}/${repo}/run`);
-  await page.getByRole("button", { name: pipeline, exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: `Run ${pipeline}` });
+  // A pipeline this person ran before is in the list twice.
+  await page.getByRole("button", { name: pipeline, exact: true }).first().click();
+  const form = page.getByRole("region", { name: "Run", exact: true });
   for (const [name, value] of Object.entries(inputs)) {
-    await dialog.getByRole("textbox", { name }).fill(value);
+    await form.getByRole("textbox", { name }).fill(value);
   }
-  await dialog.getByRole("button", { name: "Run", exact: true }).click();
+  await form.getByRole("button", { name: `Run ${pipeline}`, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${org}/${repo}/runs/[^/?]+`));
 }
 

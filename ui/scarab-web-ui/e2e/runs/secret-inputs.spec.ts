@@ -1,4 +1,4 @@
-// A pipeline with secret inputs: the Run dialog, and the page of a
+// A pipeline with secret inputs: the run form, and the page of a
 // run that was started with them.
 import { test, expect, type Page } from "@playwright/test";
 import { collectErrors } from "../page-helpers";
@@ -10,39 +10,39 @@ const CREDS = '{"username": "billing",\n "word": "hunter2"}';
 const dispatches = (page: Page) =>
   page.evaluate(() => (window as unknown as { __scarabMockDispatches?: unknown[] }).__scarabMockDispatches ?? []);
 
-test("the Run dialog takes secrets, says which steps get them, and checks the JSON", async ({ page }) => {
+test("the run form takes secrets, says which steps get them, and checks the JSON", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/acme/scarab/run");
-  await page.getByRole("button", { name: /^rotate-password$/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run rotate-password" });
-  await expect(dialog).toContainText("The password to set. Goes to step rotate only.");
-  await expect(dialog).toContainText("Goes to steps rotate and check only.");
+  await page.getByRole("button", { name: "rotate-password", exact: true }).click();
+  const form = page.getByRole("region", { name: "Run", exact: true });
+  await expect(form).toContainText("The password to set. Goes to step rotate only.");
+  await expect(form).toContainText("Goes to steps rotate and check only.");
 
   // The file goes to a library's step, and is read here: nothing is sent
   // before the run starts.
-  await expect(dialog).toContainText("Goes to step notify/send (library acme::notify) only.");
+  await expect(form).toContainText("Goes to step notify/send (library acme::notify) only.");
   const choosing = page.waitForEvent("filechooser");
-  await dialog.getByRole("button", { name: "Choose file" }).click();
+  await form.getByRole("button", { name: "Choose file" }).click();
   await (await choosing).setFiles({ name: "client.p12", mimeType: "application/x-pkcs12", buffer: Buffer.from([0xff, 0]) });
-  await expect(dialog).toContainText("client.p12");
+  await expect(form).toContainText("client.p12");
 
-  const password = dialog.getByRole("textbox", { name: "new_password" });
-  const creds = dialog.getByRole("textbox", { name: "db_creds" });
+  const password = form.getByRole("textbox", { name: "new_password" });
+  const creds = form.getByRole("textbox", { name: "db_creds" });
   await password.fill(TYPED);
   await creds.fill('{"username": "billing", "word": hunter2}');
-  await dialog.getByRole("textbox", { name: "options" }).click();
+  await form.getByRole("textbox", { name: "options" }).click();
   // Said without a word of the value.
-  await expect(dialog).toContainText("not valid JSON");
-  await expect(dialog).not.toContainText("hunter2");
-  await expect(dialog).not.toContainText(TYPED);
-  await dialog.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(form).toContainText("not valid JSON");
+  await expect(form).not.toContainText("hunter2");
+  await expect(form).not.toContainText(TYPED);
+  await form.getByRole("button", { name: "Run rotate-password" }).click();
   expect(await dispatches(page)).toEqual([]);
 
-  await dialog.getByRole("button", { name: "Edit value" }).last().click();
+  await form.getByRole("button", { name: "Edit value" }).last().click();
   await creds.fill(CREDS);
-  await expect(dialog).not.toContainText("not valid JSON");
-  await dialog.getByRole("button", { name: "Run", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(form).not.toContainText("not valid JSON");
+  await form.getByRole("button", { name: "Run rotate-password" }).click();
+  await expect(page).toHaveURL(/\/runs\//);
   expect(await dispatches(page)).toMatchObject([
     {
       params: {
