@@ -18,9 +18,23 @@
 # This lets an arm64 host (e.g. Apple-silicon colima) pull the same tag CI
 # publishes for amd64.
 #
-# - PRs: build only, amd64 only, no push (catch a broken Dockerfile).
-# - push to main: build + push, tagged `edge` and by commit SHA (`sha-<sha>`).
-# - v* tags: build + push a release, tagged with the semver + `latest`.
+# - PRs: build only, amd64 only, no push (catch a broken Dockerfile). Nothing
+#   is signed.
+# - push to main: build + push, tagged by commit SHA (`sha-<sha>`), then `edge`.
+# - v* tags: build + push a release, tagged with the semver + `latest`, then
+#   the chart, then the GitHub Release (release.yml, called from here).
+#
+# THE ORDER after `build`, all on the digest of the multi-arch manifest list:
+#   merge    creates it under `sha-<sha>` and passes its digest on
+#   scan     SBOM per platform, and CVEs; a critical one with a fix stops a tag
+#   sign     build provenance and SBOM attestations, then the cosign signature
+#   publish  `edge`, or the semver tags and `latest`
+#   chart    pushes the chart (tags only), and sign-chart signs its digest
+#   release  the GitHub Release, with every digest and the SBOMs
+# So `edge`, `latest` and a version never name an image that is not signed. The
+# signature is keyless: the certificate names this workflow file and its ref,
+# and there is no key to keep. How to check one: "Verify a release" in the
+# docs (ui/scarab-docs-ui/src/content/docs/get-started/deploy-helm.mdx).
 name: image
 
 on:
@@ -74,13 +88,15 @@ jobs:
   # you only discover in a deploy.
   #
   # But a push to main no longer REBUILDS every image (Actions minutes are
-  # limited). When the previous main push published `sha-<before>` for every
-  # image, an image whose inputs did not change since then is RE-TAGGED from
+  # limited). When the previous main push published and signed `sha-<before>` for
+  # every image, an image whose inputs did not change since then is RE-TAGGED from
   # `sha-<before>` (seconds, no build) and only the changed ones are built. If
-  # any `sha-<before>` is missing — that run was cancelled by
-  # `cancel-in-progress`, or failed — everything is built, so a skipped change
-  # can never be papered over by a stale image. Tags and dispatches always
-  # build every image.
+  # any `sha-<before>` is missing or has no signature of this workflow (that run
+  # was cancelled by `cancel-in-progress`, or failed), everything is built, so a
+  # skipped change can never be papered over by a stale image. A re-tag keeps
+  # the digest, so the image keeps the signature, provenance and SBOM of the
+  # run that built it; signing it again would name the wrong commit as its
+  # source. Tags and dispatches always build every image.
   #
   # On a PR with the ci:skip label this job skips with no runner started, and
   # every job below skips with it.
@@ -105,9 +121,8 @@ jobs:
       packages: read # check that the previous main build published sha-<before>
     outputs:
       images: ${{ steps.select.outputs.images }}
-      # Unchanged images to re-tag from `retag_from` instead of building.
+      # Unchanged images to re-tag instead of building: {image: digest}.
       retag: ${{ steps.select.outputs.retag }}
-      retag_from: ${{ steps.select.outputs.retag_from }}
       chart: ${{ steps.filter.outputs.chart == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,8 +157,19 @@ jobs:
           done
           exit "$bad"
 
-      # Push to main only: did the previous push publish every image? Only
-      # then is "unchanged since `before`" a license to re-tag.
+      # The Release is created last, from this section: a tag without one
+      # fails before anything is pushed.
+      - name: Check the changelog has the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 -I scripts/changelog.py section "$TAG" > /dev/null
+
+      # Push to main only: did the previous push publish and sign every image?
+      # Only then is "unchanged since `before`" a license to re-tag. `sign`
+      # signs last, so a signature means the attestations are there too. The
+      # identity is main's, or a tag's: a release tag on that commit builds
+      # the images again and moves `sha-<before>` to them.
       - name: Is the previous main build complete?
         id: prev
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -152,23 +178,33 @@ jobs:
           IMAGE_BASE: ${{ env.REGISTRY }}/${{ github.repository_owner }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
+          IDENTITY: ^${{ github.server_url }}/${{ github.repository }}/\.github/workflows/image\.yml@refs/(heads/main|tags/v.+)$
         run: |
           set -euo pipefail
           ok=true
+          digests='{}'
           if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
              || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             echo "no usable previous commit: building all"
             ok=false
           else
+            cosign="$(scripts/sec/tools.sh cosign | tail -1)/cosign"
             echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin >/dev/null
             for img in scarab-server scarab-results-sidecar scarab-wsfetch scarab-credential-server; do
-              if ! docker buildx imagetools inspect "$IMAGE_BASE/$img:sha-$BEFORE" >/dev/null 2>&1; then
+              if ! digest=$(docker buildx imagetools inspect "$IMAGE_BASE/$img:sha-$BEFORE" --format '{{.Manifest.Digest}}' 2>/dev/null); then
                 echo "$img:sha-$BEFORE was never published: building all"
                 ok=false
+              elif ! "$cosign" verify "$IMAGE_BASE/$img@$digest" \
+                  --certificate-identity-regexp "$IDENTITY" \
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null; then
+                echo "$img@$digest (sha-$BEFORE) has no signature of this workflow: building all"
+                ok=false
               fi
+              digests=$(jq -c --arg img "$img" --arg digest "$digest" '.[$img] = $digest' <<< "$digests")
             done
           fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "digests=$digests" >> "$GITHUB_OUTPUT"
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -189,6 +225,7 @@ jobs:
           # ci:full on a PR: build every image, as an unfiltered run would.
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
           PREV_OK: ${{ steps.prev.outputs.ok == 'true' }}
+          PREV_DIGESTS: ${{ steps.prev.outputs.digests }}
           BEFORE: ${{ github.event.before }}
           SERVER: ${{ steps.filter.outputs.image_server }}
           SIDECAR: ${{ steps.filter.outputs.image_results_sidecar }}
@@ -196,7 +233,7 @@ jobs:
           CREDENTIAL_SERVER: ${{ steps.filter.outputs.image_credential_server }}
         run: |
           set -euo pipefail
-          retag='[]'
+          retag='{}'
           if { [ "$IS_PR" != "true" ] && [ "$PREV_OK" != "true" ]; } || [ "$FULL" = "true" ]; then
             images="$ALL"
           else
@@ -209,12 +246,11 @@ jobs:
                   "scarab-credential-server":$credential_server}
                  | to_entries[] | select(.value == "true") | .key ]')
             if [ "$IS_PR" != "true" ]; then
-              retag=$(jq -cn --argjson all "$ALL" --argjson built "$images" '$all - $built')
+              retag=$(jq -c --argjson built "$images" 'delpaths($built | map([.]))' <<< "$PREV_DIGESTS")
             fi
           fi
           echo "images=$images" >> "$GITHUB_OUTPUT"
           echo "retag=$retag" >> "$GITHUB_OUTPUT"
-          echo "retag_from=sha-$BEFORE" >> "$GITHUB_OUTPUT"
           echo "building: $images" >> "$GITHUB_STEP_SUMMARY"
           echo "re-tagging from sha-$BEFORE: $retag" >> "$GITHUB_STEP_SUMMARY"
 
@@ -326,9 +362,14 @@ jobs:
           retention-days: 1
 
   # Stitch each built image's per-arch digests into one multi-arch manifest list
-  # and apply the human tags (edge / sha-<sha> / semver / latest); point the same
-  # tags at `sha-<before>` for the images `changes` chose to re-tag. ONE job, not
-  # one per image: each of those ran ~20s and billed a whole minute.
+  # tagged `sha-<sha>`, and point the same tag at the digest `changes` chose for
+  # each image it re-tags. ONE job, not one per image: each of those ran ~20s and
+  # billed a whole minute.
+  #
+  # The list keeps the attestation manifests BuildKit pushed beside each
+  # per-arch image (`imagetools create` copies them), but nobody signed those:
+  # `sign` attests the list's own digest. From a single list `imagetools create`
+  # copies the bytes, so a re-tag keeps the digest; the job fails if it did not.
   merge:
     if: >-
       always() && github.event_name != 'pull_request' &&
@@ -340,6 +381,9 @@ jobs:
     permissions:
       contents: read # check out the repository
       packages: write # push to ghcr.io
+    outputs:
+      # {image: digest of its manifest list}, built and re-tagged ones.
+      digests: ${{ steps.create.outputs.digests }}
     steps:
       - name: Download the built digests
         if: needs.changes.outputs.images != '[]'
@@ -350,15 +394,213 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create + push the manifest lists
+        id: create
+        env:
+          BUILT: ${{ needs.changes.outputs.images }}
+          RETAG: ${{ needs.changes.outputs.retag }}
+          IMAGE_BASE: ${{ env.REGISTRY }}/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          digests='{}'
+          # create <image> <what the summary says> <source>...: sets $digest.
+          create() {
+            local img="$1" how="$2"
+            shift 2
+            docker buildx imagetools create --metadata-file /tmp/created.json \
+              -t "$IMAGE_BASE/$img:sha-$GITHUB_SHA" "$@"
+            digest=$(jq -er '."containerimage.descriptor".digest' /tmp/created.json)
+            digests=$(jq -c --arg img "$img" --arg digest "$digest" '.[$img] = $digest' <<< "$digests")
+            echo "**$img**: \`$IMAGE_BASE/$img:sha-$GITHUB_SHA\` \`$digest\` ($how)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          for img in $(jq -r '.[]' <<< "$BUILT"); do
+            mapfile -t sources < <(for f in /tmp/digests/digests-"$img"-[0-9]*/*; do
+              echo "$IMAGE_BASE/$img@sha256:$(basename "$f")"; done)
+            create "$img" "built, multi-arch" "${sources[@]}"
+          done
+          for img in $(jq -r 'keys[]' <<< "$RETAG"); do
+            want=$(jq -r --arg img "$img" '.[$img]' <<< "$RETAG")
+            create "$img" "unchanged, re-tagged" "$IMAGE_BASE/$img@$want"
+            if [ "$digest" != "$want" ]; then
+              echo "::error::re-tagging $img changed its digest from $want to $digest: the new one is not signed"
+              exit 1
+            fi
+          done
+          echo "digests=$digests" >> "$GITHUB_OUTPUT"
+
+  # An SBOM for each platform of each built image, and its known CVEs. Apart
+  # from `sign`, so that Syft and Trivy, which read whatever is in the image, run
+  # without an OIDC token or write access.
+  #
+  # On a tag a critical finding with a fix fails the job. The image can then be
+  # pulled by digest and as `sha-<sha>`, and no version, `latest`, chart or
+  # Release names it. On main it is a warning, which is the time to fix it.
+  scan:
+    needs: [changes, merge]
+    if: ${{ !cancelled() && needs.merge.result == 'success' && needs.changes.outputs.images != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the repository
+      packages: read # pull the image from ghcr.io
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+    env:
+      IMAGE: ${{ matrix.image }}
+      REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}@${{ fromJSON(needs.merge.outputs.digests)[matrix.image] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write the SBOMs
+        run: |
+          set -euo pipefail
+          syft="$(scripts/sec/tools.sh syft | tail -1)/syft"
+          mkdir -p sbom
+          for arch in amd64 arm64; do
+            out="sbom/$IMAGE-linux-$arch.cdx.json"
+            "$syft" scan -q "registry:$REF" --platform "linux/$arch" -o "cyclonedx-json=$out"
+            # The Rust images list their crates, or cargo-auditable did not run.
+            if [ "$IMAGE" != scarab-results-sidecar ]; then
+              jq -e 'any(.components[]; (.purl // "") | startswith("pkg:cargo/"))' "$out" > /dev/null \
+                || { echo "::error::$out lists no crate"; exit 1; }
+            fi
+          done
+          # The web UI is bundled JavaScript in the image, where Syft finds no
+          # package: its SBOM is the production half of the lockfile it was
+          # built from.
+          if [ "$IMAGE" = scarab-server ]; then
+            "$syft" scan -q file:ui/scarab-web-ui/package-lock.json --source-name scarab-web-ui \
+              -o cyclonedx-json=sbom/scarab-server-web-ui.cdx.json
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.image }}
+          path: sbom/*.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Scan for known CVEs
+        run: |
+          if scripts/sec/image_scan.sh "$REF"; then exit 0; fi
+          case "$GITHUB_REF" in
+            refs/tags/v*) echo "::error::$IMAGE has a critical finding with a fix, or was not scanned: no version tag, chart or Release is published"; exit 1 ;;
+            *) echo "::warning::$IMAGE has a critical finding with a fix, or was not scanned: a release would stop here" ;;
+          esac
+
+  # Attest and sign each built image, by digest. The attestations go to GitHub
+  # (`gh attestation verify`) and to the registry beside the image. The cosign
+  # signature is last: `changes` reads it as "this image has all of them".
+  sign:
+    needs: [changes, merge, scan]
+    if: ${{ !cancelled() && needs.scan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+      packages: write # push the signature and attestations to ghcr.io
+      id-token: write # the OIDC token Sigstore issues the certificate for
+      attestations: write # store the attestations on GitHub
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+    env:
+      NAME: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      DIGEST: ${{ fromJSON(needs.merge.outputs.digests)[matrix.image] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom-${{ matrix.image }}
+          path: sbom
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # create-storage-record is for repositories of an organization.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.NAME }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.NAME }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom/${{ matrix.image }}-linux-amd64.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.NAME }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom/${{ matrix.image }}-linux-arm64.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM (web UI)
+        if: matrix.image == 'scarab-server'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.NAME }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom/scarab-server-web-ui.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Sign
+        env:
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/image.yml@${{ github.ref }}
+        run: scripts/sec/cosign_sign.sh "$NAME@$DIGEST" "$IDENTITY"
+
+  # The tags people use: `edge` on main; the semver tags and `latest` on a
+  # release. Built and re-tagged images alike.
+  publish:
+    needs: [changes, merge, sign]
+    if: >-
+      !cancelled() && needs.merge.result == 'success' &&
+      (needs.sign.result == 'success' || needs.changes.outputs.images == '[]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write # push to ghcr.io
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       # One metadata run for every image: `img` is a placeholder stripped below,
-      # so each image gets exactly the tag set metadata-action computes.
+      # so each image gets exactly the tag set metadata-action computes. A
+      # dispatch on another branch computes none, and keeps its `sha-<sha>`.
       - name: Docker metadata (tags)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: img
           tags: |
-            type=sha,format=long
             type=edge,branch=main
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -371,50 +613,43 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create + push the manifest lists
+      - name: Tag the manifest lists
         env:
-          BUILT: ${{ needs.changes.outputs.images }}
-          RETAG: ${{ needs.changes.outputs.retag }}
-          RETAG_FROM: ${{ needs.changes.outputs.retag_from }}
+          DIGESTS: ${{ needs.merge.outputs.digests }}
           IMAGE_BASE: ${{ env.REGISTRY }}/${{ github.repository_owner }}
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           mapfile -t tags < <(jq -r '.tags[] | sub("^img:"; "")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          tag_args() { for t in "${tags[@]}"; do printf -- '-t\n%s\n' "$IMAGE_BASE/$1:$t"; done; }
-          for img in $(jq -r '.[]' <<< "$BUILT"); do
-            mapfile -t args < <(tag_args "$img")
-            mapfile -t sources < <(for f in /tmp/digests/digests-"$img"-[0-9]*/*; do
-              echo "$IMAGE_BASE/$img@sha256:$(basename "$f")"; done)
-            docker buildx imagetools create "${args[@]}" "${sources[@]}"
-            echo "**$img**: \`$IMAGE_BASE/$img:$VERSION\` (built, multi-arch)" >> "$GITHUB_STEP_SUMMARY"
-          done
-          for img in $(jq -r '.[]' <<< "$RETAG"); do
-            mapfile -t args < <(tag_args "$img")
-            docker buildx imagetools create "${args[@]}" "$IMAGE_BASE/$img:$RETAG_FROM"
-            echo "**$img**: \`$IMAGE_BASE/$img:$VERSION\` (unchanged, re-tagged from $RETAG_FROM)" >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#tags[@]} == 0 )); then echo "no tag besides sha-$GITHUB_SHA"; exit 0; fi
+          jq -r 'to_entries[] | "\(.key) \(.value)"' <<< "$DIGESTS" | while read -r img digest; do
+            args=()
+            for t in "${tags[@]}"; do args+=(-t "$IMAGE_BASE/$img:$t"); done
+            docker buildx imagetools create "${args[@]}" "$IMAGE_BASE/$img@$digest" < /dev/null
+            echo "**$img** \`$digest\`: ${tags[*]}" >> "$GITHUB_STEP_SUMMARY"
           done
 
   # The Helm chart. On a PR that touches it: lint + render, no push. On a `v*`
   # tag: the same, then package + push to oci://ghcr.io/<owner>/charts/scarab.
   #
-  # `needs: merge` on purpose — on a tag the chart is published only AFTER every
-  # image's multi-arch manifest exists, because the chart's default `image.tag`
+  # `needs: publish` on purpose — on a tag the chart is published only AFTER
+  # every image has the version tag, because the chart's default `image.tag`
   # is its appVersion (= the tag, enforced in `changes`). A chart that can be
   # pulled before its image can is a chart that installs an ImagePullBackOff.
-  # On a PR `merge` is skipped, hence the `always()` + explicit result checks.
+  # On a PR `publish` is skipped, hence the `always()` + explicit result checks.
   chart:
-    needs: [changes, merge]
+    needs: [changes, publish]
     if: >-
       always() && needs.changes.result == 'success' && (
         (github.event_name == 'pull_request' && needs.changes.outputs.chart == 'true') ||
-        (startsWith(github.ref, 'refs/tags/v') && needs.merge.result == 'success')
+        (startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # check out the repository
       packages: write # push to ghcr.io
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       CHART_DIR: deploy/helm/scarab
     steps:
@@ -456,6 +691,7 @@ jobs:
         run: scripts/chart_render_check.sh "$CHART_DIR"
 
       - name: Package + push to ghcr
+        id: push
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           REGISTRY_USER: ${{ github.actor }}
@@ -466,5 +702,49 @@ jobs:
           echo "$REGISTRY_TOKEN" | helm registry login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
           helm package "$CHART_DIR" -d /tmp/chart
           pkg=$(ls /tmp/chart/scarab-*.tgz)
-          helm push "$pkg" "oci://$REGISTRY/${OWNER,,}/charts"
-          echo "**chart**: \`oci://$REGISTRY/${OWNER,,}/charts/scarab\` version \`${GITHUB_REF_NAME#v}\`" >> "$GITHUB_STEP_SUMMARY"
+          # helm prints `Digest: sha256:…` for what it pushed, on stderr.
+          helm push "$pkg" "oci://$REGISTRY/${OWNER,,}/charts" 2>&1 | tee /tmp/push.log
+          digest=$(sed -n 's/^Digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\)$/\1/p' /tmp/push.log)
+          [ -n "$digest" ] || { echo "::error::helm push printed no digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "**chart**: \`oci://$REGISTRY/${OWNER,,}/charts/scarab\` version \`${GITHUB_REF_NAME#v}\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # A job of its own: the `chart` job also runs on pull requests, and only a job
+  # that signs gets `id-token: write`.
+  sign-chart:
+    needs: chart
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.chart.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+      packages: write # cosign pushes the signature to ghcr.io
+      id-token: write # the OIDC token Sigstore issues the certificate for
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign
+        env:
+          REF: ${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/scarab@${{ needs.chart.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/image.yml@${{ github.ref }}
+        run: scripts/sec/cosign_sign.sh "$REF" "$IDENTITY"
+
+  # Called from here and not started by the tag, so that it waits for the
+  # digests and the signatures: a workflow of its own cannot name them without
+  # polling for this one.
+  release:
+    needs: [changes, merge, sign, publish, chart, sign-chart]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.sign-chart.result == 'success' }}
+    permissions:
+      contents: write # create the Release and upload its assets
+    uses: $/.github/workflows/release.yml
+    with:
+      images: ${{ needs.merge.outputs.digests }}
+      chart: ${{ needs.chart.outputs.digest }}

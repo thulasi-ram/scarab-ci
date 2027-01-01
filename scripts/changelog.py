@@ -2,14 +2,16 @@
 """Read CHANGELOG.md for a release (cb31124).
 
     python3 -I scripts/changelog.py section <version>     # print the [<version>] section's body
-    python3 -I scripts/changelog.py notes <tag>           # the section plus the install lines
+    python3 -I scripts/changelog.py notes <tag> [<file>]  # the section plus the install lines and digests
     python3 -I scripts/changelog.py links [<version>...]  # check the Features entries link docs pages
 
 `section` prints what release.yml uses as the GitHub Release body: everything
 between `## [<version>]` and the next `## ` heading, without the heading. It
 exits 1 when the section is missing or empty. A leading `v` is dropped, so the
 tag name works too. `notes` is the GitHub Release text release.yml writes: the
-section, then how to install that version.
+section, then how to install that version, then the digests in <file>:
+`{"images": {"scarab-server": "sha256:…", …}, "chart": "sha256:…"}`, which
+image.yml writes. `just release` runs it before the images exist, without one.
 
 `links` checks every bullet under `### Features` in the Unreleased section and in
 each named version's section: a bullet must link a docs page that exists. A
@@ -20,6 +22,7 @@ ui/scarab-docs-ui/src/content/docs, an ADR under docs/adr, or CONTEXT.md; or a
 exits 1 when any bullet fails. Standard library only.
 """
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -41,6 +44,18 @@ Images (linux/amd64 + linux/arm64), all tagged `{v}`:
 The Argo CD and MCP plugins are released from github.com/scarab-ci/plugin-argocd and
 github.com/scarab-ci/plugin-mcp, the clone and build libraries from
 github.com/scarab-ci/source and github.com/scarab-ci/image.
+"""
+
+VERIFY = """
+## Digests
+
+| | Digest |
+|---|---|
+{rows}
+
+The images and the chart are signed, and each image has a build provenance and an SBOM for each platform;
+the SBOMs are also attached below. [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release)
+has the commands.
 """
 
 # The heading whose entries must link a docs page.
@@ -139,6 +154,17 @@ def check_bullet(root, bullet):
     return "; ".join(reasons)
 
 
+def verify_section(digests):
+    """The digest table of the Release text. Raises ValueError on a bad digest."""
+    registry = "ghcr.io/thulasi-ram/"
+    refs = {registry + name: digest for name, digest in digests["images"].items()}
+    refs[registry + "charts/scarab"] = digests["chart"]
+    for ref, digest in refs.items():
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError(f"{ref} has no digest: {digest!r}")
+    return VERIFY.format(rows="\n".join(f"| `{ref}` | `{digest}` |" for ref, digest in refs.items()))
+
+
 def main(argv, root=ROOT):
     if len(argv) < 2 or argv[1] not in ("section", "notes", "links"):
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
@@ -146,7 +172,7 @@ def main(argv, root=ROOT):
     text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     secs = sections(text)
     if argv[1] in ("section", "notes"):
-        if len(argv) != 3:
+        if len(argv) != 3 and not (argv[1] == "notes" and len(argv) == 4):
             print(f"usage: changelog.py {argv[1]} <version>", file=sys.stderr)
             return 2
         version = argv[2].removeprefix("v")
@@ -157,6 +183,8 @@ def main(argv, root=ROOT):
         print(body)
         if argv[1] == "notes":
             print(INSTALL.format(v=version), end="")
+            if len(argv) == 4:
+                print(verify_section(json.loads(Path(argv[3]).read_text(encoding="utf-8"))), end="")
         return 0
     names = ["Unreleased"] + [v.removeprefix("v") for v in argv[2:]]
     checked = failed = 0
