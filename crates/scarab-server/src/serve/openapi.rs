@@ -182,6 +182,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("/security/")
         || path.contains("/passkeys/")
         || path.contains("bindings")
+        || path.starts_with("/v1/all-orgs-roles")
         || path.contains("/principals")
         || path.contains("/members/")
         || path.ends_with("/members")

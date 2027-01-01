@@ -238,7 +238,7 @@
     "/v1/all-orgs-roles/{id}": {
       "put": {
         "tags": [
-          "api::auth::all_orgs"
+          "Auth & Identity"
         ],
         "summary": "Give a person a role on all orgs",
         "operationId": "put_all_orgs_role",
@@ -304,7 +304,7 @@
       },
       "delete": {
         "tags": [
-          "api::auth::all_orgs"
+          "Auth & Identity"
         ],
         "summary": "Take a person's role on all orgs",
         "operationId": "delete_all_orgs_role",
