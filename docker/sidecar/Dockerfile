@@ -3,7 +3,7 @@
 # endpoint on shutdown. Runs as a NATIVE sidecar next to every step Pod when
 # results egress is enabled — pinned by digest, versioned with the server.
 # Minimal on purpose: sh + curl + jq; non-root per the ADR-0039 baseline.
-FROM alpine:3.21
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 
 RUN apk add --no-cache curl jq \
     && adduser -D -u 65532 scarab
