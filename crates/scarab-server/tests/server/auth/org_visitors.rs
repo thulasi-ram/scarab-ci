@@ -42,6 +42,11 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with(|st| st).await
+}
+
+/// [`world`], with what `extra` sets on the server.
+async fn world_with(extra: impl FnOnce(AppState) -> AppState) -> World {
     let f = forge().await;
     let db = Arc::new(InMemoryDb::new());
     for c in [
@@ -68,7 +73,7 @@ async fn world() -> World {
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    let app = router(
+    let app = router(extra(
         AppState::new(db.clone(), clock.clone(), logs)
             .with_public_url("https://scarab.example.com")
             .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
@@ -77,7 +82,7 @@ async fn world() -> World {
             .with_identities(identities.clone())
             .with_forge_connections(db.clone())
             .with_api_tokens(Arc::new(InMemoryApiTokens::new())),
-    );
+    ));
     World {
         f,
         app,
@@ -286,6 +291,24 @@ async fn an_org_the_server_does_not_know_records_nothing() {
     assert!(w.recorded("initech").await.is_empty());
     assert!(w.recorded("ACME").await.is_empty());
     assert!(w.recorded("acme").await.is_empty());
+}
+
+/// On a server where reading needs a role, Ada opens acme and one of its
+/// repositories and is refused: acme's admin sees her and can give her one.
+/// Kills: a visit recorded only when it was let in, which leaves the list
+/// empty where it is needed most.
+#[tokio::test]
+async fn a_person_who_is_refused_is_listed() {
+    use scarab_server::config::SignInReads;
+    let w = world_with(|st| st.with_sign_in_reads(SignInReads::Roles)).await;
+    let (boss, _) = w.signs_in(1, "boss").await;
+    let (ada_session, ada) = w.signs_in(11, "ada").await;
+    for org in ["acme", "initech"] {
+        let uri = format!("/v1/repos/{org}/widgets/runs");
+        assert_eq!(w.opens(&ada_session, &uri).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(w.visitor_ids(&boss, "acme").await, vec![ada]);
+    assert!(w.recorded("initech").await.is_empty(), "no org of ours");
 }
 
 /// Only an org admin reads the list: a role-less person and a Member get 403.

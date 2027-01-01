@@ -1461,7 +1461,7 @@ fn route_table_equals_the_openapi_spec() {
 }
 
 /// A concrete URI for a route pattern: every `{param}` gets a sample value.
-fn concrete(path: &str) -> String {
+pub(in crate::auth) fn concrete(path: &str) -> String {
     path.split('/')
         .map(|seg| match seg {
             "{org}" => "acme".to_string(),

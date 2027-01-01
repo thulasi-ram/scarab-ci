@@ -9,4 +9,4 @@ mod redteam;
 mod redteam2;
 mod requests;
 mod revocation;
-mod routes;
+pub(super) mod routes;
