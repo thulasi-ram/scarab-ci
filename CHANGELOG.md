@@ -20,11 +20,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
+- **On a new install, signing in gives no role.** A person who signs in can read nothing until somebody gives them a role. An install
+  where people have signed in keeps what it has: everyone who signs in reads every org. For an install anyone may look around in, set
+  `scarab.oauth.signInReads: everyone`.
 - **Minting an API token needs `used_by`.** A request to `POST /v1/me/tokens` or `POST /v1/orgs/{org}/tokens` says who uses the
   token: `"used_by": "me"`, or `"agent"` for an agent or a service that acts for you. Without it the answer is 400. Change scripts
   that mint tokens when every server runs this release: 0.36 refuses the field. Tokens that exist keep working as they are.
-- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0188_revert.sql`,
-  `0187_revert.sql` and `0186_revert.sql` in this order. The last one deletes the service accounts, and revokes
+- **To roll back to 0.36**, scale the servers to zero, back up the database and run `rollback/0190_revert.sql`,
+  `0189_revert.sql`, `0188_revert.sql`, `0187_revert.sql` and `0186_revert.sql` in this order. The last one deletes the service accounts, and revokes
   their tokens and the API tokens made for an agent. During a rolling upgrade, a server of 0.36 refuses both kinds of token. Create
   the first service account when every server runs this release.
 - **The first start builds two indexes on the table of Runs.** Runs can be written while that goes on, and a server is not ready
@@ -32,8 +35,18 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A login provider with the id `service` stops the server at startup**, as does an entry of `SCARAB_OAUTH_OWNERS` that starts with
   `service:`. Service accounts use that name.
 
+### Security
+
+- **Reading can need a role.** `scarab.oauth.signInReads: roles` ends the Reader role that signing in gave on every org. The server stores
+  it, so it stays when the line is lost from your values, and records it in the install-wide security log. Before you set it, give roles to
+  the people who should keep reading.
+  [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
+
 ### Features
 
+- **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
+  page under Members. It covers orgs added later, and its holder is not an approver through it.
+  [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
 - **Service accounts.** An agent that a whole team asks, or a service such as a monitor, gets a name, a role and tokens of its own, and no
   longer uses a person's. An org admin creates it, and it goes on working when a person leaves. In this release it can only read.
   `GET /v1/orgs/{org}/tokens` lists its tokens too, with the kind `service`.
