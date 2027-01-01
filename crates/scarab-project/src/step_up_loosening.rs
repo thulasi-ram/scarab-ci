@@ -13,7 +13,7 @@ use scarab_identity::names_a_group;
 
 use crate::{
     glob_match, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ReplaceWaitingRuns,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ReplaceWaitingRuns, SelfApproval,
 };
 
 /// One way a governance write loosens an Environment, in words a human
@@ -176,7 +176,7 @@ fn covered(old: &[String], pattern: &str) -> bool {
 ///   count set where there was none. Switching between adding a gate and
 ///   refusing the Run is never one: both keep the authority behind an
 ///   approval. Letting a newer Run replace waiting Runs (ADR-0092 §3) is
-///   one.
+///   one, and so is letting whoever asked for a Run approve it (ADR 0112 §1).
 fn protection_loosenings(old_list: &Judged, new_list: &Judged) -> Vec<Loosening> {
     let (old, new) = (&old_list.rules, &new_list.rules);
     let mut out: Vec<Loosening> = old_list
@@ -241,6 +241,11 @@ fn approval_gate_loosenings(old: &Judged, new: &Judged) -> Vec<Loosening> {
     {
         out.push(Loosening::new(
             "lets a newer Run replace Runs that have not started deploying",
+        ));
+    }
+    if o.self_approval == SelfApproval::Refuse && n.self_approval == SelfApproval::Allow {
+        out.push(Loosening::new(
+            "lets the person who started a Run approve it",
         ));
     }
     out
@@ -405,6 +410,20 @@ mod tests {
         );
         assert!(added(rules(&["a"], None), rules(&["a", "b"], None)).is_empty());
         assert!(added(rules(&["a", "b"], Some(1)), rules(&["a", "b"], Some(2))).is_empty());
+    }
+
+    /// Kills: a maintainer who turns the rule off without a passkey or an
+    /// Admin, and one asked for a passkey to turn it on.
+    #[test]
+    fn letting_the_starter_approve_again_loosens() {
+        let allow = rules(&["a"], None);
+        let mut refuse = allow.clone();
+        refuse.approval_gate.self_approval = SelfApproval::Refuse;
+        assert_eq!(
+            judged(&refuse, &allow, str::to_string),
+            vec!["lets the person who started a Run approve it"]
+        );
+        assert!(judged(&allow, &refuse, str::to_string).is_empty());
     }
 
     /// How replacing `old` with `new` loosens, with `shown` naming an entry.

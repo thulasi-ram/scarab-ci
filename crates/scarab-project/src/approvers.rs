@@ -9,12 +9,16 @@
 //! "Has approvers" is asked of the entries, never of the people: an empty
 //! group holds the gate, and is never read as "no approvers", which would let
 //! anyone with write approve.
+//!
+//! Where the Environment refuses self-approval (ADR 0112), whoever asked for
+//! the Run ([`AskedBy`]) is taken out of the count here, so the approve route,
+//! the lists of waiting gates, the wait timer's release and a launch agree.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_identity::names_a_group;
 
-use crate::EffectiveProtection;
+use crate::{AskedBy, EffectiveProtection};
 
 /// A member group as an approver entry: what it is called, and whose approval
 /// meets it. An empty `people` is met by nobody.
@@ -49,6 +53,9 @@ pub enum NoLongerMet {
     /// They would do if each group were as it was last read, and that is too
     /// long ago: why each one is not known ([`UnreadGroup::why`]).
     Unread(Vec<String>),
+    /// They would do if the approval of whoever asked for the Run counted:
+    /// what is missing without it.
+    Asked(Vec<String>),
 }
 
 /// An Environment's effective rules for one Project, with the people of each
@@ -57,6 +64,9 @@ pub enum NoLongerMet {
 pub struct ApproverRules {
     rules: EffectiveProtection,
     groups: BTreeMap<String, ApproverGroup>,
+    /// Who asked for the Run, where their approval does not count; `None`
+    /// where it does.
+    asked: Option<AskedBy>,
 }
 
 /// What a deploy from a ref needs of an Environment's rules
@@ -65,6 +75,10 @@ pub struct ApproverRules {
 pub enum DeployNeeds {
     /// Another ref: this one is not allowed, and there are no approvers.
     AllowedRef,
+    /// No approval of its own: there are no approvers. But the Environment
+    /// refuses self-approval, so a gate in front of the deploy must have been
+    /// approved by somebody who did not ask for it.
+    NotTheirOwn,
     /// An approval, and an allowed ref.
     Approval {
         ref_allowed: bool,
@@ -83,6 +97,20 @@ pub struct ApprovalProgress {
     pub needed: usize,
 }
 
+/// Whose approval of a gate does not count, as a page says it
+/// ([`ApproverRules::left_out`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The people who asked for the Run, as they are shown.
+    pub people: Vec<String>,
+    /// Whoever reads the page is one of them.
+    pub viewer: bool,
+    /// Somebody else asked too, and it is not known who.
+    pub starter_unknown: bool,
+    /// Everyone else on the approver list together is not enough.
+    pub nobody_left: bool,
+}
+
 /// An approval gate's release, from [`ApproverRules::release`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -98,12 +126,114 @@ pub struct Release {
 impl ApproverRules {
     /// `rules`, whose approvers name people by id, with the people of each
     /// group they name, by group id. A group `groups` lacks has no people.
+    ///
+    /// Where `rules` refuse self-approval, who asked is unknown until
+    /// [`asked_by`](Self::asked_by) says: a caller that forgets it asks for two
+    /// people and never lets one release their own Run.
     pub fn new(mut rules: EffectiveProtection, groups: BTreeMap<String, ApproverGroup>) -> Self {
         for list in [&mut rules.baseline_approvers, &mut rules.overlay_approvers] {
             let mut seen = BTreeSet::new();
             list.retain(|e| seen.insert(e.clone()));
         }
-        Self { rules, groups }
+        let asked = rules.refuses_self_approval().then(AskedBy::unknown);
+        Self {
+            rules,
+            groups,
+            asked,
+        }
+    }
+
+    /// These rules for a gate or a launch that `asked` asked for. The same
+    /// rules where self-approval is allowed.
+    pub fn asked_by(mut self, asked: AskedBy) -> Self {
+        self.asked = self.asked.map(|_| asked);
+        self
+    }
+
+    /// Whether the approval of whoever asked for the Run does not count.
+    pub fn refuses_self_approval(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// What a page says to `viewer` (an id) of the approvals that do not
+    /// count; `None` where self-approval is allowed.
+    pub fn left_out(&self, viewer: &str) -> Option<LeftOut> {
+        let asked = self.asked.as_ref()?;
+        Some(LeftOut {
+            people: asked.people.iter().map(|p| p.shown.clone()).collect(),
+            viewer: asked.includes(viewer),
+            starter_unknown: asked.unknown,
+            nobody_left: self.nobody_left(),
+        })
+    }
+
+    /// These rules as if self-approval were allowed.
+    pub fn whoever_asked(&self) -> Self {
+        Self {
+            asked: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether `who`'s approval is left out because they asked for the Run,
+    /// and would count otherwise: they are on a list or in a group of one, or
+    /// there are no approvers, so anyone may approve.
+    pub fn leaves_out(&self, who: &str) -> bool {
+        self.asked_for_it(who)
+            && (!self.has_approvers()
+                || self.rules.approvers.iter().any(|e| {
+                    e == who || self.groups.get(e).is_some_and(|g| g.people.contains(who))
+                }))
+    }
+
+    /// Whether the gate waits for somebody who is not on the list: everyone on
+    /// it together is not enough, and would be if it did not matter who asked.
+    pub fn nobody_left(&self) -> bool {
+        if self.asked.is_none() || !self.has_approvers() {
+            return false;
+        }
+        let everyone = self.everyone_listed();
+        !self.approval_violations(&everyone).is_empty()
+            && self
+                .whoever_asked()
+                .approval_violations(&everyone)
+                .is_empty()
+    }
+
+    /// The people on the lists and in their groups.
+    fn everyone_listed(&self) -> Vec<String> {
+        let groups = self
+            .rules
+            .approvers
+            .iter()
+            .filter_map(|e| self.groups.get(e));
+        let people = self.rules.approvers.iter().filter(|e| !names_a_group(e));
+        people
+            .chain(groups.flat_map(|g| &g.people))
+            .cloned()
+            .collect()
+    }
+
+    fn asked_for_it(&self, who: &str) -> bool {
+        self.asked.as_ref().is_some_and(|a| a.includes(who))
+    }
+
+    /// The entries of `list` but for the people who asked for the Run.
+    fn others<'a>(&'a self, list: &'a [String]) -> impl Iterator<Item = &'a String> + 'a {
+        list.iter().filter(|e| !self.asked_for_it(e))
+    }
+
+    /// The lists that name only people who asked for the Run, by whose they
+    /// are. Nobody can meet such a list, and it is never read as an empty one,
+    /// which would need no approval.
+    fn emptied(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [
+            ("the Environment", &self.rules.baseline_approvers),
+            ("the repository", &self.rules.overlay_approvers),
+        ]
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty() && self.others(list).next().is_none())
+        .map(|(whose, _)| whose)
     }
 
     /// Whether a deploy needs anyone's approval. Asked of the entries, never
@@ -114,7 +244,7 @@ impl ApproverRules {
 
     /// What a deploy from `git_ref` needs before it may use the
     /// Environment's authority; `None` when it needs nothing: the ref is
-    /// allowed and there are no approvers.
+    /// allowed, there are no approvers, and whoever asked may approve.
     pub fn deploy_needs(&self, git_ref: &str) -> Option<DeployNeeds> {
         let ref_allowed = self.rules.ref_allowed(git_ref);
         if self.has_approvers() {
@@ -124,7 +254,11 @@ impl ApproverRules {
                 max_age_s: self.rules.approval_gate.max_approval_age_s,
             });
         }
-        (!ref_allowed).then_some(DeployNeeds::AllowedRef)
+        if !ref_allowed {
+            return Some(DeployNeeds::AllowedRef);
+        }
+        self.refuses_self_approval()
+            .then_some(DeployNeeds::NotTheirOwn)
     }
 
     /// How long a gate waits after its wait began, in seconds.
@@ -183,16 +317,23 @@ impl ApproverRules {
     }
 
     /// Whether approvals that met these rules once still do, now that a
-    /// group's members may have changed (ADR-0098 §5). Rules that name only people have no members to change, so
-    /// they always hold here; a changed list is
+    /// group's members may have changed (ADR-0098 §5), or somebody who approved
+    /// has asked for the Run since (ADR 0112 §3). Rules that name only people
+    /// have no members to change, so they always hold here where self-approval
+    /// is allowed; a changed list is
     /// [`approver_set`](EffectiveProtection::approver_set)'s to find.
     pub fn still_met(&self, approvals: &[String]) -> Result<(), NoLongerMet> {
-        if !self.names_a_group() {
+        if !self.names_a_group() && self.asked.is_none() {
             return Ok(());
         }
         let violations = self.approval_violations(approvals);
         if violations.is_empty() {
             return Ok(());
+        }
+        // A list of people holds but for who asked, whatever else the
+        // approvals lack.
+        if !self.names_a_group() {
+            return Err(NoLongerMet::Asked(violations));
         }
         let why: Vec<String> = self.unread().map(str::to_string).collect();
         if !why.is_empty()
@@ -202,6 +343,10 @@ impl ApproverRules {
                 .is_empty()
         {
             return Err(NoLongerMet::Unread(why));
+        }
+        let whoever = self.whoever_asked();
+        if self.asked.is_some() && whoever.approval_violations(approvals).is_empty() {
+            return Err(NoLongerMet::Asked(violations));
         }
         Err(NoLongerMet::Members(violations))
     }
@@ -262,8 +407,11 @@ impl ApproverRules {
     }
 
     /// Whether `who`'s approval meets `entry`: they are the person it names,
-    /// or a member of the group.
+    /// or a member of the group. Nobody who asked for the Run meets any.
     fn meets(&self, entry: &str, who: &str) -> bool {
+        if self.asked_for_it(who) {
+            return false;
+        }
         if names_a_group(entry) {
             self.groups
                 .get(entry)
@@ -281,31 +429,100 @@ impl ApproverRules {
     /// `required_approvals`, every entry must be met, and one person may meet
     /// several. With `n`, `n` different people from the baseline's entries
     /// together must approve, and every overlay entry must be met as well.
+    /// Where self-approval is refused, the people who asked for the Run are on
+    /// no list, and for an unknown one two different people must approve.
     pub fn approval_violations(&self, approvals: &[String]) -> Vec<String> {
         let unmet = |entries: &[String]| -> Vec<String> {
-            entries
-                .iter()
+            self.others(entries)
                 .filter(|e| !self.met(e, approvals))
                 .map(|e| self.missing(e))
                 .collect()
         };
-        let Some(need) = self.baseline_need() else {
-            return unmet(&self.rules.approvers);
+        let mut violations = match self.baseline_need() {
+            None => unmet(&self.rules.approvers),
+            Some(need) => {
+                let mut violations = unmet(&self.rules.overlay_approvers);
+                let have = self.baseline_people_among(approvals);
+                if have < need {
+                    violations.push(format!(
+                        "needs {need} approval(s) from {}; has {have}",
+                        self.others(&self.rules.baseline_approvers)
+                            .map(|e| self.shown(e))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                violations
+            }
         };
-        let mut violations = unmet(&self.rules.overlay_approvers);
-        let have = self.baseline_people_among(approvals);
-        if have < need {
-            violations.push(format!(
-                "needs {need} approval(s) from {}; has {have}",
-                self.rules
-                    .baseline_approvers
-                    .iter()
-                    .map(|e| self.shown(e))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+        if let Some(asked) = &self.asked {
+            self.asked_violations(asked, approvals, &mut violations);
         }
         violations
+    }
+
+    /// What the approvals lack because of who `asked`, and, while anything is
+    /// missing, whose approval is left out.
+    fn asked_violations(&self, asked: &AskedBy, approvals: &[String], out: &mut Vec<String>) {
+        out.extend(
+            self.emptied()
+                .map(|whose| format!("no other approver is on the list of {whose}")),
+        );
+        let have = self.people_among(approvals);
+        if have < self.least_people() {
+            out.push(if asked.unknown {
+                format!(
+                    "Scarab does not know who started this Run, so 2 different people must \
+                     approve; has {have}"
+                )
+            } else {
+                "needs an approval from somebody who did not ask for this Run".to_string()
+            });
+            let listed = self.people_among(&self.everyone_listed());
+            if self.has_approvers()
+                && listed < self.least_people()
+                && self.unread().next().is_none()
+            {
+                out.push(format!(
+                    "the approver list has {listed} who can approve it: an admin must add another"
+                ));
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        let left_out = asked
+            .people
+            .iter()
+            .filter(|p| p.ids.iter().any(|id| self.leaves_out(id)));
+        out.extend(left_out.map(|p| {
+            format!(
+                "the approval of `{}` does not count: they started or reran this Run",
+                p.shown
+            )
+        }));
+    }
+
+    /// How many different people must approve because of who asked, whatever
+    /// the lists say: two when nobody knows who did. With no approvers the
+    /// lists ask for nobody, so one other person must.
+    fn least_people(&self) -> usize {
+        match &self.asked {
+            Some(a) if a.unknown => 2,
+            Some(_) if !self.has_approvers() => 1,
+            _ => 0,
+        }
+    }
+
+    /// How many different people's approvals count: on any entry, or, with no
+    /// approvers, of anyone who did not ask for the Run.
+    fn people_among(&self, approvals: &[String]) -> usize {
+        let counts = |a: &&String| match self.has_approvers() {
+            true => self.rules.approvers.iter().any(|e| self.meets(e, a)),
+            false => !self.asked_for_it(a),
+        };
+        let people: BTreeSet<&String> = approvals.iter().filter(counts).collect();
+        people.len()
     }
 
     fn missing(&self, entry: &str) -> String {
@@ -335,14 +552,15 @@ impl ApproverRules {
     /// every entry must be met. A count above the number of entries is capped
     /// at it when they are all people (a merge of two people can shorten the
     /// list). With a group the list's length says nothing about how many
-    /// people there are, so the count stands.
+    /// people there are, so the count stands. People who asked for the Run are
+    /// not among them.
     fn baseline_need(&self) -> Option<usize> {
         let n = self.rules.approval_gate.required_approvals? as usize;
         let baseline = &self.rules.baseline_approvers;
         Some(if baseline.iter().any(|e| names_a_group(e)) {
             n
         } else {
-            n.min(baseline.len())
+            n.min(self.others(baseline).count())
         })
     }
 
@@ -366,17 +584,21 @@ impl ApproverRules {
     /// also a baseline one counts toward both.
     fn remaining(&self, approvals: &[String]) -> usize {
         let unmet = |e: &&String| !self.met(e, approvals);
-        let Some(need) = self.baseline_need() else {
-            return self.rules.approvers.iter().filter(unmet).count();
+        let listed = match self.baseline_need() {
+            None => self.others(&self.rules.approvers).filter(unmet).count(),
+            Some(need) => {
+                let overlay = &self.rules.overlay_approvers;
+                let shared = self
+                    .others(overlay)
+                    .filter(unmet)
+                    .filter(|e| self.rules.baseline_approvers.contains(e))
+                    .count();
+                self.others(overlay).filter(unmet).count()
+                    + need.saturating_sub(self.baseline_people_among(approvals) + shared)
+            }
         };
-        let overlay = &self.rules.overlay_approvers;
-        let shared = overlay
-            .iter()
-            .filter(unmet)
-            .filter(|e| self.rules.baseline_approvers.contains(e))
-            .count();
-        overlay.iter().filter(unmet).count()
-            + need.saturating_sub(self.baseline_people_among(approvals) + shared)
+        let people = self.least_people();
+        (listed + self.emptied().count()).max(people.saturating_sub(self.people_among(approvals)))
     }
 }
 
@@ -490,6 +712,113 @@ mod tests {
         );
     }
 
+    fn asked(people: &[&str], unknown: bool) -> AskedBy {
+        AskedBy {
+            people: people
+                .iter()
+                .map(|p| crate::Asker {
+                    ids: [p.to_string()].into(),
+                    shown: p.to_string(),
+                })
+                .collect(),
+            unknown,
+        }
+    }
+
+    /// `r` where the Environment refuses self-approval.
+    fn refusing(r: ApproverRules) -> ApproverRules {
+        let mut rules = r.rules;
+        rules.approval_gate.self_approval = crate::SelfApproval::Refuse;
+        ApproverRules::new(rules, r.groups)
+    }
+
+    /// Who releases a Run that `asked` asked for, by rule (ADR 0112 §1).
+    /// Kills: an asker counted, alone or through a group; a list that names
+    /// only askers read as one that needs nobody; an unknown starter who
+    /// releases their own Run where one approval is enough; an Environment with
+    /// no approvers that lets the starter release it (F6).
+    #[test]
+    fn whoever_asked_for_the_run_is_not_counted() {
+        let p = ["bob", "cid"];
+        let three = || rules(&["amy", "bob", "cid"], Some(2), &[], &[], &[]);
+        let every = || rules(&["amy", "bob", "cid"], None, &[], &[], &[]);
+        let one = || rules(&["amy", "bob"], Some(1), &[], &[], &[]);
+        let sole = || rules(&["amy"], None, &[], &[], &[]);
+        let group = || rules(&[PLATFORM], None, &[], &p, &[]);
+        let count = || rules(&["amy", PLATFORM], Some(2), &[], &p, &[]);
+        let overlay = || rules(&["bob"], None, &["amy"], &[], &[]);
+        let nobody_listed = || rules(&[], None, &[], &[], &[]);
+        #[rustfmt::skip]
+        let cases = [
+            ("2 of 3", three(), asked(&["amy"], false), vec!["bob cid"], vec!["bob", "amy bob"]),
+            ("2 of 3, two asked", three(), asked(&["amy", "bob"], false), vec!["cid"], vec!["amy bob", ""]),
+            ("2 of 3, all asked", three(), asked(&["amy", "bob", "cid"], false), vec![], vec!["", "amy bob cid"]),
+            ("2 of 3, a schedule", three(), asked(&[], false), vec!["amy bob"], vec!["amy"]),
+            ("every one", every(), asked(&["amy"], false), vec!["bob cid"], vec!["bob", "amy bob"]),
+            ("every one, somebody off the list asked", every(), asked(&["zed"], false), vec!["amy bob cid"], vec!["bob cid"]),
+            ("the sole approver", sole(), asked(&["amy"], false), vec![], vec!["", "amy", "amy bob"]),
+            ("the sole approver, unknown", sole(), asked(&[], true), vec![], vec!["amy", "amy zed"]),
+            ("1 of 2, a schedule", one(), asked(&[], false), vec!["amy", "bob"], vec!["", "zed"]),
+            ("1 of 2, unknown", one(), asked(&[], true), vec!["amy bob"], vec!["amy", "bob", "amy zed"]),
+            ("2 of 3, unknown and a Rerun", three(), asked(&["amy"], true), vec!["bob cid"], vec!["amy bob"]),
+            ("a group", group(), asked(&["bob"], false), vec!["cid"], vec!["bob"]),
+            ("a group, all asked", group(), asked(&["bob", "cid"], false), vec![], vec!["bob cid"]),
+            ("a group, unknown", group(), asked(&[], true), vec!["bob cid"], vec!["bob", "bob zed"]),
+            ("2 of a person and a group", count(), asked(&["amy"], false), vec!["bob cid"], vec!["amy bob"]),
+            ("the repository's own approver", overlay(), asked(&["amy"], false), vec![], vec!["bob", "amy bob"]),
+            ("no approvers", nobody_listed(), asked(&["amy"], false), vec!["bob", "zed"], vec!["", "amy"]),
+            ("no approvers, a schedule", nobody_listed(), asked(&[], false), vec!["amy"], vec![""]),
+            ("no approvers, unknown", nobody_listed(), asked(&[], true), vec!["amy bob"], vec!["amy"]),
+        ];
+        for (what, allowed, asked, release, hold) in cases {
+            let given =
+                |who: &str| -> Vec<String> { who.split_whitespace().map(String::from).collect() };
+            // With `allow`, who asked changes nothing.
+            let plain = allowed.clone().asked_by(asked.clone());
+            assert!(!plain.refuses_self_approval(), "{what}");
+            let r = refusing(allowed).asked_by(asked);
+            for who in &release {
+                let r = r.release("refs/heads/main", &given(who), 0);
+                assert!(r.is_ok(), "{what}: `{who}` releases: {r:?}");
+            }
+            for who in &hold {
+                let (now, later) = (
+                    r.release("refs/heads/main", &given(who), 0).is_ok(),
+                    r.still_met(&given(who)).is_ok(),
+                );
+                assert!(!now && !later, "{what}: `{who}` does not ({now}, {later})");
+            }
+        }
+    }
+
+    /// Kills: a gate nobody can release that does not say so, or names
+    /// nobody; a caller that never said who asked and gets the plain rule.
+    #[test]
+    fn a_gate_with_no_approver_left_says_who_asked() {
+        let sole = refusing(rules(&["amy"], None, &[], &[], &[]));
+        let by_amy = sole.clone().asked_by(asked(&["amy"], false));
+        assert!(by_amy.nobody_left() && by_amy.leaves_out("amy"));
+        assert_eq!(
+            by_amy.approval_violations(&strings(&["amy"])),
+            vec![
+                "no other approver is on the list of the Environment".to_string(),
+                "the approval of `amy` does not count: they started or reran this Run".to_string(),
+            ]
+        );
+        let unknown = sole.approval_violations(&strings(&["amy"]));
+        assert_eq!(
+            unknown,
+            vec![
+                "Scarab does not know who started this Run, so 2 different people must approve; \
+                 has 1"
+                    .to_string(),
+                "the approver list has 1 who can approve it: an admin must add another".to_string(),
+            ]
+        );
+        let two = refusing(rules(&["amy", "bob"], None, &[], &[], &[]));
+        assert!(!two.asked_by(asked(&["amy"], false)).nobody_left());
+    }
+
     /// Approvals that met the rules hold until a group loses the person; a
     /// list of people is never judged again here.
     #[test]
@@ -528,7 +857,9 @@ mod tests {
     /// Every rule over three people, two groups and an overlay, against every
     /// set of approvals: the progress shown reaches what is needed exactly
     /// when nothing is missing, and one more approval never moves it back.
-    /// With people only, each answer is the one from before groups.
+    /// With people only, each answer is the one from before groups. The same
+    /// where self-approval is refused, whoever asked: and there nobody who
+    /// asked releases it alone.
     #[test]
     fn progress_agrees_with_what_is_missing_for_every_small_rule() {
         let entries = ["amy", "bob", PLATFORM, RELEASE];
@@ -541,37 +872,56 @@ mod tests {
                 .collect()
         };
         let mut checked = 0;
-        for b in 0..16 {
-            for o in 0..16 {
-                for n in [None, Some(1), Some(2), Some(3)] {
-                    let (baseline, overlay) = (subset(&entries, b), subset(&entries, o));
-                    let r = rules(&baseline, n, &overlay, &["bob", "cid"], &["cid"]);
-                    if !r.has_approvers() {
-                        continue;
-                    }
-                    let needed = r.remaining(&[]);
-                    for a in 0..16 {
-                        let approvals = strings(&subset(&people, a));
-                        let left = r.remaining(&approvals);
-                        let case = format!("{baseline:?} n={n:?} + {overlay:?}, {approvals:?}");
-                        assert!(left <= needed, "{case}");
-                        assert_eq!(
-                            left == 0,
-                            r.approval_violations(&approvals).is_empty(),
-                            "{case}"
-                        );
-                        for who in people {
-                            let mut more = approvals.clone();
-                            more.push(who.into());
-                            assert!(r.remaining(&more) <= left, "{case} then {who}");
+        let asks = [
+            None,
+            Some(asked(&[], false)),
+            Some(asked(&["amy"], false)),
+            Some(asked(&["amy", "cid"], false)),
+            Some(asked(&[], true)),
+            Some(asked(&["bob"], true)),
+        ];
+        for (b, o, who_asked) in
+            (0..16 * 16 * asks.len()).map(|i| (i % 16, i / 16 % 16, &asks[i / 256]))
+        {
+            for n in [None, Some(1), Some(2), Some(3)] {
+                let (baseline, overlay) = (subset(&entries, b), subset(&entries, o));
+                let mut r = rules(&baseline, n, &overlay, &["bob", "cid"], &["cid"]);
+                if let Some(asked) = who_asked {
+                    r = refusing(r).asked_by(asked.clone());
+                } else if !r.has_approvers() {
+                    continue;
+                }
+                let needed = r.remaining(&[]);
+                for a in 0..16 {
+                    let approvals = strings(&subset(&people, a));
+                    let left = r.remaining(&approvals);
+                    let case =
+                        format!("{baseline:?} n={n:?} + {overlay:?}, {approvals:?}, {who_asked:?}");
+                    // Nobody releases what they asked for, and an unknown
+                    // starter is not enough on their own.
+                    if let Some(asked) = who_asked {
+                        let others = approvals.iter().filter(|a| !asked.includes(a)).count();
+                        if left == 0 {
+                            assert!(others > usize::from(asked.unknown), "{case}");
                         }
-                        if !r.names_a_group() {
-                            let before = before_groups(&r.rules, &approvals);
-                            assert_eq!(r.approval_violations(&approvals), before.0, "{case}");
-                            assert_eq!((needed - left, needed), before.1, "{case}");
-                        }
-                        checked += 1;
                     }
+                    assert!(left <= needed, "{case}");
+                    assert_eq!(
+                        left == 0,
+                        r.approval_violations(&approvals).is_empty(),
+                        "{case}"
+                    );
+                    for who in people {
+                        let mut more = approvals.clone();
+                        more.push(who.into());
+                        assert!(r.remaining(&more) <= left, "{case} then {who}");
+                    }
+                    if !r.names_a_group() && who_asked.is_none() {
+                        let before = before_groups(&r.rules, &approvals);
+                        assert_eq!(r.approval_violations(&approvals), before.0, "{case}");
+                        assert_eq!((needed - left, needed), before.1, "{case}");
+                    }
+                    checked += 1;
                 }
             }
         }
