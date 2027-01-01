@@ -117,6 +117,9 @@ const SHOTS = [
         buffer: Buffer.from("# 0.8.2\n\n".repeat(200)),
       });
       await page.getByRole("textbox", { name: "version" }).fill("0.8.2");
+      // The clicks may have scrolled the page, and the pointer lights a button.
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => window.scrollTo(0, 0));
     },
   },
   {
