@@ -8,9 +8,9 @@
 //! A member nobody has signed in as gets no row; someone who left the org
 //! loses theirs without waiting for their next sign-in, and what a forge
 //! import gave them there is taken away first ([`super::left_org`]).
-//! Each is asked about by name before anything is taken: GitHub pages its
-//! list by position, so somebody can slip between two pages while others
-//! leave. An answer other than "not a member", or none, keeps them until the
+//! Each is asked about before anything is taken, under the login their account
+//! has now: GitHub pages its list by position, so somebody can slip between two
+//! pages while others leave. An answer other than "not a member", or none, keeps them until the
 //! next listing, as does a pass that has asked about [`LEAVER_CHECKS`].
 //! Someone who signed in while the listing ran keeps their row: the sign-in
 //! is the later answer.
@@ -73,7 +73,7 @@ pub const ORG_LISTING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LEASE_TTL_MS: i64 = 10 * 60 * 1000;
 
 /// How many times one pass asks GitHub about a person the listing left out.
-/// Each is up to three calls, of the installation's 5,000 an hour.
+/// Each is up to four calls, of the installation's 5,000 an hour.
 const LEAVER_CHECKS: usize = 200;
 
 /// How long the checks of one org go on, and one of them. With
@@ -93,8 +93,8 @@ struct LeaverChecks {
 #[derive(Default)]
 struct LeftOut {
     provider: String,
-    account_ids: Vec<String>,
-    logins: Vec<String>,
+    /// The id of each account, and its login at the last sign-in.
+    accounts: Vec<(String, String)>,
 }
 
 /// What one pass did.
@@ -132,6 +132,7 @@ pub struct OrgMemberListing {
     /// What a listing takes away from someone it no longer lists (flow
     /// audit 0.14.0 M9). `None` = nothing is taken away.
     left_org: Option<Arc<LeftOrg>>,
+    leaver_checks: usize,
 }
 
 impl OrgMemberListing {
@@ -157,7 +158,14 @@ impl OrgMemberListing {
             providers,
             owner,
             left_org: None,
+            leaver_checks: LEAVER_CHECKS,
         }
+    }
+
+    /// Ask about fewer people in a pass than [`LEAVER_CHECKS`] (tests).
+    pub fn with_leaver_checks(mut self, checks: usize) -> Self {
+        self.leaver_checks = checks;
+        self
     }
 
     /// When a listing no longer lists someone who had a membership row for
@@ -204,7 +212,7 @@ impl OrgMemberListing {
             }
         };
         let mut checks = LeaverChecks {
-            left: LEAVER_CHECKS,
+            left: self.leaver_checks,
             until: tokio::time::Instant::now(),
             rate_limited: false,
         };
@@ -361,8 +369,7 @@ impl OrgMemberListing {
                 Some((id, login)) if !listed.contains(&id) => {
                     let who = dropped.entry(r.principal.clone()).or_default();
                     who.provider = r.provider.clone();
-                    who.account_ids.push(id);
-                    who.logins.push(login);
+                    who.accounts.push((id, login));
                 }
                 _ => {
                     stays.insert(&r.principal);
@@ -378,28 +385,29 @@ impl OrgMemberListing {
             return Err(());
         }
         for (principal, who) in dropped {
-            let gone = self.is_gone(org, connections, &who.logins, checks).await
+            let gone = self.is_gone(org, connections, &who.accounts, checks).await
                 && left_org
                     .left(org, &principal, &who.provider, FoundBy::Listing, seen)
                     .await;
             if !gone {
-                kept.extend(who.account_ids);
+                kept.extend(who.accounts.into_iter().map(|(id, _)| id));
             }
         }
         Ok(kept)
     }
 
-    /// Whether GitHub says, for each of a person's `logins` and through each of
+    /// Whether GitHub says, for each of a person's `accounts` and through each of
     /// the org's `connections`, that they are not a member. `false` also when it
-    /// does not say, or there are no `checks` left.
+    /// does not say, or there are no `checks` left. An account GitHub has no
+    /// more is asked about under the login it had.
     async fn is_gone(
         &self,
         org: &str,
         connections: &[ForgeConnection],
-        logins: &[String],
+        accounts: &[(String, String)],
         checks: &mut LeaverChecks,
     ) -> bool {
-        for login in logins {
+        for (id, login) in accounts {
             for c in connections {
                 if checks.left == 0 || tokio::time::Instant::now() >= checks.until {
                     tracing::info!(org = %org, login = %login, "org listing: the listing left a person out; they are asked about at the next one");
@@ -408,6 +416,8 @@ impl OrgMemberListing {
                 checks.left -= 1;
                 let asked = async {
                     let adapter = self.adapters.adapter_for_connection(c).await?;
+                    let now = adapter.login_of(id).await?;
+                    let login = now.as_deref().unwrap_or(login);
                     let account = c.account_login.as_deref().unwrap_or(org);
                     adapter.is_org_member(account, login, c.account_id).await
                 };

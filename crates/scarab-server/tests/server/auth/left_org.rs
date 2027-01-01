@@ -1515,37 +1515,54 @@ async fn someone_the_listing_left_out_is_asked_about_before_anything_is_taken() 
     assert_eq!(w.baseline_approvers().await, ["bob"]);
 }
 
-/// 201 people leave acme at once.
+/// Ada renamed her account, and somebody else has her old login. The listing
+/// leaves her out, first by a page that shifted and then because she left.
+/// Kills: a member who loses everything under a login that is no longer hers;
+/// and a leaver who keeps everything because a member took hers.
+#[tokio::test]
+async fn someone_who_renamed_their_account_is_asked_about_under_the_new_login() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    w.forge.has_login(ADA, "ada-new");
+    w.forge.says("acme", "ada-new", StatusCode::NO_CONTENT);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["ada", "bob"]);
+
+    w.forge.says("acme", "ada-new", StatusCode::NOT_FOUND);
+    w.forge.says("acme", "ada", StatusCode::NO_CONTENT);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["bob"]);
+}
+
+/// Ada and bob leave acme at once, and a pass asks about one person.
 /// Kills: a pass that asks GitHub about each of them, however many, and uses up
 /// the calls that Runs need; and one that forgets those it did not ask about.
 #[tokio::test]
 async fn a_pass_asks_about_so_many_leavers_and_the_next_one_goes_on() {
-    let Some(w) = world(&[], &[]).await else {
+    let Some(mut w) = world(&[], &[]).await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
-    sqlx::raw_sql(
-        "INSERT INTO principals (id, handle, created_at, claimed_at)
-             SELECT 'p' || n, 'p' || n, 0, 0 FROM generate_series(1, 201) AS n;
-         INSERT INTO principal_identities
-             (provider, external_id, principal_id, handle, linked_at, last_login_at)
-             SELECT 'default', (9000 + n)::text, 'p' || n, 'p' || n, 0, 0
-               FROM generate_series(1, 201) AS n;
-         INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
-             SELECT 'acme', 'p' || n, 'default', 0 FROM generate_series(1, 201) AS n;",
-    )
-    .execute(w.pg.pool_for_tests())
-    .await
-    .unwrap();
+    w.listing = w.listing.with_leaver_checks(1);
+    let pg = w.pg.clone();
     let left = || async {
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM forge_org_memberships WHERE principal_id LIKE 'p%'",
+            "SELECT count(*) FROM forge_org_memberships WHERE org = 'acme'",
         )
-        .fetch_one(w.pg.pool_for_tests())
+        .fetch_one(pg.pool_for_tests())
         .await
         .unwrap()
     };
-    w.acme_lists(vec![BOB]);
+    w.acme_lists(vec![ADA, BOB]);
+    w.pass().await;
+    assert_eq!(left().await, 2);
+    // Somebody who never signed in here is left.
+    w.acme_lists(vec![99]);
     w.pass().await;
     assert_eq!(left().await, 1);
     w.pass().await;
