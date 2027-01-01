@@ -1,6 +1,7 @@
 mod always_ask;
 mod body_check;
 mod conditional;
+mod debug_shell;
 mod enrollment;
 mod events;
 mod passkeys;

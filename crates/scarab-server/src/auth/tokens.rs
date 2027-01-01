@@ -1,10 +1,15 @@
-//! Issued API tokens on the request path (ADR-0049 amendment): who a
-//! `scarab_pat_…` bearer is, the live roles its owner holds, and the count
-//! of its uses, written back in batches.
+//! PrincipalTokens on the request path (ADR-0049 amendment): who a
+//! `scarab_pat_…` or `scarab_sat_…` bearer is, the live roles its person or
+//! its service account holds, and the count of its uses, written back in
+//! batches.
 
-use scarab_identity::{ApiTokenStore, Principal};
+use scarab_identity::{
+    ApiTokenStore, Principal, PrincipalToken, PrincipalTokenKind, Role, Scope, API_TOKEN_PREFIX,
+    SERVICE_ACCOUNT_TOKEN_PREFIX,
+};
 
-use crate::auth::{AuthPorts, AuthState, AuthVia, Caller};
+use crate::auth::roles::token_owner_roles;
+use crate::auth::{AuthPorts, AuthVia, Caller};
 use crate::base::error::ApiError;
 use crate::base::people::People;
 
@@ -104,9 +109,40 @@ pub(crate) fn first_token_use_of_request() -> bool {
         .unwrap_or(true)
 }
 
-/// Authenticate a `scarab_pat_…` bearer (ADR-0049 amendment): hash it, load the
-/// row, check it is live, and build the [`Caller`] that its owner's identity
-/// plus its own grant describe.
+/// Whose token a bearer on the core routes claims to be, by its prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenHolder {
+    Person,
+    ServiceAccount,
+}
+
+impl TokenHolder {
+    /// `None`: not a token the core routes take (a session id, or an
+    /// `oauth` token, which is good only at its endpoint).
+    pub(crate) fn of(bearer: &str) -> Option<Self> {
+        if bearer.starts_with(API_TOKEN_PREFIX) {
+            Some(Self::Person)
+        } else if bearer.starts_with(SERVICE_ACCOUNT_TOKEN_PREFIX) {
+            Some(Self::ServiceAccount)
+        } else {
+            None
+        }
+    }
+
+    /// May a token of this kind and audience authenticate on the core routes?
+    fn holds(self, token: &PrincipalToken) -> bool {
+        match self {
+            Self::Person => usable_on_core_routes(token),
+            Self::ServiceAccount => {
+                token.kind == PrincipalTokenKind::Service && token.audience.is_none()
+            }
+        }
+    }
+}
+
+/// Authenticate a `scarab_pat_…` or `scarab_sat_…` bearer (ADR-0049 amendment,
+/// ADR-0110): hash it, load the row, check it is live, and build the
+/// [`Caller`] that its owner's identity plus its own grant describe.
 ///
 /// Every failure answers the same 401 on the wire — unknown, expired and
 /// revoked are indistinguishable neighbours to a caller holding a bad string,
@@ -114,6 +150,7 @@ pub(crate) fn first_token_use_of_request() -> bool {
 pub(crate) async fn authenticate_api_token(
     st: &AuthPorts<'_>,
     plaintext: &str,
+    held_by: TokenHolder,
     via: AuthVia,
 ) -> Result<Caller, ApiError> {
     // A token is a Bearer credential, full stop. Honouring one from the cookie
@@ -135,9 +172,13 @@ pub(crate) async fn authenticate_api_token(
         .map_err(|_| ApiError::Unauthorized)?
         .ok_or(ApiError::Unauthorized)?;
     let now = st.clock.now().await.0;
-    if !token.is_live(now) || !usable_on_core_routes(&token) {
+    if !token.is_live(now) || !held_by.holds(&token) {
         return Err(ApiError::Unauthorized);
     }
+    let service_account_roles = match held_by {
+        TokenHolder::Person => None,
+        TokenHolder::ServiceAccount => Some(service_account_roles(st, &token).await?),
+    };
     // Observability, coarse and best-effort: a failure to record the use must
     // never fail the request that was being observed. Every request is
     // counted in memory, once even when it authenticates twice (the step-up
@@ -157,7 +198,12 @@ pub(crate) async fn authenticate_api_token(
             }
         }
     }
-    let roles = token_owner_roles(st, &token.owner_subject).await;
+    // The owners list names people: it gives a service account nothing,
+    // whatever an entry says.
+    let roles = match held_by {
+        TokenHolder::Person => token_owner_roles(st, &token.owner_subject).await,
+        TokenHolder::ServiceAccount => Vec::new(),
+    };
     // The owner's handle: what a dispatch through the token records as its
     // Actor (ADR-0080 §4).
     let handle = People::lookup(st.identities, [token.owner_subject.as_str()])
@@ -174,49 +220,34 @@ pub(crate) async fn authenticate_api_token(
         via: Some(via),
         session: None,
         plugin_installation: None,
+        service_account_roles,
     })
 }
 
-/// May `token` authenticate a request to the core API (ADR-0086 §6)? Only
-/// an issued token with no audience. An `oauth` token is bound to the one
+/// The roles of the service account that `token` belongs to, or 401 when it
+/// is disabled, deleted or of another org than the token.
+async fn service_account_roles(
+    st: &AuthPorts<'_>,
+    token: &PrincipalToken,
+) -> Result<Vec<(Scope, Role)>, ApiError> {
+    let store = st.service_accounts.ok_or(ApiError::Unauthorized)?;
+    let account = store
+        .service_account(&token.owner_subject)
+        .await
+        .map_err(|_| ApiError::Unauthorized)?
+        .filter(|a| a.is_live() && a.org == token.scope.org())
+        .ok_or(ApiError::Unauthorized)?;
+    Ok(account.bound_roles())
+}
+
+/// May `token`, a person's, authenticate a request to the core API (ADR-0086
+/// §6)? Only an issued token or one made for an agent, with no audience. An `oauth` token is bound to the one
 /// URL it was granted for and is never accepted on the core routes; an
 /// issued token never carries an audience, so one that does is refused
 /// rather than trusted.
-pub(crate) fn usable_on_core_routes(token: &scarab_identity::PrincipalToken) -> bool {
-    token.kind == scarab_identity::PrincipalTokenKind::Issued && token.audience.is_none()
-}
-
-/// The global roles an issued token can re-derive for `subject` on **every**
-/// request: the C1 bootstrap owners list, and nothing else.
-///
-/// Deliberately not `Principal::roles` off a session. Those are a login-time
-/// snapshot — including the blanket `Viewer` login hands every human — and a
-/// token capped by them would be capped by authority nothing can re-check
-/// later, which is the frozen-authority trap this design exists to avoid. The
-/// mint endpoint bounds a grant with exactly this view too, so what a minter is
-/// allowed to issue and what the token will actually do cannot drift.
-pub(crate) async fn token_owner_roles<S: AuthState + ?Sized>(
-    st: &S,
-    subject: &str,
-) -> Vec<scarab_identity::Role> {
-    let st = st.auth_ports();
-    // An owners entry naming an id since merged into this Principal still
-    // means them (ADR-0069 §6). A store failure leaves only the subject's
-    // id, which only ever costs authority. An entry is typed as a handle and
-    // may be an id (ADR-0080 §4), so both of each name count.
-    let names = crate::base::people::principal_names(st.identities, subject)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(subject, error = %e, "could not read the Principal's names; only its id is matched against the owners entries");
-            vec![subject.to_string()]
-        });
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    // The owners list is install-wide (ADR-0069), so any provider's view of it
-    // answers; `max` keeps this correct should they ever differ.
-    st.oauth_providers
-        .iter()
-        .filter_map(|o| o.bootstrap_owner_role(&names))
-        .max()
-        .into_iter()
-        .collect()
+pub(crate) fn usable_on_core_routes(token: &PrincipalToken) -> bool {
+    matches!(
+        token.kind,
+        PrincipalTokenKind::Issued | PrincipalTokenKind::Agent
+    ) && token.audience.is_none()
 }

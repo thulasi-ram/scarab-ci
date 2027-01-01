@@ -357,6 +357,8 @@ pub async fn wire_login(
         // token is a narrowing of a human's authority — with no login there
         // is no minter for it to be bounded by.
         .with_api_tokens(pg.clone())
+        // Service accounts (ADR-0110), which only a signed-in admin creates.
+        .with_service_accounts(pg.clone())
         // Operations record to the security event log even when
         // step-up is not enforced (the leaked-value check's record and
         // its hourly and daily limits).

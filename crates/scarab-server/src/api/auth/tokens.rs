@@ -11,14 +11,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use scarab_identity::{Action, ApiToken, ChangeRecord, Principal};
+use scarab_identity::{Action, ApiToken, ChangeRecord, Principal, PrincipalTokenKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::auth::roles::{holds_role_in, live_role_in};
-use crate::auth::tokens::token_owner_roles;
+use crate::auth::roles::{holds_role_in, live_role_in, token_owner_roles};
 use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson, IDEMPOTENCY_KEY_REUSED};
 use crate::base::orgs::note_org;
@@ -127,7 +126,8 @@ pub struct ApiTokenDto {
     pub use_count: u64,
     /// Unix-ms revocation, or `None` while it is live.
     pub revoked_at: Option<i64>,
-    /// `issued`: a token a person minted (an API token).
+    /// `issued`: an API token its owner uses; `agent`: one they made for an
+    /// agent or a service; `service`: a service account's.
     pub kind: String,
     /// The ApiOperations it may use. `None`: every operation its role and
     /// scope allow.
@@ -297,18 +297,8 @@ async fn mint_personal_token(
         return Err(ApiError::Forbidden);
     }
 
-    let name = req.name.trim();
-    if name.is_empty() {
-        return Err(ApiError::BadRequest(
-            "token `name` must not be empty".into(),
-        ));
-    }
-    if req.expires_in_days == 0 || req.expires_in_days > scarab_identity::MAX_API_TOKEN_DAYS {
-        return Err(ApiError::BadRequest(format!(
-            "`expires_in_days` must be 1..={} — a token with no expiry is the one shape this credential must never take",
-            scarab_identity::MAX_API_TOKEN_DAYS
-        )));
-    }
+    let name = checked_token_name(&req.name)?;
+    let lifetime = checked_expiry(req.expires_in_days)?;
     let role = crate::api::auth::parse_role_name(&req.role)?;
     let operations = token_operation_list(req.operations)?;
 
@@ -368,20 +358,20 @@ async fn mint_personal_token(
         }
     }
 
-    let plaintext = new_token_value();
+    let plaintext = new_token_value(scarab_identity::API_TOKEN_PREFIX);
     let token = scarab_identity::ApiToken {
         id: Uuid::new_v4().to_string(),
         name: name.to_string(),
         owner_subject: caller.principal.subject.clone(),
         scope,
         role,
-        expires_at: now + i64::from(req.expires_in_days) * MS_PER_DAY,
+        expires_at: now + lifetime,
         created_by: caller.principal.subject.clone(),
         created_at: now,
         last_used_at: None,
         use_count: 0,
         revoked_at: None,
-        kind: scarab_identity::PrincipalTokenKind::Issued,
+        kind: PrincipalTokenKind::Issued,
         operations,
         audience: None,
         oauth_client: None,
@@ -517,7 +507,7 @@ async fn mint_again(
             format!("this Idempotency key already created token `{name}`, which {ended}"),
         ));
     }
-    let plaintext = new_token_value();
+    let plaintext = new_token_value(scarab_identity::API_TOKEN_PREFIX);
     let hash = held.token.stored_hash(&plaintext);
     if !store
         .replace_unused_value(&held.token.id, &held.stored_hash, &hash)
@@ -529,7 +519,7 @@ async fn mint_again(
 }
 
 /// The answer that carries a token's value, the one place it is shown.
-async fn minted(
+pub(super) async fn minted(
     st: &AppState,
     status: StatusCode,
     plaintext: String,
@@ -545,23 +535,42 @@ async fn minted(
     (status, Json(shown)).into_response()
 }
 
-/// A new token's value. The random half of minting lives HERE, at the
+/// The name a mint asked for, or 400 when it has none.
+pub(super) fn checked_token_name(name: &str) -> Result<&str, ApiError> {
+    match name.trim() {
+        "" => Err(ApiError::BadRequest(
+            "token `name` must not be empty".into(),
+        )),
+        name => Ok(name),
+    }
+}
+
+/// How long a token of `days` lives, in ms, or 400: every token expires.
+pub(super) fn checked_expiry(days: u32) -> Result<i64, ApiError> {
+    if days == 0 || days > scarab_identity::MAX_API_TOKEN_DAYS {
+        return Err(ApiError::BadRequest(format!(
+            "`expires_in_days` must be 1..={} — a token with no expiry is the one shape this credential must never take",
+            scarab_identity::MAX_API_TOKEN_DAYS
+        )));
+    }
+    Ok(i64::from(days) * MS_PER_DAY)
+}
+
+/// A new token's value, `prefix` and 32 random bytes. The random half of minting lives HERE, at the
 /// composition root: a CSPRNG is I/O, so `scarab-identity` — which owns the
 /// hash and the authority math — cannot mint a token it is able to verify
 /// (ADR-0031).
-fn new_token_value() -> String {
-    format!(
-        "{}{}",
-        scarab_identity::API_TOKEN_PREFIX,
-        random_token_secret()
-    )
+pub(super) fn new_token_value(prefix: &str) -> String {
+    format!("{prefix}{}", random_token_secret())
 }
 
 /// The operation list a mint asked for, checked (ADR-0086 §6): `None` stays
 /// `None` (no list). A list must name at least one operation, each an
 /// ApiOperation of the route table that an API token can perform; it is
 /// stored sorted, each id once.
-fn token_operation_list(requested: Option<Vec<String>>) -> Result<Option<Vec<String>>, ApiError> {
+pub(super) fn token_operation_list(
+    requested: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, ApiError> {
     let Some(requested) = requested else {
         return Ok(None);
     };
@@ -868,6 +877,7 @@ mod tests {
             via: None,
             session: None,
             plugin_installation: None,
+            service_account_roles: None,
         };
         let mut headers = HeaderMap::new();
         headers.insert("idempotency-key", "deploy-bot-1".parse().unwrap());

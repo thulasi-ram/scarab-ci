@@ -523,7 +523,8 @@ mod tests {
     }
 
     /// The operations a machine caller may never raise a request for: the
-    /// browser-only flows (the leak check and its limits, and a plugin frame's
+    /// browser-only flows (the leak check and its limits, what gives a service
+    /// account access, and a plugin frame's
     /// session, among them), token
     /// minting for a token (git-bug ff7a014), the
     /// personal token revoke (its handler refuses a token), and assigning a
@@ -556,6 +557,10 @@ mod tests {
                 "plugin.frame.mint",
                 "secret.match",
                 "secret.match_limits",
+                "service_account.create",
+                "service_account.enable",
+                "service_account.role.give",
+                "service_account.token.mint",
                 "step.attach",
                 "step.debug_pod"
             ]

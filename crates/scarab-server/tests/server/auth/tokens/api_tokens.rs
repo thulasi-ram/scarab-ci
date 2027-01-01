@@ -1022,8 +1022,7 @@ async fn a_tokens_calls_are_counted() {
 async fn a_first_use_the_store_did_not_take_is_written_later() {
     let h = harness();
     let root = root_owning(&h, "acme").await;
-    let body =
-        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7 });
+    let body = serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7 });
     let (token, id) = mint_own(&h, &root, body).await;
 
     h.tokens.fail_touches(true);
@@ -1116,8 +1115,7 @@ async fn a_token_lists_within_its_scope_and_may_not_mint_or_revoke() {
     grant(&h, "amy", Scope::Org("globex".into()), Role::Member).await;
     let amy = login(&h.app, "amy-code").await;
     let body = |org: &str, name: &str, role: &str, project: Option<&str>| {
-        let mut b =
-            serde_json::json!({ "org": org, "name": name, "role": role, "expires_in_days": 7 });
+        let mut b = serde_json::json!({ "org": org, "name": name, "role": role, "expires_in_days": 7 });
         if let Some(p) = project {
             b["project"] = serde_json::json!(p);
         }

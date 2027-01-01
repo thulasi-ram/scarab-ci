@@ -27,6 +27,8 @@ mod plugin_endpoint_addresses;
 /// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
 /// page in a frame with.
 mod plugin_frame_sessions;
+/// `ServiceAccountStore` (ADR-0110).
+mod service_accounts;
 /// `SignInLog`, and the writes that start and end a session with its row in
 /// it.
 mod sign_ins;
@@ -38,6 +40,7 @@ use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 use async_trait::async_trait;
 use environment_maintainers::{EndedBy, MaintainerEnd};
+use scarab_identity::PrincipalKind;
 use sqlx::Row;
 
 // ---------------------------------------------------------------------------
@@ -611,7 +614,7 @@ fn api_token_from_row(r: &sqlx::postgres::PgRow) -> Option<scarab_identity::ApiT
 const MAX_PRINCIPAL_SUFFIX: u32 = 10_000;
 
 /// The columns [`principal_from_row`] reads.
-const PRINCIPAL_COLS: &str = "id, handle, display_name, created_at, claimed_at, merged_into";
+const PRINCIPAL_COLS: &str = "id, handle, display_name, created_at, claimed_at, merged_into, kind";
 
 fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRecord {
     scarab_identity::PrincipalRecord {
@@ -621,6 +624,7 @@ fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRe
         created_at: r.get("created_at"),
         claimed_at: r.get("claimed_at"),
         merged_into: r.get("merged_into"),
+        kind: PrincipalKind::parse(&r.get::<String, _>("kind")),
     }
 }
 
@@ -1154,6 +1158,18 @@ impl scarab_identity::IdentityStore for PostgresDb {
         if holder.as_deref() == Some(principal) {
             return Ok(scarab_identity::LinkOutcome::AlreadyLinked);
         }
+        // Nobody signs in as a service account (ADR-0110 §2), so none asks
+        // for this; an identity on one would let somebody.
+        let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM principals WHERE id = $1")
+            .bind(principal)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        if kind.is_some_and(|k| PrincipalKind::parse(&k) != PrincipalKind::Person) {
+            return Err(conflict(
+                "a service account has no sign-in account, so none can be linked to it".into(),
+            ));
+        }
         let mine: Option<String> = sqlx::query_scalar(
             "SELECT handle FROM principal_identities WHERE principal_id = $1 AND provider = $2",
         )
@@ -1457,6 +1473,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
         let rows = sqlx::query(
             "SELECT p.id, p.handle, p.display_name, p.claimed_at FROM principals p
              WHERE p.merged_into IS NULL
+               AND p.kind = 'person'
                AND p.id = ANY($3)
                AND (p.handle ILIKE $1 || '%'
                     OR p.display_name ILIKE '%' || $1 || '%'

@@ -901,6 +901,7 @@ mod tests {
             via: None,
             session: None,
             plugin_installation: None,
+            service_account_roles: None,
         }
     }
 

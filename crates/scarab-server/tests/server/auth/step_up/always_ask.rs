@@ -50,7 +50,8 @@ async fn token_creation_is_confirmed_per_exact_action_and_only_once() {
     assert_step_up(st, &b, "action");
 
     // …the exact one is, with the keys in another order…
-    let reordered = json!({"expires_in_days": 7, "role": "member", "name": "ci-bot"});
+    let reordered =
+        json!({"expires_in_days": 7, "role": "member", "name": "ci-bot"});
     let (st, b) = h.cookie("POST", uri, Some(reordered), &s).await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
     assert!(b["token"].as_str().unwrap().starts_with("scarab_pat_"));

@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use scarab_engine::Clock;
-use scarab_identity::{Action, ApiTokenStore, IdentityStore, Principal, RbacStore, SessionStore};
+use scarab_identity::{
+    Action, ApiTokenStore, IdentityStore, Principal, RbacStore, ServiceAccountStore, SessionStore,
+};
 
 use crate::base::error::ApiError;
 use crate::base::oauth::OAuthAuthenticator;
@@ -29,7 +31,7 @@ pub(crate) mod tokens;
 pub(crate) use caller::{Caller, SessionFacts, SessionSecret};
 pub(crate) use session::AuthVia;
 use session::{presented_csrf, session_hash, session_id};
-use tokens::{authenticate_api_token, ApiTokenUses};
+use tokens::{authenticate_api_token, ApiTokenUses, TokenHolder};
 
 /// The stores and state authenticating a request reads. Each `None` is a
 /// hand-built state (a test, or the dev stack) with that part off; with no
@@ -42,6 +44,9 @@ pub(crate) struct AuthPorts<'a> {
     pub(crate) sessions: Option<&'a dyn SessionStore>,
     /// Issued API tokens. `None`: every `scarab_pat_…` bearer is a 401.
     pub(crate) api_tokens: Option<&'a dyn ApiTokenStore>,
+    /// Service accounts (ADR-0110). `None`: every `scarab_sat_…` bearer is a
+    /// 401.
+    pub(crate) service_accounts: Option<&'a dyn ServiceAccountStore>,
     /// Token uses counted and not yet written.
     pub(crate) api_token_uses: &'a ApiTokenUses,
     /// Scoped role bindings (ADR-0049 C2). `None`: only global roles count.
@@ -78,6 +83,7 @@ pub(crate) struct AuthStores {
     clock: Arc<dyn Clock>,
     sessions: Option<Arc<dyn SessionStore>>,
     api_tokens: Option<Arc<dyn ApiTokenStore>>,
+    service_accounts: Option<Arc<dyn ServiceAccountStore>>,
     api_token_uses: Arc<ApiTokenUses>,
     rbac: Option<Arc<dyn RbacStore>>,
     identities: Option<Arc<dyn IdentityStore>>,
@@ -87,10 +93,12 @@ pub(crate) struct AuthStores {
 impl AuthStores {
     /// `api_token_uses` must be the count the server flushes, shared: a
     /// fresh one would count apart and never be written.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         clock: Arc<dyn Clock>,
         sessions: Option<Arc<dyn SessionStore>>,
         api_tokens: Option<Arc<dyn ApiTokenStore>>,
+        service_accounts: Option<Arc<dyn ServiceAccountStore>>,
         api_token_uses: Arc<ApiTokenUses>,
         rbac: Option<Arc<dyn RbacStore>>,
         identities: Option<Arc<dyn IdentityStore>>,
@@ -100,6 +108,7 @@ impl AuthStores {
             clock,
             sessions,
             api_tokens,
+            service_accounts,
             api_token_uses,
             rbac,
             identities,
@@ -114,6 +123,7 @@ impl AuthState for AuthStores {
             clock: self.clock.as_ref(),
             sessions: self.sessions.as_deref(),
             api_tokens: self.api_tokens.as_deref(),
+            service_accounts: self.service_accounts.as_deref(),
             api_token_uses: &self.api_token_uses,
             rbac: self.rbac.as_deref(),
             identities: self.identities.as_deref(),
@@ -167,8 +177,8 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     // Route on the prefix rather than probing both stores (ADR-0049
     // amendment): a mistyped token must fail as a token, with no chance of
     // being taken for a session id.
-    if sid.starts_with(scarab_identity::API_TOKEN_PREFIX) {
-        let caller = authenticate_api_token(st, &sid, via).await?;
+    if let Some(held_by) = TokenHolder::of(&sid) {
+        let caller = authenticate_api_token(st, &sid, held_by, via).await?;
         caller.admit_route_operation()?;
         return Ok(caller);
     }
@@ -201,6 +211,7 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
         via: Some(via),
         session: Some(facts),
         plugin_installation: None,
+        service_account_roles: None,
     })
 }
 

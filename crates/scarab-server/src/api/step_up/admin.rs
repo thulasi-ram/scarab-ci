@@ -62,7 +62,7 @@ pub(crate) async fn reset_member_passkeys(
     // Owner of every Org the target is in, or a bootstrap owner (a human —
     // never a token, whose authority is one scope).
     let bootstrap = caller.grant.is_none()
-        && crate::auth::tokens::token_owner_roles(&st, &caller.principal.subject)
+        && crate::auth::roles::token_owner_roles(&st, &caller.principal.subject)
             .await
             .contains(&Role::Owner);
     // An install-wide owner's passkeys are reset only by a bootstrap owner:
