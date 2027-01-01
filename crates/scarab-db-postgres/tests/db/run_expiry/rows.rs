@@ -146,6 +146,8 @@ const NO_RUN: &[&str] = &[
     "repo_run_counters",
     "secret_project_case_duplicates",
     "secret_unset_markers",
+    "service_account_roles",
+    "service_accounts",
     "sessions",
     "sign_ins",
     "step_up_confirmations",
