@@ -22,9 +22,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Reading needs a role, on existing installs too.** Until now whoever signed in could read every org. After the upgrade a person who
   holds no role reads nothing: the dashboard tells them so, with the handle to send to an admin.
-  - Not affected: the people in `scarab.oauth.owners`, everyone who has a role in an org or a repository (they read there, and no longer
-    elsewhere), and API tokens.
-  - To see who loses access, open **Organization settings › Members › Signed in, no role** in each org, before or after the upgrade.
+  - Someone with a role in one org or repository goes on reading there, and no longer reads the others.
+  - Not affected: the people in `scarab.oauth.owners`, who always get in, and API tokens.
+  - To see who loses access, open **Organization settings › Members › Signed in, no role** in each org, before or after the upgrade. It has the last 90
+    days. Someone who used only the command line is in the owners' **Sign-in records**.
   - To give roles, use **Re-sync collaborators** on a repository's **Settings › Access** page, which takes them from the forge, or give a
     role to each person on that list. An owner can also make a person [Reader on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
   - To keep it as it was, set `scarab.oauth.signInReads: everyone` before you upgrade.
