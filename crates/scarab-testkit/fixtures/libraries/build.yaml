@@ -752,7 +752,7 @@ steps:
     inputs: [build]
     # crane, a busybox shell and Amazon's ECR credential helper (push/),
     # written by scripts/pin-push-image.sh.
-    image: ghcr.io/scarab-ci/image-push:sha-81075472151c88824e87f41be955955099f109c7@sha256:fc5ca9e331dca771b30d182d4704597dfb8edd14c9b25946beaef4400d6b44b7
+    image: ghcr.io/scarab-ci/image-push:sha-045138a06bc9c2388f6bb5433d54bb79fa308837@sha256:a71da1a9ef96d2dc6cc1f92b073eb2aca6ce80753f170929743a7c97560f7e6c
     registry_auth: ${{ inputs.push }}
     # `if` and not a `when:` on the Step: a caller's `needs: [app]` reaches
     # this Step, so a skipped push would skip every Step behind the invoke.
