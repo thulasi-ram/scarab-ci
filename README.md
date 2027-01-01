@@ -75,7 +75,8 @@ helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
   --namespace scarab --create-namespace -f values.yaml
 ```
 
-[Installation](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/) says what goes into `values.yaml`. To try Scarab on
+[Installation](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/) says what goes into `values.yaml`, and how to
+[check the signatures](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release) first. To try Scarab on
 your own machine, see [Full dev stack](#full-dev-stack-k8s).
 
 ## Status
@@ -153,6 +154,7 @@ In this repo:
 - **[docs/adr/](docs/adr/)**: 100+ Architecture Decision Records, with the alternatives we
   turned down.
 - **[CHANGELOG.md](CHANGELOG.md)**: what changed in each release.
+- **[SECURITY.md](SECURITY.md)**: how to report a vulnerability, and which version gets the fix.
 - **Issues** are tracked in [git-bug](https://github.com/git-bug/git-bug), inside this
   repo: `git-bug bug` lists them, `git-bug termui` opens a terminal UI.
 

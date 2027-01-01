@@ -92,6 +92,80 @@ An org can also bring its own GitHub App instead of the server's: see
 [An organization's own GitHub App](/scarab-ci/usage/github-apps/). Its webhook posts to the same
 `/webhooks/github`, and Scarab tells the Apps apart by the App id GitHub sends with each delivery.
 
+## Verify a release
+
+The images and the chart of a release are signed with [cosign](https://docs.sigstore.dev/cosign/), and each
+image has a build provenance (which workflow built it, from which commit) and SBOMs. They help you
+verify that what you install is what our release workflow built. They do not say that it has no bugs.
+
+A release whose [notes](https://github.com/thulasi-ram/scarab-ci/releases) have a **Digests** table has all of
+this. An older one has none of it, and the commands below fail on it.
+
+There is no public key to fetch. The signature's certificate names the workflow file and the tag it ran
+for, and GitHub vouches for both:
+
+| | |
+|---|---|
+| Identity | `https://github.com/thulasi-ram/scarab-ci/.github/workflows/image.yml@refs/tags/v<version>` |
+| Issuer | `https://token.actions.githubusercontent.com` |
+
+**The signatures.** Use cosign 3.1.6 or later. Take each digest from the release notes:
+
+```sh
+VERSION=X.Y.Z
+DIGEST=sha256:...        # the row of this image in the release notes
+
+cosign verify "ghcr.io/thulasi-ram/scarab-server@$DIGEST" \
+  --certificate-identity "https://github.com/thulasi-ram/scarab-ci/.github/workflows/image.yml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Do the same for `scarab-wsfetch`, `scarab-results-sidecar` and `scarab-credential-server`, which run in
+step Pods, and for the chart, `ghcr.io/thulasi-ram/charts/scarab`. `helm pull
+oci://ghcr.io/thulasi-ram/charts/scarab --version $VERSION` prints the digest of the chart it got; compare
+it with the one you checked.
+
+**The provenance and the SBOMs.** These need the [GitHub CLI](https://cli.github.com/), signed in:
+
+```sh
+gh attestation verify "oci://ghcr.io/thulasi-ram/scarab-server@$DIGEST" \
+  --repo thulasi-ram/scarab-ci \
+  --cert-identity "https://github.com/thulasi-ram/scarab-ci/.github/workflows/image.yml@refs/tags/v$VERSION" \
+  --cert-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Add `--predicate-type https://cyclonedx.org/bom` to check the SBOMs instead, and `--format json` to get
+their text. Add `--bundle-from-oci` to read the attestations from the registry, where they are stored beside the image. The
+chart has a signature only.
+
+The SBOMs are also files on the GitHub Release, in CycloneDX JSON. Each image has one for
+`linux/amd64` and one for `linux/arm64`, with its Debian or Alpine packages and its Rust crates.
+`scarab-server` has a third for the npm packages in the web UI. C code that a crate compiles in, such as
+aws-lc, is listed as the crate.
+
+**Install what you checked.** A tag can be moved and a digest cannot, so pin the four images by digest:
+
+```yaml
+image:
+  tag: "X.Y.Z@sha256:..."      # scarab-server; the other three do not follow this digest
+workspace:
+  fetcherImage: ghcr.io/thulasi-ram/scarab-wsfetch@sha256:...
+scarab:
+  sidecarImage: ghcr.io/thulasi-ram/scarab-results-sidecar@sha256:...
+  credentialServerImage: ghcr.io/thulasi-ram/scarab-credential-server@sha256:...
+```
+
+Change all four with every upgrade. With a helper image left empty, the chart uses the tag in `image.tag`
+without its digest.
+
+An admission controller that checks cosign signatures can require the same identity and issuer for
+`ghcr.io/thulasi-ram/scarab-*`. It has to read the Sigstore bundle format, which cosign 3 writes. We have not
+tried one.
+
+Images of main (`edge`, `sha-<commit>`) are signed too, with `@refs/heads/main` at the end of the
+identity. An image that a merge did not change keeps the signature and the provenance of the commit that
+built it.
+
 ## Forge connections
 
 A forge connection (a GitHub App installation, or a Forgejo or GitHub token) serves one org, and

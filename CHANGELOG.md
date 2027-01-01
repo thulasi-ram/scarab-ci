@@ -48,6 +48,19 @@ release.yml uses that version's section as the GitHub Release text. See
   Steps that will run and the inputs side by side with the list. The branch picker searches branches and tags, starts with the
   default branch and yours, and takes a pasted commit.
   [Starting a Run by hand](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-by-hand).
+- **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
+  SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
+  that an image came from our release workflow. Earlier releases have none of this.
+  [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
+
+### Documentation
+
+- **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
+
+### Dependency
+
+- The base images are pinned by digest, and the published images are scanned for known CVEs: before a release gets its version tag, and
+  every week after it. A critical finding that has a fix stops the release. `just check images <tag>` runs the same scan.
 
 ## [0.36.0] - 2027-01-01
 
