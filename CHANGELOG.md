@@ -25,6 +25,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Three articles**: what happens to a build when the CI server restarts, passing files between Pods without a shared volume, and
   CI for Forgejo on Kubernetes. [Articles](https://thulasi-ram.github.io/scarab-ci/articles/).
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
+- **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
+  original, and no longer compete with it. A page the latest release does not have still names itself.
 
 ## [0.37.0] - 2027-01-01
 
