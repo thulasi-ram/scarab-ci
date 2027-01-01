@@ -1019,6 +1019,18 @@ grep -qF '> 2000000' <<<"$got" || fail "prometheusRule.rules.outboxDeep.above do
 grep -qE '(scarab_[a-z_]+|up)([^a-z_{]|$)' <<<"$got" && fail "an alert has a series without labels: $got"
 got=$(alerts --set-string 'prometheusRule.selector=job="mine"')
 [ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="mine"}' ] || fail "prometheusRule.selector does not reach the alerts: $got"
+# A release for one role. Only three roles schedule and send events, and any of
+# their releases may hold the lease: it is looked for in the namespace.
+for role in api webhook; do
+  got=$(alerts "${monitored[@]}" "${webhook[@]}" --set scarab.role=$role)
+  grep -qE 'scheduler|event_relay' <<<"$got" && fail "scarab.role=$role renders an alert about what it does not run: $got"
+done
+for role in scheduler executor; do
+  got=$(alerts "${monitored[@]}" "${webhook[@]}" --set scarab.role=$role)
+  grep -qF 'absent(scarab_scheduler_last_pass_age_seconds{namespace="default"})' <<<"$got" || fail "scarab.role=$role looks for the scheduler lease in its own release only: $got"
+  grep -qF 'sum(scarab_event_relay_leader{namespace="default"})' <<<"$got" || fail "scarab.role=$role looks for who sends events in its own release only: $got"
+  grep -qF 'up{job="t-scarab", namespace="default"}' <<<"$got" || fail "scarab.role=$role: ScarabNotReady looks at other releases: $got"
+done
 
 # 19. The port of /metrics.
 pick() { yq "select(.kind == \"$1\" and .metadata.name == \"$2\")" <<<"$out" | yq "$3" -o=json -I=0; }

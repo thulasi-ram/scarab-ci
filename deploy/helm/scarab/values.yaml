@@ -1470,10 +1470,13 @@ prometheusRule:
   # such as `release: kube-prometheus-stack`.
   labels: {}
   # Which series are this install's, as a PromQL label matcher. Empty: the
-  # targets of the chart's ServiceMonitor, which must then be enabled.
+  # targets of the chart's ServiceMonitor, which must then be enabled. Set it
+  # when releases with roles of their own are in several namespaces, to what
+  # matches them all.
   selector: ""
-  # The three about events are in the rule only when events.webhook.url or
-  # secrets.existingSecret is set.
+  # schedulerStalled is in the rule only for a role that runs the scheduler:
+  # converged, scheduler or executor. So are the three about events, and only
+  # when events.webhook.url or secrets.existingSecret is set.
   rules:
     notReady:
       enabled: true

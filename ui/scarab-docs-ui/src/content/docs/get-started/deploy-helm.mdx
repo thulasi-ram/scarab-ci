@@ -844,7 +844,9 @@ scarab:
   accessLog: sensitive
 ```
 
-It is off unless you set this. Outside Helm the setting is `SCARAB_ACCESS_LOG`, and `off` turns it off.
+It is off unless you set this. Outside Helm the setting is `SCARAB_ACCESS_LOG`, and `off` turns it off. A server image from before this
+setting ignores it and writes no line, so if you pin `image.tag`, raise it with the chart. At its start a server that knows the setting logs
+`access log:` and what it is set to.
 
 A line looks like this, on one line:
 
@@ -862,12 +864,16 @@ A line looks like this, on one line:
 - `object` is the name of the artifact, file or service. Whoever wrote the pipeline chose it, and a name can say something by itself.
 - A field that does not apply, or that Scarab had not looked up when it refused the read, is left out.
 - A refused read has a line too, with its `status`. A request without a valid credential has none, since anybody could fill the log
-  with them. `scarab_access_refused_unauthenticated_total` [counts those](/scarab-ci/usage/metrics/#the-server).
+  with them. `scarab_access_refused_unauthenticated_total` [counts those](/scarab-ci/usage/metrics/#the-server). So is a read with the
+  open session of a person whose access was [removed](/scarab-ci/usage/access-reviews/#remove-a-person): it gets a 401, is counted, and has
+  no line.
 - A stream has one line, when it is opened. When a browser opens it again after a break there is another, with `resumed: true` if the
-  browser said where to go on.
-- No query string, no content, no token and no email address is in a line. Where an id or a name has an email address in it, the line has
-  `<address:…>` with the first 12 hex digits of its SHA-256. To find a person's lines, compute it from their id:
-  `printf %s 'oidc:amy@example.com' | shasum -a 256 | cut -c1-12`.
+  client said where to go on. That is only what the client says, and a line with `resumed: true` is a read like any other.
+- No query string, no content and no token is in a line.
+- An email address is not in a line in clear. Where an id or a name has one in it, the line has `<address:…>` with the first 12 hex digits
+  of its SHA-256. To find a person's lines, compute it from their id: `printf %s 'oidc:amy@example.com' | shasum -a 256 | cut -c1-12`.
+  Whoever has the list of your members can do the same for each, so this hides an address only from somebody who reads the log in passing.
+  Ids without an address, such as `github:alice`, are in clear.
 
 What it does not tell you:
 

@@ -8,7 +8,15 @@
   a server that is not ready because its database does not answer, since /metrics
   asks the database too, so ScarabNotReady needs nothing but the ServiceMonitor.
   The scheduler's metric is only on the server that holds the lease; `min`, since
-  a server that hangs goes on saying that it holds it after another took over.
+  a server that hangs goes on saying that it holds it after another took over. It
+  asks for the lease more often than every 30 seconds. A cycle that hangs is cut
+  off after 60 and starts again, and a loop that still hangs after 90 is restarted
+  by the liveness probe, so the age is never high for long: the alert counts how
+  much of the last 30 minutes it was above 30, one sample each 30 seconds.
+
+  Releases with roles of their own share one lease for the scheduler and one for
+  the events: in any release but one, its own servers never have it. So for a
+  role other than converged those two are looked for in the whole namespace.
 
   The chart cannot see whether an existing Secret sets the webhook's address. The
   event alerts render then too: with no webhook their metrics are missing, and
@@ -22,6 +30,10 @@
 {{- end -}}
 {{- $selector = printf "job=%q, namespace=%q" $fullname .Release.Namespace -}}
 {{- end -}}
+{{- $leases := $selector -}}
+{{- if and (ne .Values.scarab.role "converged") (not $config.selector) -}}
+{{- $leases = printf "namespace=%q" .Release.Namespace -}}
+{{- end -}}
 {{- /* A rule is on unless it says otherwise, also with the values of an older
       chart, which name none. */ -}}
 {{- $rules := $config.rules | default dict -}}
@@ -29,9 +41,10 @@
 {{- range $name := list "notReady" "schedulerStalled" "auditRecordLost" "outboxDeep" "forgeStatusDeadLettered" "eventRelayBehind" "eventRelayStopped" "eventRefused" -}}
 {{- $_ := set $on $name (ne (toString (get (get $rules $name | default dict) "enabled")) "false") -}}
 {{- end -}}
+{{- /* The roles that run the scheduler, and with it the relay of the events. */ -}}
+{{- $schedules := has .Values.scarab.role (list "converged" "scheduler" "executor") -}}
 {{- $sends := or .Values.secrets.existingSecret ((.Values.events | default dict).webhook | default dict).url -}}
-{{- /* An `api` server has no scheduler: another release runs it. */ -}}
-{{- $schedules := ne .Values.scarab.role "api" -}}
+{{- $sends = and $sends $schedules -}}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -57,13 +70,15 @@ spec:
         {{- end }}
         {{- if and $schedules $on.schedulerStalled }}
         - alert: ScarabSchedulerStalled
-          expr: min(scarab_scheduler_last_pass_age_seconds{ {{- $selector -}} }) > 60 or absent(scarab_scheduler_last_pass_age_seconds{ {{- $selector -}} })
+          expr: >-
+            count_over_time((min(scarab_scheduler_last_pass_age_seconds{ {{- $leases -}} }) > 30)[30m:30s]) > 10
+            or absent(scarab_scheduler_last_pass_age_seconds{ {{- $leases -}} })
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: No Scarab server schedules
-            description: For 5 minutes no server held the scheduler lease, or the one that holds it made no progress. Runs wait. The server's log names the part it was in.
+            summary: Scarab's scheduler stands still
+            description: For 5 minutes no server held the scheduler lease, or the scheduler stood still for more than 5 of the last 30 minutes, also when it was restarted in between. Runs wait. The server's log names the part it was in.
         {{- end }}
         {{- if $on.auditRecordLost }}
         - alert: ScarabAuditRecordLost
@@ -75,7 +90,7 @@ spec:
             severity: critical
           annotations:
             summary: Scarab did something that its audit log does not have
-            description: A change, a sign-in or a plugin's call was made, and its record could not be written. The server's log has a line that says "did not take", "was not journaled" or "entries lost". Keep it, there is no other record.
+            description: A change or a sign-in was made, or a plugin's call was made or refused, and its record could not be written. The server's log has a line that says "did not take", "was not journaled", "entries lost" or "journal queue". Keep it, there is no other record.
         {{- end }}
         {{- if $on.outboxDeep }}
         - alert: ScarabOutboxDeep
@@ -107,7 +122,7 @@ spec:
         {{- end }}
         {{- if and $sends $on.eventRelayStopped }}
         - alert: ScarabEventRelayStopped
-          expr: sum(scarab_event_relay_leader{ {{- $selector -}} }) < 1
+          expr: sum(scarab_event_relay_leader{ {{- $leases -}} }) < 1
           for: 5m
           labels:
             severity: warning

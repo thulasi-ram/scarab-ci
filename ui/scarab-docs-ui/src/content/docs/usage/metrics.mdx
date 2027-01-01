@@ -38,7 +38,13 @@ The port asks for no credential either: every Pod that can reach the server can 
 A server you scrape without the chart's ServiceMonitor has to be read on the new port from then on. During the upgrade, a Pod of the old version
 or the old values has no such port, and Prometheus shows it as down until it is replaced.
 
-The Data Depot's `/metrics` is on its only port, 8080. The chart never opens it outside the cluster.
+The Data Depot's `/metrics` is on its only port, 8080. The chart never opens it outside the cluster. If a NetworkPolicy of yours limits who
+reaches the Depot, let Prometheus in on that port. Charts up to 0.37 read only
+the server with `serviceMonitor.enabled`, so with the upgrade such an install gets new targets, and a general alert for targets that are down
+can fire for them.
+
+A server image from before these settings ignores `metrics.port`: `/metrics` stays on the API's port and the new targets are down. If you pin
+`image.tag`, raise it with the chart.
 
 ### Block it at the proxy
 
@@ -109,7 +115,7 @@ Try it from outside: `curl -i https://ci.example.com/metrics`.
 | `scarab_security_events_lost_total` | counter | | changes that were made and are not in the [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log). See [Lost records](#lost-records) |
 | `scarab_sign_in_records_lost_total` | counter | | sign-ins, sign-outs and refused sign-ins that are not in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
 | `scarab_access_refused_unauthenticated_total` | counter | | sensitive reads refused because the request had no valid credential. They are not in the [access log](/scarab-ci/get-started/deploy-helm/#the-access-log), and are counted only while it is on |
-| `scarab_plugin_journal_lost_total` | counter | | calls by a plugin, or to a credential a plugin uses, whose record was not written |
+| `scarab_plugin_journal_lost_total` | counter | | records of a plugin's calls that were not written: one it made, one that was refused, or how one ended |
 | `scarab_forge_status_failures_total` | counter | | commit statuses the forge refused. Each is tried again |
 | `scarab_forge_status_dead_lettered_total` | counter | | commit statuses given up after the last try. The commit never gets them |
 | `scarab_event_relay_leader` | gauge | | 1 on the server that [sends events](/scarab-ci/usage/sending-events/), 0 on the others. This and the next four are missing when no webhook is set |
@@ -144,11 +150,15 @@ Try it from outside: `curl -i https://ci.example.com/metrics`.
 
 Some changes stand without their record. Killing a plugin or revoking a token must work while the log does not, so the server makes the change,
 writes the event to its own log and counts it here. Changes that loosen something are refused when they cannot be recorded, and are not counted.
+A change that fails because the connection to Postgres broke is not counted. In one rare case the count is too high: the record could not be
+written, and then the change could not be committed either.
 
-When one of the three counters rises, look in the server's log for `did not take`, `was not journaled` and `entries lost`. The first has what
-was done and by whom. There is no other record, so keep the line. The last has only how many requests to a credential are missing.
+When one of the three counters rises, look in the server's log for `did not take`, `was not journaled`, `entries lost` and `journal queue`. The
+first has what was done and by whom. There is no other record, so keep the line. The last two are about requests of plugins to a credential:
+the database is slow to take their records, or a plugin is refused very often.
 
-Two cases are in no counter: a server that is killed between a change and its record, and a count that was not read before the Pod restarted.
+Three cases are in no counter: a server that is killed between a change and its record, the plugin records a server could not write within
+15 seconds of being told to stop, and a count that was not read before the Pod restarted.
 
 ## The Data Depot
 
@@ -197,7 +207,7 @@ prometheusRule:
 | Alert | Key under `rules` | Fires when |
 |---|---|---|
 | `ScarabNotReady` | `notReady` | for 5 minutes Prometheus got no metrics from any server. A server that cannot reach its database gives none |
-| `ScarabSchedulerStalled` | `schedulerStalled` | for 5 minutes no server schedules, or the one that should makes no progress |
+| `ScarabSchedulerStalled` | `schedulerStalled` | for 5 minutes no server schedules, or the scheduler stood still for more than 5 of the last 30 minutes |
 | `ScarabAuditRecordLost` | `auditRecordLost` | one of the three [lost records](#lost-records) counters rose in the last 15 minutes |
 | `ScarabOutboxDeep` | `outboxDeep` | `scarab_outbox_depth` was over `above` (1000) for 15 minutes |
 | `ScarabForgeStatusDeadLettered` | `forgeStatusDeadLettered` | the server gave up on a commit status in the last 30 minutes |
@@ -205,7 +215,16 @@ prometheusRule:
 | `ScarabEventRelayStopped` | `eventRelayStopped` | for 5 minutes no server sends events |
 | `ScarabEventRefused` | `eventRefused` | the receiver refused an event in the last hour |
 
-The last three are in the rule when `events.webhook.url` or `secrets.existingSecret` is set.
+The last three are in the rule when `events.webhook.url` or `secrets.existingSecret` is set. So a release without either has five alerts.
+
+`ScarabSchedulerStalled` counts the time the scheduler made no progress for more than 30 seconds. A scheduler that hangs is cut off after a
+minute, or its Pod is restarted, and both would hide it from an alert that looks at one moment. After the cause is gone, the alert can stay
+for up to 30 minutes. One short stall does not fire it.
+
+If you run a release for each [role](/scarab-ci/get-started/deploy-helm/), `ScarabSchedulerStalled` and the three about events are only in the
+releases that run the scheduler: `converged`, `scheduler` and `executor`. Any of those can be the one that schedules, so the alert looks for
+it in the whole namespace. If they are in different namespaces, set `prometheusRule.selector` to what matches them all. `ScarabOutboxDeep`
+fires once for each release, since each gives the number for the whole database.
 
 The rules look at the targets of the chart's ServiceMonitor. If you read the metrics in another way, leave `serviceMonitor.enabled` off and
 tell the rules which series are this install's:
