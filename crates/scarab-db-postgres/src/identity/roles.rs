@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use scarab_identity::{AllOrgsRole, IdentityError, Role};
 use sqlx::{PgPool, Row};
 
+use super::access::refuse_removed;
 use super::environment_maintainers::{self, EndedBy, MaintainerEnd};
 use super::lock_org_roles;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
@@ -54,6 +55,8 @@ async fn grant_all_orgs_role(pool: &PgPool, grant: &AllOrgsRole) -> Result<bool,
             role_str(grant.role)
         )));
     }
+    let mut tx = pool.begin().await.map_err(identity_err)?;
+    refuse_removed(&mut tx, &[&grant.subject]).await?;
     let written = sqlx::query(
         "INSERT INTO all_orgs_roles (principal_id, role, granted_by, granted_at)
          VALUES ($1, $2, $3, $4)
@@ -66,9 +69,10 @@ async fn grant_all_orgs_role(pool: &PgPool, grant: &AllOrgsRole) -> Result<bool,
     .bind(role_str(grant.role))
     .bind(&grant.granted_by)
     .bind(grant.granted_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(identity_err)?;
+    tx.commit().await.map_err(identity_err)?;
     Ok(written.rows_affected() > 0)
 }
 
@@ -234,6 +238,9 @@ impl scarab_identity::RbacStore for PostgresDb {
         let (org, project) = scope_cols(&change.scope);
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         lock_org_roles(&mut tx, org).await?;
+        if change.to.is_some() {
+            refuse_removed(&mut tx, &[&change.subject]).await?;
+        }
         // Statements of their own after the lock, so they see what the change
         // before it committed.
         let changers = bound_roles(&mut *tx, &change.by.subject, &change.scope).await?;
@@ -439,21 +446,43 @@ impl scarab_identity::RbacStore for PostgresDb {
     ) -> Result<u64, scarab_identity::IdentityError> {
         let (org, project) = scope_cols(scope);
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        for (subject, role) in seeds {
+        // Everyone listed but who was removed, each held until this commits.
+        let subjects: Vec<&str> = seeds.iter().map(|(s, _)| s.as_str()).collect();
+        let removed: std::collections::HashSet<String> =
+            sqlx::query_as::<_, (String, Option<i64>)>(
+                "SELECT id, removed_at FROM principals WHERE id = ANY($1) ORDER BY id FOR SHARE",
+            )
+            .bind(&subjects)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(identity_err)?
+            .into_iter()
+            .filter_map(|(id, at)| at.map(|_| id))
+            .collect();
+        // One row for each person, in one order, so that two imports at once do
+        // not wait for each other.
+        let seeded: std::collections::BTreeMap<&str, &str> = seeds
+            .iter()
+            .filter(|(subject, _)| !removed.contains(subject))
+            .map(|(subject, role)| (subject.as_str(), role_str(*role)))
+            .collect();
+        let (people, roles): (Vec<&str>, Vec<&str>) = seeded.into_iter().unzip();
+        if !people.is_empty() {
             // `origin = 'import'` guard: a native grant or tombstone is never
             // touched.
             sqlx::query(
                 "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
-                 VALUES ($1, $2, $3, $4, 'import', $5)
+                 SELECT subject, $2, $3, role, 'import', $5
+                   FROM unnest($1::text[], $4::text[]) AS s(subject, role) ORDER BY subject
                  ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
                  DO UPDATE SET role = EXCLUDED.role, imported_via = EXCLUDED.imported_via,
                                project = EXCLUDED.project
                  WHERE rbac_bindings.origin = 'import'",
             )
-            .bind(subject)
+            .bind(&people)
             .bind(org)
             .bind(project)
-            .bind(role_str(*role))
+            .bind(&roles)
             .bind(via)
             .execute(&mut *tx)
             .await
@@ -461,7 +490,6 @@ impl scarab_identity::RbacStore for PostgresDb {
         }
         let mut pruned = 0;
         if prune {
-            let keep: Vec<&str> = seeds.iter().map(|(s, _)| s.as_str()).collect();
             pruned = sqlx::query(
                 "DELETE FROM rbac_bindings
                  WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
@@ -472,7 +500,7 @@ impl scarab_identity::RbacStore for PostgresDb {
             .bind(org)
             .bind(project)
             .bind(via)
-            .bind(&keep)
+            .bind(&subjects)
             .execute(&mut *tx)
             .await
             .map_err(identity_err)?

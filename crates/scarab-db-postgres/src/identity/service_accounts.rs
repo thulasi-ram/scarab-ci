@@ -306,7 +306,7 @@ impl ServiceAccountStore for PostgresDb {
         let mut tx = self
             .locked_service_account(token.scope.org(), &token.owner_subject)
             .await?;
-        insert_api_token(&mut *tx, token, hash)
+        insert_api_token(&mut tx, token, hash)
             .await
             .map_err(|e| ServiceAccountError::Store(e.to_string()))?;
         commit_with(tx, event).await

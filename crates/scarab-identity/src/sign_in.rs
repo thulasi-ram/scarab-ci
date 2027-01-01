@@ -60,6 +60,8 @@ pub enum SignInRefusal {
     /// Scarab could not look the person up. The server's own log has the
     /// error.
     ProviderFailed,
+    /// An install-wide Owner removed the person's access.
+    AccessRemoved,
 }
 
 impl SignInRefusal {
@@ -71,6 +73,7 @@ impl SignInRefusal {
             Self::LinkOnlyProvider => "link_only_provider",
             Self::CodeRefused => "code_refused",
             Self::ProviderFailed => "provider_failed",
+            Self::AccessRemoved => "access_removed",
         }
     }
 
@@ -79,6 +82,7 @@ impl SignInRefusal {
         match error {
             IdentityError::LinkOnly(_) => Self::LinkOnlyProvider,
             IdentityError::Issuance(_) => Self::ProviderFailed,
+            IdentityError::AccessRemoved => Self::AccessRemoved,
             _ => Self::CodeRefused,
         }
     }

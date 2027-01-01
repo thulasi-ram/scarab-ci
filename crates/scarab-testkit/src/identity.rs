@@ -519,6 +519,7 @@ impl IdentitiesState {
                 claimed_at: Some(0),
                 merged_into: None,
                 kind: scarab_identity::PrincipalKind::Person,
+                removed_at: None,
             },
         );
         self.identities.insert(
@@ -540,6 +541,7 @@ impl IdentitiesState {
                 claimed_at: None,
                 merged_into: None,
                 kind: scarab_identity::PrincipalKind::Person,
+                removed_at: None,
             },
         );
         self.placeholders.insert(id.clone());
@@ -614,6 +616,7 @@ impl IdentitiesState {
                         claimed_at: claim.then_some(now_ms),
                         merged_into: None,
                         kind: scarab_identity::PrincipalKind::Person,
+                        removed_at: None,
                     },
                 );
                 id
