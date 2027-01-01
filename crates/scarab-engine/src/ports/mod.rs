@@ -322,6 +322,28 @@ pub trait RunStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<RunSummary>, DbError>;
 
+    /// For each pipeline of one tenant `(org, project)` that has Runs, its
+    /// newest `runs` Runs, newest first. At most `pipelines` pipelines, by
+    /// name; the cost follows those two numbers, not how many Runs the
+    /// Project has, so a pipeline that last ran long ago is still found.
+    async fn recent_runs_by_pipeline(
+        &self,
+        org: &str,
+        project: &str,
+        pipelines: u32,
+        runs: u32,
+    ) -> Result<Vec<crate::PipelineRecentRuns>, DbError>;
+
+    /// The newest Runs of one tenant `(org, project)` that `actor` started by
+    /// hand (trigger `manual`, the same handle), newest first.
+    async fn runs_started_by_hand(
+        &self,
+        org: &str,
+        project: &str,
+        actor: &str,
+        limit: u32,
+    ) -> Result<Vec<crate::HandStartedRun>, DbError>;
+
     /// The Projects of `org` whose Runs named `environment` — every Run
     /// carrying that deploy context, whatever its status — sorted.
     /// Read from Run history, so it names the Projects whose Pipeline YAML

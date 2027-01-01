@@ -12044,12 +12044,61 @@
         ]
       }
     },
+    "/v1/repos/{org}/{repo}/pipelines/recent-runs": {
+      "get": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "The recent Runs of each pipeline of a repository, and the pipelines and\nrefs the caller used last. Read capability on the repository, as for its\nlist of Runs.",
+        "operationId": "recent_runs",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "project (repo) name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRecentRunsResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/repos/{org}/{repo}/pipelines/{name}/interface": {
       "get": {
         "tags": [
           "Repositories"
         ],
-        "summary": "The compiled, typed launch-parameter schema for one selected pipeline\n— the on-selection describe. Resolves `ref` to a concrete\ncommit (echoed back), reads the named pipeline there, and **fully compiles**\nit (reusing the shared [`prefetch_libs_and_compile`] — this is where the\nlib-prefetch cost is justified), returning `interface.inputs` as typed\n[`ParamSpec`](scarab_pipeline::ParamSpec)s. The response is a pure function of\nthe compiled IR — the same path dispatch rides, no parallel parser — so a\ncompile error surfaces as a structured 4xx (never a 500), identical to\ndispatch. Read capability.",
+        "summary": "The compiled, typed launch-parameter schema for one selected pipeline\n— the on-selection describe. Resolves `ref` to a concrete\ncommit (echoed back), reads the named pipeline there, and **fully compiles**\nit (reusing the shared [`prefetch_libs_and_compile`] — this is where the\nlib-prefetch cost is justified), returning `interface.inputs` as typed\n[`ParamSpec`](scarab_pipeline::ParamSpec)s. The inputs are a pure function of\nthe compiled IR — the same path dispatch rides, no parallel parser — so a\ncompile error surfaces as a structured 4xx (never a 500), identical to\ndispatch. Read capability.",
         "operationId": "pipeline_interface",
         "parameters": [
           {
@@ -16123,6 +16172,13 @@
             "type": "boolean",
             "description": "This pipeline declares `on: api` — its programmatic dispatch sibling."
           },
+          "display_category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file's `display_category:`, the heading to list it under. Display\nonly. Absent when it has none, or one that does not compile."
+          },
           "error": {
             "type": [
               "string",
@@ -16137,6 +16193,13 @@
           "name": {
             "type": "string",
             "description": "What a describe/dispatch call passes as `pipeline`: the bare name\n(e.g. `deploy`), or the file's path (`.scarab/deploy.yml`) when a\n`.yaml` and a `.yml` share the bare name."
+          },
+          "run_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name its Runs carry (a Run's `pipeline`), when that is not `name`:\nthe file's `name:`."
           }
         }
       },
@@ -21899,6 +21962,44 @@
           }
         }
       },
+      "OwnPipelineDto": {
+        "type": "object",
+        "description": "A pipeline the caller started by hand.",
+        "required": [
+          "pipeline",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the caller last started it (epoch millis)."
+          },
+          "pipeline": {
+            "type": "string",
+            "description": "The name its Runs carry."
+          }
+        }
+      },
+      "OwnRefDto": {
+        "type": "object",
+        "description": "A branch or tag the caller started a Run from.",
+        "required": [
+          "git_ref",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the caller last started a Run from it (epoch millis)."
+          },
+          "git_ref": {
+            "type": "string",
+            "description": "The full ref name, such as `refs/heads/main`."
+          }
+        }
+      },
       "PasskeyDto": {
         "type": "object",
         "description": "One of the caller's passkeys.",
@@ -22195,19 +22296,52 @@
         },
         "additionalProperties": false
       },
+      "PipelineEnvironmentDto": {
+        "type": "object",
+        "description": "The Environment a pipeline names, as its next Run meets it.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "approvals": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many people have to approve. Absent when the number is not known\nbefore the Run, for example when a group is an approver and one\nperson can approve for more than one of them; and when nobody has to.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "PipelineInterfaceResponse": {
         "type": "object",
-        "description": "`GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the\ncompiled, typed launch-parameter schema for ONE selected pipeline. A pure function of the compiled IR — the same compile path dispatch\nrides — so the form and the run validate against byte-identical specs.",
+        "description": "`GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the\ncompiled, typed launch-parameter schema for ONE selected pipeline, and the\nSteps its Run would have. The inputs are a pure function of the compiled\nIR — the same compile path dispatch rides — so the form and the run\nvalidate against byte-identical specs.",
         "required": [
           "sha",
           "manual",
           "api",
-          "inputs"
+          "inputs",
+          "steps"
         ],
         "properties": {
           "api": {
             "type": "boolean",
             "description": "This pipeline opts into `api` dispatch (`on: api`)."
+          },
+          "environment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PipelineEnvironmentDto",
+                "description": "The Environment it names, if it names one."
+              }
+            ]
           },
           "inputs": {
             "type": "array",
@@ -22236,6 +22370,156 @@
           "sha": {
             "type": "string",
             "description": "The ref resolved to a concrete commit — the interface reflects this exact\ncommit; a subsequent dispatch should pin to it."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineStepDto"
+            },
+            "description": "The Steps and gates a Run started now would have, in the pipeline's\norder, with the approval gate its Environment adds. Read before the\ninputs are known, so a Step that its `when:` leaves out of the Run is\nlisted too."
+          }
+        }
+      },
+      "PipelineRecentRunDto": {
+        "type": "object",
+        "description": "One recent Run of a pipeline. Each field is as in the repository's list\nof Runs.",
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "duration_ms"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "run_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "PipelineRecentRunsDto": {
+        "type": "object",
+        "description": "One pipeline's recent Runs.",
+        "required": [
+          "pipeline",
+          "runs"
+        ],
+        "properties": {
+          "pipeline": {
+            "type": "string",
+            "description": "The name its Runs carry as `pipeline`: a catalog entry's `run_name`,\nelse its `name`."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineRecentRunDto"
+            },
+            "description": "Newest first, at most ten."
+          },
+          "usual_duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The median duration of those that succeeded, in milliseconds. Absent\nwith fewer than three."
+          }
+        }
+      },
+      "PipelineRecentRunsResponse": {
+        "type": "object",
+        "required": [
+          "pipelines",
+          "more",
+          "your_pipelines",
+          "your_refs"
+        ],
+        "properties": {
+          "more": {
+            "type": "boolean",
+            "description": "More than 300 pipelines have Runs: one that is not listed may have\nrun."
+          },
+          "pipelines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineRecentRunsDto"
+            },
+            "description": "Every pipeline that has Runs, by the name its Runs carry, sorted. At\nmost 300."
+          },
+          "your_pipelines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnPipelineDto"
+            },
+            "description": "The pipelines the caller started by hand last, newest first, at most\nfive."
+          },
+          "your_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnRefDto"
+            },
+            "description": "The branches and tags the caller started a Run from last, newest\nfirst, at most five."
+          }
+        }
+      },
+      "PipelineStepDto": {
+        "type": "object",
+        "description": "One Step or gate of a pipeline, before a Run of it.",
+        "required": [
+          "id",
+          "needs",
+          "environment_approval_gate",
+          "deploy",
+          "origin"
+        ],
+        "properties": {
+          "deploy": {
+            "type": "boolean",
+            "description": "Marked `deploy: true`."
+          },
+          "environment_approval_gate": {
+            "type": "boolean",
+            "description": "The Environment's approvers release this gate. True also for the gate\nthe Environment adds itself, whose `origin` has kind `environment`."
+          },
+          "gate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The gate kind (`manual`, `timer`, `external`, `plugin`), for a gate."
+          },
+          "id": {
+            "type": "string"
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The Steps this one waits for, by id."
+          },
+          "origin": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OriginLinkDto"
+            },
+            "description": "The chain of `invoke`s the Step came through, outermost first. Empty\nfor a Step written in the pipeline file."
           }
         }
       },

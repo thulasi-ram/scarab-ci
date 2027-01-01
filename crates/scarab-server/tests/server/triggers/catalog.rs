@@ -39,6 +39,13 @@ steps:
 const CI_YAML: &str = "on: { push: {} }\nsteps: [{ id: build, image: busybox }]";
 
 fn app(forge: scarab_testkit::FakeForge) -> axum::Router {
+    app_with(forge, |st| st)
+}
+
+fn app_with(
+    forge: scarab_testkit::FakeForge,
+    extra: impl FnOnce(AppState) -> AppState,
+) -> axum::Router {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     let clock = Arc::new(FakeClock::new(1_000));
     let logs = Arc::new(LogService::new(
@@ -46,7 +53,9 @@ fn app(forge: scarab_testkit::FakeForge) -> axum::Router {
         db.clone(),
     ));
     let forge: Arc<dyn scarab_forge::ForgePort> = Arc::new(forge);
-    router(AppState::new(db as Arc<dyn Db>, clock, logs).with_forge(forge))
+    router(extra(
+        AppState::new(db as Arc<dyn Db>, clock, logs).with_forge(forge),
+    ))
 }
 
 async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
@@ -134,6 +143,102 @@ async fn catalog_lists_pipelines_with_flags_and_resolved_sha_excluding_lib() {
         "push-only pipeline is not manually dispatchable"
     );
     assert_eq!(ci["api"], false);
+}
+
+/// A file with a `name:` has Runs under that name, not the one it is
+/// dispatched by; the page matches the two by `run_name`. Kills: a catalog
+/// that leaves the name or the category out, and one that lists a pipeline
+/// as unreadable for a category it cannot use.
+#[tokio::test]
+async fn catalog_gives_the_category_and_the_name_runs_carry() {
+    let forge = scarab_testkit::FakeForge::new()
+        .with_file(
+            ".scarab/deploy.yaml",
+            "name: Ship it\ndisplay_category: Deploys\non: { manual: {} }\nsteps: [{ id: a, image: busybox }]",
+        )
+        .with_file(
+            ".scarab/smoke.yaml",
+            "display_category: [Deploys]\non: { manual: {} }\nsteps: [{ id: a, image: busybox }]",
+        );
+    let (status, body) = get_json(&app(forge), "/v1/repos/acme/web/pipelines").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["pipelines"],
+        serde_json::json!([
+            { "name": "deploy", "run_name": "Ship it", "display_category": "Deploys",
+              "manual": true, "api": false },
+            { "name": "smoke", "manual": true, "api": false },
+        ])
+    );
+}
+
+/// The Steps the page draws are those of the Run it would start, the gate
+/// its Environment adds included. Kills: drawing the file's Steps alone,
+/// which promises a deploy that starts at once; and calling a gate of an
+/// Environment with no approvers an approval.
+#[tokio::test]
+async fn interface_lists_the_steps_with_the_gate_the_environment_adds() {
+    let yaml = "on: { manual: {} }\nenvironment: ENV\nsteps:\n  - { id: build, image: busybox }\n  - { id: hold, gate: manual }\n  - { id: rollout, image: busybox, needs: [build], deploy: true }\n  - { id: notify, image: busybox, needs: [hold], deploy: true }\n";
+    let forge = scarab_testkit::FakeForge::new()
+        .with_file(".scarab/prod.yaml", &yaml.replace("ENV", "prod"))
+        .with_file(".scarab/dev.yaml", &yaml.replace("ENV", "dev"));
+    let approvers = scarab_project::EnvironmentProtectionRules {
+        approvers: vec!["ana".into(), "ben".into()],
+        ..Default::default()
+    };
+    let governance = scarab_testkit::InMemoryEnvironmentGovernance::new()
+        .with_project_overlay("acme", "web", "prod", approvers)
+        .with_project_overlay("acme", "web", "dev", Default::default());
+    let app = app_with(forge, |st| {
+        st.with_environment_governance(Arc::new(governance))
+    });
+    let steps = |body: &serde_json::Value| -> Vec<(String, serde_json::Value, bool)> {
+        body["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().unwrap().to_string(),
+                    s["needs"].clone(),
+                    s["environment_approval_gate"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let step =
+        |id: &str, needs: &[&str], approval| (id.to_string(), serde_json::json!(needs), approval);
+
+    let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines/prod/interface").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        steps(&body),
+        vec![
+            step("build", &[], false),
+            step("hold", &[], true),
+            step("environment-approval", &["build"], true),
+            step("rollout", &["build", "environment-approval"], false),
+            step("notify", &["hold"], false),
+        ]
+    );
+    assert_eq!(body["steps"][2]["origin"][0]["kind"], "environment");
+    assert_eq!(
+        body["environment"],
+        serde_json::json!({ "name": "prod", "approvals": 2 })
+    );
+
+    let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines/dev/interface").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        steps(&body),
+        vec![
+            step("build", &[], false),
+            step("hold", &[], false),
+            step("rollout", &["build"], false),
+            step("notify", &["hold"], false),
+        ]
+    );
+    assert_eq!(body["environment"], serde_json::json!({ "name": "dev" }));
 }
 
 #[tokio::test]

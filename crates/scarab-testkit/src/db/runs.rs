@@ -194,6 +194,65 @@ impl InMemoryState {
         Ok(out)
     }
 
+    fn recent_runs_by_pipeline(
+        &mut self,
+        org: &str,
+        project: &str,
+        pipelines: u32,
+        runs: u32,
+    ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
+        let all = self.list_runs_for_tenant(org, project, &Default::default(), u32::MAX)?;
+        let mut by_name: std::collections::BTreeMap<String, Vec<_>> = Default::default();
+        for s in all {
+            if let Some(name) = s.pipeline.filter(|n| n.chars().count() <= 200) {
+                by_name
+                    .entry(name)
+                    .or_default()
+                    .push(scarab_engine::PipelineRecentRun {
+                        run: s.run,
+                        run_number: s.run_number,
+                        status: s.status,
+                        created_at: s.created_at,
+                        updated_at: s.updated_at,
+                    });
+            }
+        }
+        Ok(by_name
+            .into_iter()
+            .take(pipelines as usize)
+            .map(|(pipeline, mut of_it)| {
+                of_it.truncate(runs as usize);
+                scarab_engine::PipelineRecentRuns {
+                    pipeline,
+                    runs: of_it,
+                }
+            })
+            .collect())
+    }
+
+    fn runs_started_by_hand(
+        &mut self,
+        org: &str,
+        project: &str,
+        actor: &str,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::HandStartedRun>, DbError> {
+        Ok(self
+            .list_runs_for_tenant(org, project, &Default::default(), u32::MAX)?
+            .into_iter()
+            .filter(|s| {
+                s.trigger_kind.as_deref() == Some("manual") && s.actor.as_deref() == Some(actor)
+            })
+            .take(limit as usize)
+            .map(|s| scarab_engine::HandStartedRun {
+                run: s.run,
+                pipeline: s.pipeline,
+                git_ref: s.git_ref,
+                created_at: s.created_at,
+            })
+            .collect())
+    }
+
     fn projects_with_runs_in(&self, org: &str, environment: &str) -> Result<Vec<String>, DbError> {
         let mut projects: Vec<String> = self
             .run_deploy
@@ -576,6 +635,28 @@ impl RunStore for InMemoryDb {
     ) -> Result<Vec<RunSummary>, DbError> {
         self.state()
             .list_runs_for_tenant(org, project, filter, limit)
+    }
+
+    async fn recent_runs_by_pipeline(
+        &self,
+        org: &str,
+        project: &str,
+        pipelines: u32,
+        runs: u32,
+    ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
+        self.state()
+            .recent_runs_by_pipeline(org, project, pipelines, runs)
+    }
+
+    async fn runs_started_by_hand(
+        &self,
+        org: &str,
+        project: &str,
+        actor: &str,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::HandStartedRun>, DbError> {
+        self.state()
+            .runs_started_by_hand(org, project, actor, limit)
     }
 
     async fn projects_with_runs_in(

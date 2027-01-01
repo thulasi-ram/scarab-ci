@@ -592,6 +592,11 @@ fn route_list(routes: Routes) -> Routes {
             list_repo_runs,
         )
         .get(
+            "/v1/repos/{org}/{repo}/pipelines/recent-runs",
+            &ops::RUN_READ,
+            crate::api::runs::recent::recent_runs,
+        )
+        .get(
             "/v1/repos/{org}/{repo}/refused-runs",
             &ops::RUN_READ,
             refused_runs::list_refused_runs,

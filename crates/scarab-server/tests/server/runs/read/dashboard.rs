@@ -199,3 +199,77 @@ async fn projects_are_ordered_by_last_run_at() {
         "never-run repo has no recency key"
     );
 }
+
+/// What the Run pipeline page shows beside each pipeline, and the caller's
+/// own pipelines and branches. Kills: a usual duration that counts failed
+/// Runs or is given from one Run; another person's Runs, or a push, among
+/// the caller's own; one pipeline or branch listed twice; and a commit
+/// offered as a branch.
+#[tokio::test]
+async fn recent_runs_of_each_pipeline_and_what_the_caller_ran_last() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(0));
+    let app = router(app_state(db.clone(), clock));
+    let sha = "a".repeat(40);
+    // (id, pipeline, started at, kind, actor, ref)
+    for (id, pipeline, at, kind, actor, git_ref) in [
+        ("d1", "deploy", 1, "manual", "anonymous", "refs/heads/main"),
+        ("d2", "deploy", 2, "manual", "anonymous", "refs/heads/fix"),
+        ("d3", "deploy", 3, "manual", "anonymous", "refs/heads/main"),
+        ("o1", "restore", 4, "manual", "anonymous", sha.as_str()),
+        ("o2", "other", 5, "manual", "ben", "refs/heads/bens"),
+        ("c1", "ci", 6, "push", "anonymous", "refs/heads/pushed"),
+    ] {
+        tenanted_run(&db, id, "acme", "web", at).await;
+        let run = RunId(id.into());
+        db.set_run_pipeline(&run, pipeline).await.unwrap();
+        db.set_run_origin(
+            &run,
+            kind,
+            Some(actor),
+            Some(git_ref),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/repos/acme/web/pipelines/recent-runs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    let names: Vec<_> = body["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["pipeline"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ci", "deploy", "other", "restore"]);
+    assert_eq!(body["pipelines"][1]["runs"][0]["id"], "d3");
+    // None of them succeeded, so nothing says how long one usually takes.
+    assert!(body["pipelines"][1].get("usual_duration_ms").is_none());
+    assert_eq!(body["more"], false);
+    assert_eq!(
+        body["your_pipelines"],
+        serde_json::json!([
+            { "pipeline": "restore", "at": 4 },
+            { "pipeline": "deploy", "at": 3 },
+        ])
+    );
+    assert_eq!(
+        body["your_refs"],
+        serde_json::json!([
+            { "git_ref": "refs/heads/main", "at": 3 },
+            { "git_ref": "refs/heads/fix", "at": 2 },
+        ])
+    );
+}

@@ -262,6 +262,106 @@ impl RunStore for PostgresDb {
         rows.into_iter().map(run_summary_from_row).collect()
     }
 
+    async fn recent_runs_by_pipeline(
+        &self,
+        org: &str,
+        project: &str,
+        pipelines: u32,
+        runs: u32,
+    ) -> Result<Vec<scarab_engine::PipelineRecentRuns>, DbError> {
+        // Postgres has no skip scan, so `names` is one written out: each
+        // round is one descent of `runs_pipeline_recent_idx` (0187) to the
+        // next name, and the LIMIT over it stops the rounds. Then the newest
+        // Runs of each name, from the same index. `length(…) <= 200` is the
+        // index's own predicate, repeated so the planner uses it: a Run is
+        // stamped with at most that many characters.
+        const OF_PROJECT: &str = "r.tenant_org = $1
+               AND lower(r.tenant_project COLLATE \"C\") = lower($2 COLLATE \"C\")
+               AND length(r.pipeline) <= 200";
+        let rows = sqlx::query(&format!(
+            "WITH RECURSIVE names AS (
+                 (SELECT r.pipeline FROM runs r WHERE {OF_PROJECT}
+                  ORDER BY r.pipeline LIMIT 1)
+                 UNION ALL
+                 SELECT (SELECT r.pipeline FROM runs r
+                         WHERE {OF_PROJECT} AND r.pipeline > n.pipeline
+                         ORDER BY r.pipeline LIMIT 1)
+                 FROM names n WHERE n.pipeline IS NOT NULL
+             )
+             SELECT n.pipeline, l.id, l.run_number, l.status, l.created_at, l.updated_at
+             FROM (SELECT pipeline FROM names WHERE pipeline IS NOT NULL LIMIT $3) n
+             CROSS JOIN LATERAL (
+                 SELECT r.id, r.run_number, r.status, r.created_at, r.updated_at
+                 FROM runs r
+                 WHERE {OF_PROJECT} AND r.pipeline = n.pipeline
+                 ORDER BY r.created_at DESC, r.id DESC
+                 LIMIT $4
+             ) l
+             ORDER BY n.pipeline, l.created_at DESC, l.id DESC"
+        ))
+        .bind(org)
+        .bind(project)
+        .bind(pipelines as i64)
+        .bind(runs as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut out: Vec<scarab_engine::PipelineRecentRuns> = Vec::new();
+        for r in rows {
+            let pipeline: String = r.get("pipeline");
+            let run = scarab_engine::PipelineRecentRun {
+                run: RunId(r.get("id")),
+                run_number: r.get("run_number"),
+                status: run_status_from_str(r.get("status"))?,
+                created_at: Timestamp(r.get("created_at")),
+                updated_at: Timestamp(r.get("updated_at")),
+            };
+            match out.last_mut().filter(|p| p.pipeline == pipeline) {
+                Some(p) => p.runs.push(run),
+                None => out.push(scarab_engine::PipelineRecentRuns {
+                    pipeline,
+                    runs: vec![run],
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    async fn runs_started_by_hand(
+        &self,
+        org: &str,
+        project: &str,
+        actor: &str,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::HandStartedRun>, DbError> {
+        // `runs_started_by_hand_idx` (0188).
+        let rows = sqlx::query(
+            "SELECT id, pipeline, origin_ref, created_at FROM runs
+             WHERE tenant_org = $1
+               AND lower(tenant_project COLLATE \"C\") = lower($2 COLLATE \"C\")
+               AND origin_trigger_kind = 'manual'
+               AND origin_actor = $3
+             ORDER BY created_at DESC, id DESC
+             LIMIT $4",
+        )
+        .bind(org)
+        .bind(project)
+        .bind(actor)
+        .bind(limit as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| scarab_engine::HandStartedRun {
+                run: RunId(r.get("id")),
+                pipeline: r.get("pipeline"),
+                git_ref: r.get("origin_ref"),
+                created_at: Timestamp(r.get("created_at")),
+            })
+            .collect())
+    }
+
     async fn projects_with_runs_in(
         &self,
         org: &str,

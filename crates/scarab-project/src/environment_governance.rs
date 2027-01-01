@@ -14,7 +14,7 @@
 //! [`OrgEnvironment`]: crate::OrgEnvironment
 
 use async_trait::async_trait;
-use scarab_identity::ChangeRecord;
+use scarab_identity::{names_a_group, ChangeRecord};
 
 use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules, EnvironmentId,
@@ -258,6 +258,26 @@ impl EffectiveProtection {
         let mut approvers = self.approvers.clone();
         approvers.sort();
         (approvers, self.approval_gate.required_approvals)
+    }
+
+    /// How many people will have to approve, when the rules alone say it: a
+    /// person named twice counts once. `None` with no approvers, and where
+    /// the number depends on who approves: every entry must be met and one
+    /// is a group, whose member may meet another entry too; or a count from
+    /// the baseline beside overlay approvers, who may be counted in it.
+    pub fn approvals_known_before_a_run(&self) -> Option<u32> {
+        if self.approvers.is_empty() {
+            return None;
+        }
+        let has_group = self.approvers.iter().any(|a| names_a_group(a));
+        match self.approval_gate.required_approvals {
+            Some(_) if !self.overlay_approvers.is_empty() => None,
+            // As ApproverRules counts: no more than the people there are.
+            Some(n) if !has_group => Some(n.min(self.approvers.len() as u32)),
+            Some(n) => Some(n),
+            None if has_group => None,
+            None => Some(self.approvers.len() as u32),
+        }
     }
 
     /// The `require_reason` guardrail (ADR-0057 §3): a human dispatch
@@ -818,6 +838,32 @@ mod tests {
         let untrimmed = EnvironmentProjectEligibility::Projects(strings(&[" web"]));
         assert!(!untrimmed.admits("web"));
         assert!(untrimmed.admits(" web"));
+    }
+
+    /// The Run pipeline page says "2 approvals" only when that is what the
+    /// gate will ask for. Kills: a count where one person may meet two
+    /// entries (a group beside a person, a baseline count beside overlay
+    /// approvers), and a count above the number of people there are.
+    #[test]
+    fn the_number_of_approvals_is_given_only_when_the_rules_fix_it() {
+        let group = scarab_identity::MemberGroupId::from_random_bytes(
+            scarab_identity::MemberGroupKind::Scarab,
+            [7; 16],
+        );
+        let g = group.as_str();
+        let count = |approvers: &[&str], required: Option<u32>, over: &[&str]| {
+            let mut b = rules(approvers, &[]);
+            b.approval_gate.required_approvals = required;
+            let o = overlay(rules(over, &[]));
+            effective_protection(&b, Some(&o)).approvals_known_before_a_run()
+        };
+        assert_eq!(count(&[], None, &[]), None);
+        assert_eq!(count(&["ana", "ben"], None, &["ben", "cleo"]), Some(3));
+        assert_eq!(count(&["ana", g], None, &[]), None);
+        assert_eq!(count(&["ana", "ben"], Some(1), &[]), Some(1));
+        assert_eq!(count(&["ana"], Some(2), &[]), Some(1));
+        assert_eq!(count(&[g], Some(2), &[]), Some(2));
+        assert_eq!(count(&["ana", "ben"], Some(1), &["ben"]), None);
     }
 
     // --- effective_protection: one example per merge rule -----------------

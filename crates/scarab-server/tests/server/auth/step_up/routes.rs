@@ -208,6 +208,12 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/v1/repos/{org}/{repo}/runs", "run.read", "READ", "NO"),
     (
         "GET",
+        "/v1/repos/{org}/{repo}/pipelines/recent-runs",
+        "run.read",
+        "READ", "NO",
+    ),
+    (
+        "GET",
         "/v1/repos/{org}/{repo}/refused-runs",
         "run.read",
         "READ", "NO",

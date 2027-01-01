@@ -3003,6 +3003,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/repos/{org}/{repo}/pipelines/recent-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The recent Runs of each pipeline of a repository, and the pipelines and
+         *     refs the caller used last. Read capability on the repository, as for its
+         *     list of Runs.
+         */
+        get: operations["recent_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/repos/{org}/{repo}/pipelines/{name}/interface": {
         parameters: {
             query?: never;
@@ -3016,7 +3037,7 @@ export interface paths {
          *     commit (echoed back), reads the named pipeline there, and **fully compiles**
          *     it (reusing the shared [`prefetch_libs_and_compile`] — this is where the
          *     lib-prefetch cost is justified), returning `interface.inputs` as typed
-         *     [`ParamSpec`](scarab_pipeline::ParamSpec)s. The response is a pure function of
+         *     [`ParamSpec`](scarab_pipeline::ParamSpec)s. The inputs are a pure function of
          *     the compiled IR — the same path dispatch rides, no parallel parser — so a
          *     compile error surfaces as a structured 4xx (never a 500), identical to
          *     dispatch. Read capability.
@@ -4602,6 +4623,11 @@ export interface components {
             /** @description This pipeline declares `on: api` — its programmatic dispatch sibling. */
             api: boolean;
             /**
+             * @description The file's `display_category:`, the heading to list it under. Display
+             *     only. Absent when it has none, or one that does not compile.
+             */
+            display_category?: string | null;
+            /**
              * @description Set when this single file failed to parse — the rest of the catalog still
              *     lists (a broken sibling does not fail the whole listing).
              */
@@ -4614,6 +4640,11 @@ export interface components {
              *     `.yaml` and a `.yml` share the bare name.
              */
             name: string;
+            /**
+             * @description The name its Runs carry (a Run's `pipeline`), when that is not `name`:
+             *     the file's `name:`.
+             */
+            run_name?: string | null;
         };
         /**
          * @description A Check lane of the Run beside the default one, whose verdict is the
@@ -7776,6 +7807,26 @@ export interface components {
              */
             project?: string | null;
         };
+        /** @description A pipeline the caller started by hand. */
+        OwnPipelineDto: {
+            /**
+             * Format: int64
+             * @description When the caller last started it (epoch millis).
+             */
+            at: number;
+            /** @description The name its Runs carry. */
+            pipeline: string;
+        };
+        /** @description A branch or tag the caller started a Run from. */
+        OwnRefDto: {
+            /**
+             * Format: int64
+             * @description When the caller last started a Run from it (epoch millis).
+             */
+            at: number;
+            /** @description The full ref name, such as `refs/heads/main`. */
+            git_ref: string;
+        };
         /** @description One of the caller's passkeys. */
         PasskeyDto: {
             /** @description The credential may be synced to other devices (BE). */
@@ -7928,14 +7979,28 @@ export interface components {
             ir_version: number;
             steps: components["schemas"]["StepDto"][];
         };
+        /** @description The Environment a pipeline names, as its next Run meets it. */
+        PipelineEnvironmentDto: {
+            /**
+             * Format: int32
+             * @description How many people have to approve. Absent when the number is not known
+             *     before the Run, for example when a group is an approver and one
+             *     person can approve for more than one of them; and when nobody has to.
+             */
+            approvals?: number | null;
+            name: string;
+        };
         /**
          * @description `GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the
-         *     compiled, typed launch-parameter schema for ONE selected pipeline. A pure function of the compiled IR — the same compile path dispatch
-         *     rides — so the form and the run validate against byte-identical specs.
+         *     compiled, typed launch-parameter schema for ONE selected pipeline, and the
+         *     Steps its Run would have. The inputs are a pure function of the compiled
+         *     IR — the same compile path dispatch rides — so the form and the run
+         *     validate against byte-identical specs.
          */
         PipelineInterfaceResponse: {
             /** @description This pipeline opts into `api` dispatch (`on: api`). */
             api: boolean;
+            environment?: null | components["schemas"]["PipelineEnvironmentDto"];
             /**
              * @description The declared typed launch parameters (name, type, required, default,
              *     options, validate, description) — the compiled `interface.inputs`.
@@ -7955,6 +8020,85 @@ export interface components {
              *     commit; a subsequent dispatch should pin to it.
              */
             sha: string;
+            /**
+             * @description The Steps and gates a Run started now would have, in the pipeline's
+             *     order, with the approval gate its Environment adds. Read before the
+             *     inputs are known, so a Step that its `when:` leaves out of the Run is
+             *     listed too.
+             */
+            steps: components["schemas"]["PipelineStepDto"][];
+        };
+        /**
+         * @description One recent Run of a pipeline. Each field is as in the repository's list
+         *     of Runs.
+         */
+        PipelineRecentRunDto: {
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            duration_ms: number;
+            id: string;
+            /** Format: int64 */
+            run_number?: number | null;
+            status: string;
+        };
+        /** @description One pipeline's recent Runs. */
+        PipelineRecentRunsDto: {
+            /**
+             * @description The name its Runs carry as `pipeline`: a catalog entry's `run_name`,
+             *     else its `name`.
+             */
+            pipeline: string;
+            /** @description Newest first, at most ten. */
+            runs: components["schemas"]["PipelineRecentRunDto"][];
+            /**
+             * Format: int64
+             * @description The median duration of those that succeeded, in milliseconds. Absent
+             *     with fewer than three.
+             */
+            usual_duration_ms?: number | null;
+        };
+        PipelineRecentRunsResponse: {
+            /**
+             * @description More than 300 pipelines have Runs: one that is not listed may have
+             *     run.
+             */
+            more: boolean;
+            /**
+             * @description Every pipeline that has Runs, by the name its Runs carry, sorted. At
+             *     most 300.
+             */
+            pipelines: components["schemas"]["PipelineRecentRunsDto"][];
+            /**
+             * @description The pipelines the caller started by hand last, newest first, at most
+             *     five.
+             */
+            your_pipelines: components["schemas"]["OwnPipelineDto"][];
+            /**
+             * @description The branches and tags the caller started a Run from last, newest
+             *     first, at most five.
+             */
+            your_refs: components["schemas"]["OwnRefDto"][];
+        };
+        /** @description One Step or gate of a pipeline, before a Run of it. */
+        PipelineStepDto: {
+            /** @description Marked `deploy: true`. */
+            deploy: boolean;
+            /**
+             * @description The Environment's approvers release this gate. True also for the gate
+             *     the Environment adds itself, whose `origin` has kind `environment`.
+             */
+            environment_approval_gate: boolean;
+            /** @description The gate kind (`manual`, `timer`, `external`, `plugin`), for a gate. */
+            gate?: string | null;
+            id: string;
+            /** @description The Steps this one waits for, by id. */
+            needs: string[];
+            /**
+             * @description The chain of `invoke`s the Step came through, outermost first. Empty
+             *     for a Step written in the pipeline file.
+             */
+            origin: components["schemas"]["OriginLinkDto"][];
         };
         /**
          * @description Why a step is in a rerun plan (git-bug 4afaa3e).
@@ -20418,6 +20562,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineCatalogResponse"];
+                };
+            };
+        };
+    };
+    recent_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org slug */
+                org: string;
+                /** @description project (repo) name */
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRecentRunsResponse"];
                 };
             };
         };
