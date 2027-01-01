@@ -11,6 +11,9 @@ pub use crate::executor::{
 mod concurrency;
 pub use concurrency::{ConcurrencyPolicy, ReplacedWhile};
 
+mod recent_runs;
+pub use recent_runs::{HandStartedRun, PipelineRecentRun, PipelineRecentRuns};
+
 mod retention_periods;
 pub use retention_periods::{DueFiles, RetentionPeriods};
 
@@ -332,7 +335,7 @@ pub trait RunStore: Send + Sync {
         project: &str,
         pipelines: u32,
         runs: u32,
-    ) -> Result<Vec<crate::PipelineRecentRuns>, DbError>;
+    ) -> Result<Vec<PipelineRecentRuns>, DbError>;
 
     /// The newest Runs of one tenant `(org, project)` that `actor` started by
     /// hand (trigger `manual`, the same handle), newest first.
@@ -342,7 +345,7 @@ pub trait RunStore: Send + Sync {
         project: &str,
         actor: &str,
         limit: u32,
-    ) -> Result<Vec<crate::HandStartedRun>, DbError>;
+    ) -> Result<Vec<HandStartedRun>, DbError>;
 
     /// The Projects of `org` whose Runs named `environment` — every Run
     /// carrying that deploy context, whatever its status — sorted.

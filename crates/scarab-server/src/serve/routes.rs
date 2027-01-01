@@ -231,13 +231,13 @@ fn route_list(routes: Routes) -> Routes {
         download_artifact, download_file_input, get_attempt_consumed, get_step_results,
         get_workspace_file, list_artifacts, list_workspace,
     };
-    use crate::api::runs::catalog::{list_pipelines, list_refs, pipeline_interface};
     use crate::api::runs::create::{create_run, dispatch};
     use crate::api::runs::gates::{approve_gate, reject_gate, release_gate_external};
     use crate::api::runs::logs::{
         get_logs, get_service_logs, get_service_logs_raw, get_services, get_step_logs,
         get_step_logs_raw,
     };
+    use crate::api::runs::pipelines::catalog::{list_pipelines, list_refs, pipeline_interface};
     use crate::api::runs::read::{get_events, get_run, list_repo_runs, list_runs};
     use crate::api::runs::rerun::{
         ask_anyway, cancel_run, pin_run_snapshots, rerun_plan, rerun_step, retry_step,
@@ -594,7 +594,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/repos/{org}/{repo}/pipelines/recent-runs",
             &ops::RUN_READ,
-            crate::api::runs::recent::recent_runs,
+            crate::api::runs::pipelines::recent::recent_runs,
         )
         .get(
             "/v1/repos/{org}/{repo}/refused-runs",

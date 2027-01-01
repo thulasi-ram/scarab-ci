@@ -8,7 +8,7 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::runs::pipeline_steps::{planned_run, PipelineEnvironmentDto, PipelineStepDto};
+use crate::api::runs::pipelines::steps::{planned_run, PipelineEnvironmentDto, PipelineStepDto};
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::forge::logged_words;
