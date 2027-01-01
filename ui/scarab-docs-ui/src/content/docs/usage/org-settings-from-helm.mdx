@@ -278,6 +278,14 @@ and gives the items it does not list back to the UI, as a revision with `orgSett
 them. The next upgrade that lists such an item again is then refused without `take_over: true`. Keep that line
 in the values; it has no effect on an item the chart owns.
 
+### To 0.37
+
+Take every `self_approval` out of the values before you go back to 0.37. That version does not know the key and does not start with it: the
+new Pods stop with an error that names it. `helm rollback` to a release made with 0.37 brings back its values, which do not have it.
+
+On 0.37 an Environment that refused it lets people approve their own Runs. Put the key back in the values of the next
+upgrade. Without it, the chart then sets its Environments to `allow`.
+
 ### To 0.27
 
 Servers of 0.27 and older do not know which items the chart owns, and let an admin edit them. In an
