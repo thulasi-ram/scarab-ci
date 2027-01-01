@@ -91,6 +91,10 @@ given out. Each also has an <code dir="auto">_id</code> field beside it with the
 characters), which a rule can compare when it must name exactly one person. Inputs recorded
 before the id fields existed do not have them, so a rule reads them with <code dir="auto">has()</code>. <code dir="auto">GET /v1/policy-checkpoints</code> serves each checkpoint’s full input schema: every field, its type,
 whether it can be absent, and what it means. The editor completes field names from it.</p>
+<p>To keep the person who started a Run from approving its deploy, use the Environment’s own setting first:
+<a href="/scarab-ci/beta/usage/environments/#keep-people-from-approving-their-own-runs">Keep people from approving their own Runs</a>. It knows the approver list,
+linked accounts and unknown starters, and a Policy does not. Write a Policy when the rule is for every
+Environment of the org, for a gate that is not an Environment approval gate, or has an exception. Both can be on.</p>
 <p>At <code dir="auto">gate.resolve</code>, <code dir="auto">run.started_by</code> and <code dir="auto">run.started_by_id</code> name the person who started the Run:
 who dispatched it, or the person the forge account that pushed or opened the pull request is
 linked to. A follow-up Run (<code dir="auto">on: upstream</code>) keeps the person who started its chain.
