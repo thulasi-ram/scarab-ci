@@ -49,6 +49,7 @@ import { NewOrgConnection, WaitingConnections } from "../components/NewOrgConnec
 import { waitingCount } from "../waiting-connections";
 import Members from "../components/Members";
 import Groups from "../components/Groups";
+import ServiceAccounts from "../components/ServiceAccounts";
 import OrgEnvironments from "../components/OrgEnvironments";
 import Plugins from "../components/Plugins";
 import Libraries from "../components/Libraries";
@@ -375,6 +376,8 @@ function orgBody(id: string, org: string): JSX.Element {
       return <Members org={org} />;
     case "groups":
       return <Groups org={org} />;
+    case "service-accounts":
+      return <ServiceAccounts org={org} />;
     case "environments":
       return <OrgEnvironments org={org} />;
     case "plugins":

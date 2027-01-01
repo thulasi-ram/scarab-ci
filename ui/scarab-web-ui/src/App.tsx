@@ -16,6 +16,7 @@ import PluginManage from "./routes/PluginManage";
 import ConnectionManage from "./routes/ConnectionManage";
 import MemberManage from "./routes/MemberManage";
 import GroupManage from "./routes/GroupManage";
+import ServiceAccountManage from "./routes/ServiceAccountManage";
 import { EnvironmentManage, EnvironmentRedirect } from "./routes/EnvironmentPage";
 import ConfirmRequest from "./routes/ConfirmRequest";
 import OAuthAuthorize from "./routes/OAuthAuthorize";
@@ -75,6 +76,8 @@ export default function App() {
       <Route path="/orgs/:org/settings/members/:id/manage" component={MemberManage} />
       {/* One member group, by id. */}
       <Route path="/orgs/:org/settings/groups/:id/manage" component={GroupManage} />
+      {/* One service account, by id. */}
+      <Route path="/orgs/:org/settings/service-accounts/:id/manage" component={ServiceAccountManage} />
       {/* One Environment (git-bug c11abc5): its manage page inside the
           settings frame. Six segments with a static last one, so it collides
           with neither the settings sections nor /:org/:repo/runs/:id; the

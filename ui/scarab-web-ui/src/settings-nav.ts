@@ -62,6 +62,7 @@ export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "plugins", label: "Plugins", sub: "installed plugins", group: "Code" },
   { id: "members", label: "Members", sub: "who holds which role", group: "People" },
   { id: "groups", label: "Groups", sub: "people an environment's approvers can name", group: "People" },
+  { id: "service-accounts", label: "Service accounts", sub: "agents and services that act for no one person", group: "People" },
   { id: "tokens", label: "API tokens", sub: "every token issued in the org", group: "People" },
   { id: "environments", label: "Environments", sub: "where deploys land", group: "Deploys" },
   { id: "secrets", label: "Secrets", sub: "org-wide secrets", group: "Deploys" },
@@ -97,6 +98,10 @@ export const orgHref = (org: string, section: string) =>
 /** A member group's page. By id: a group can be renamed. */
 export const groupHref = (org: string, id: string) =>
   `${orgHref(org, "groups")}/${encodeURIComponent(id)}/manage`;
+
+/** A service account's page. */
+export const serviceAccountHref = (org: string, id: string) =>
+  `${orgHref(org, "service-accounts")}/${encodeURIComponent(id)}/manage`;
 
 /** The library review page of `org`, without a query. */
 export const libraryReviewHref = (org: string) => `${orgHref(org, "libraries")}/review`;
