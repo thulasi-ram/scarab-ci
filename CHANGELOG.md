@@ -18,6 +18,27 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Reading needs a role, on existing installs too.** Until now whoever signed in could read every org. After the upgrade a person who
+  holds no role reads nothing: the dashboard tells them so, with the handle to send to an admin.
+  - Not affected: the people in `scarab.oauth.owners`, everyone who has a role in an org or a repository (they read there, and no longer
+    elsewhere), and API tokens.
+  - To see who loses access, open **Organization settings › Members › Signed in, no role** in each org, before or after the upgrade.
+  - To give roles, use **Re-sync collaborators** on a repository's **Settings › Access** page, which takes them from the forge, or give a
+    role to each person on that list. An owner can also make a person [Reader on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+  - To keep it as it was, set `scarab.oauth.signInReads: everyone` before you upgrade.
+
+  [What signing in lets a person read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read).
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `crates/scarab-db-postgres/rollback/0189_revert.sql`.
+  Everyone who signs in reads every org again on 0.37. Roles on all orgs do nothing there, and are back after the next upgrade.
+
+### Features
+
+- **A role on all orgs.** An install-wide owner can make a person Reader or Admin in every org at once, with a passkey, on the person's
+  page under Members. It covers orgs added later, and its holder is not an approver through it.
+  [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+
 ### Documentation
 
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the

@@ -5,7 +5,9 @@
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** 0049 (sign-in and roles), 0069 and 0080 (Principals and linked accounts), 0073 (passkeys), 0086 (connected apps),
   0098 (member groups), 0101 (settings from Helm), 0103 (maintainers), 0110 (service accounts)
-- **Changes in 0049:** on a new install, signing in gives no role
+- **Changes in 0049:** signing in gives no role, unless the install says so
+- **Confirmed by the owner:** reading needs a role on every install after the upgrade, existing ones included (section 1), and Admin and
+  Reader on all orgs (section 2)
 - **Assumed, not yet confirmed by the owner** (each is easy to reverse, and the reversal is named):
   - a removed person is refused at sign-in until an Owner restores them (section 3; reverse by deleting one check);
   - a person who administers an org only through the role on all orgs cannot name themselves there (section 2; reverse by deleting one
@@ -34,7 +36,7 @@ One install is one company with many orgs. Orgs are not hostile to each other, s
 ### Example
 
 Erin joins Acme as a designer and signs in to Scarab to look around. Today she can read the logs of `acme/payments` and of the other five
-orgs. After this ADR, on a new install, she sees a page that says she has no role yet, with her handle to send to an admin. Dana of the
+orgs. After this ADR she sees a page that says she has no role yet, with her handle to send to an admin. Dana of the
 platform team holds Admin on all orgs and gives her Reader on `acme/website`. A year later Erin leaves. An Owner presses "Remove access"
 once: her session and her tokens stop at that moment, and the quarterly export no longer has a row with her name.
 
@@ -46,28 +48,19 @@ An install has one setting, **sign-in reads**:
 
 | Value | A person who signs in and holds no role |
 |---|---|
-| `everyone` | reads every org, as today |
-| `roles` | reads nothing until somebody gives them a role |
+| `roles` (the default) | reads nothing until somebody gives them a role |
+| `everyone` | reads every org, as before this ADR |
 
 Owners are not affected. API tokens never carried the global Reader, so they are not affected either.
 
-**The database decides the default, once.** Migration 0189 creates a table with one row. It writes `everyone` when somebody has signed in on
-this database before (a Principal with `claimed_at`, or a stored session), and `roles` otherwise. On an empty database all migrations run
-before anything else is written, so a new install always gets `roles`. An existing install gets `everyone` and nothing changes. An install
-that was running but where nobody ever signed in gets `roles`, and there is nobody to lock out.
+The setting is `scarab.oauth.signInReads` in the chart and `SCARAB_SIGN_IN_READS` in the server. Any other word fails the render, the
+pre-upgrade check and the start. Without the setting the value is `roles`, so a line lost from a values file never opens an install. Nothing
+is stored, and the server logs the value at start.
 
-The chart does not guess. `lookup` answers nothing under `helm template` and Argo CD, `.Release.IsInstall` is false or constant there, and
-a default in `values.yaml` cannot tell an upgrade from an install.
-
-**An operator can set it.** `scarab.oauth.signInReads` is empty by default. Empty renders nothing and the stored value holds. `roles` or
-`everyone` is used by the servers that carry it. Any other value fails the render, the pre-upgrade check and the start.
-
-**Removing the line never widens access.** A server that starts with `roles` also stores `roles`, with an install-wide security event. A
-server that starts with `everyone` stores nothing. So an operator who turns `roles` on and later loses the line in a values file keeps
-`roles`, and going back takes an explicit `everyone`. If the row is missing or holds another word, the server uses `roles` and logs an
-error. If the database does not answer, the server does not start, as for any other query it makes at start.
-
-The server logs the value and where it came from at start, and the access review (section 5) shows it.
+**The default is the same for an existing install.** After the upgrade a person without a role reads nothing there either, until somebody
+gives them one or the operator sets `everyone`. Scarab is beta, and one rule for every install is easier to explain and to audit than a
+rule that depends on when an install began. The release notes say who loses access, how to find them and the line that keeps the old
+behaviour. Owners on the owners list are let in as before, so there is always somebody who can give the first roles.
 
 **Where it applies.** One function gives a browser or CLI session its global roles: `session_principal` (`auth/roles.rs`). A session stored
 as an Owner's keeps Owner while the person is on the owners list, as today. The stored Reader counts in `everyone` and is dropped in
@@ -84,11 +77,11 @@ open their account page, link an account, register a passkey and sign out. A Run
 **Admins still learn who asked.** An org's "Signed in, no role" list comes from visits (252c7cf13). A refused visit by a signed-in browser
 session to an org Scarab knows is recorded the same way, and the answer does not change. Without that, the list would be empty for the people who need a role. At most one write for each person and org in 15 minutes on each replica, as today.
 
-**Before turning it on** the operator reads who would lose access: the access review has a row `reads_without_role` for each person who
+**Who loses access at the upgrade.** The access review has a row `reads_without_role` for each person who
 opened an org in the last 90 days and holds no role in it, and for each person whose linked account last signed in during the last 90 days
 and who holds no role anywhere. The second kind covers people who use only the CLI, whose visits are not recorded. Until the access review is
 built, each org's "Signed in, no role" list answers the first kind.
-Access older than 90 days is not in the list. "Re-sync collaborators" on an org gives roles from the forge in bulk.
+Access older than 90 days is not in the list. "Re-sync collaborators" on a repository gives roles from the forge in bulk.
 
 ### 2. Admin and Reader on all orgs
 
@@ -216,15 +209,14 @@ stays. Runs that the person started go on.
 person's browser goes on until it is closed, and so does an open debug shell. Both are checked when opened, which is a limit today too.
 The docs tell the operator to cancel an open shell's Step.
 
-### 4. An operator can have every GitHub host asked who left
+### 4. Every GitHub App host is asked who left
 
-The listing every 6 hours covers a GitHub host with more than 5 connections. The number becomes a setting, `scarab.oauth.listMembersAbove`,
-default 5, so nothing changes at an upgrade. With 0, each GitHub host that has a connection through a GitHub App is listed. The check at sign-in
-on hosts with few connections stays, so a new member is known at once. The existing guards stay: an empty answer changes nothing, and a rate
-limit ends the pass.
+Scarab asks GitHub for the members of each org every 6 hours. Today it does so only on a host with more than 5 connections. It will do so on
+every GitHub host that has a connection through a GitHub App, with no threshold and no setting. The check at sign-in on hosts with few
+connections stays, so a new member is known at once. The existing guards stay: an empty answer changes nothing, and a rate limit ends the pass.
 
-It is not 0 by default, because the first pass takes roles, tokens and approver entries from people who left long ago, and nothing
-restores them. The docs recommend 0 to an install that is audited.
+The first pass after the upgrade takes roles, tokens and approver entries from people who left long ago, and nothing restores them. That is
+what the listing is for. The release notes say so.
 
 Forgejo, and GitHub connections with a token, are still checked at sign-in only. The App needs the permission Members: read. Without it the
 org's page and the log say that Scarab cannot tell who left.
@@ -257,8 +249,9 @@ There is no idle limit, and no session longer than 24 hours.
 
 ## Consequences
 
-- On a new install the first people to sign in see nothing until an Owner or Admin gives a role. The install guide says to do this next.
-- The public demo needs `signInReads: everyone` in its values, because visitors are meant to look around. A new kind stack also gets `roles`.
+- People who sign in see nothing until an Owner or Admin gives a role, on an existing install from the upgrade on. The install guide and the
+  release notes say to do this next.
+- The public demo needs `signInReads: everyone` in its values, because visitors are meant to look around. The kind stack gets `roles`.
 - Docs that say "everyone who signs in can read every org" change: `deploy-helm.mdx`, the chart's README, `values.yaml` and `NOTES.txt`.
 - A member of the GitHub org does not read Scarab by being one. An org that wants that gives roles through "Re-sync collaborators".
 
@@ -266,36 +259,34 @@ There is no idle limit, and no session longer than 24 hours.
 
 | Change | For each request | Else |
 |---|---|---|
-| Sign-in reads | nothing for the setting (read at start); one indexed read of `rbac_bindings` for a read by a person who is not an Owner, as a write makes today. The dashboard goes from none (or one for each repository) to one | |
+| Sign-in reads | nothing for the setting; one indexed read of `rbac_bindings` for a read by a person who is not an Owner, as a write makes today. The dashboard goes from none (or one for each repository) to one | |
 | All-orgs role | no extra query; one primary key lookup inside the query that reads roles. For lists, that query also returns the orgs, for a person who holds the role | |
 | Removal | no extra query; one column of a row found by primary key | one transaction of some tens of rows for each removal |
-| Listing | none | with 0: about one GitHub call for 100 members of each org every 6 hours, one replica; for 5 orgs, 5 to 20 short queries |
+| Listing | none | about one GitHub call for 100 members of each org every 6 hours, one replica; for 5 orgs, 5 to 20 short queries |
 | Export | none | about 10 queries for each org, when asked |
 
-Migrations: two new tables and two nullable columns on `principals`. Adding them takes the exclusive lock on `principals` for a moment, with no
+Migrations: one new table and two nullable columns on `principals`. Adding them takes the exclusive lock on `principals` for a moment, with no
 rewrite and `lock_timeout = '5s'`. No index is built on an existing table.
 
 ### Upgrade and rollback
 
-- **Old and new servers together.** An old server gives every session Reader until it stops. That is what it gave before the upgrade on an
-  existing install, and a new install has no old servers. It ignores all-orgs roles (less access) and `removed_at`. Sessions, tokens and roles
-  are deleted rather than only marked, so a removed person has nothing left on an old server either, but could sign in again there.
+- **Old and new servers together.** An old server gives every session Reader until it stops, as it did before the upgrade. It ignores
+  all-orgs roles (less access) and `removed_at`. Sessions, tokens and roles are deleted rather than only marked, so a removed person has
+  nothing left on an old server either, but could sign in again there.
 - **Rollback.** A server of the version before does not start on the new database until the revert scripts ran. While it runs, everyone who
   signs in reads every org, all-orgs roles do nothing and removed people can sign in. The scripts and the release notes say so. An operator who
-  cannot accept that puts the sign-in provider's own access rule in front before rolling back. The revert scripts keep the tables and columns, so
-  the next upgrade finds `roles`, the grants and the removed people as they were. Without that, an install that began with `roles` would come
-  back as `everyone`.
-- **Restoring a backup** brings the row with it. One from before the operator chose `roles` says `everyone`: set the value in Helm as well.
+  cannot accept that puts the sign-in provider's own access rule in front before rolling back. The revert scripts keep the table and the columns, so
+  the next upgrade finds the grants and the removed people as they were.
 
 ## Alternatives considered
 
-**How to tell a new install from an existing one**
-- *`lookup` or `.Release.IsInstall` in the chart.* No migration. Both are wrong under GitOps, and a wrong answer either opens a new install or
-  locks out an existing one.
-- *A default of `roles` in `values.yaml`, with a note to set `everyone` before upgrading.* Easy to read. Everyone who misses the note is
-  locked out.
-- *Keep `everyone` as the default, and have the install guide set `roles`.* Nobody is locked out. A new install that misses the line is open,
-  which is what the owner decided against.
+**Who the new default is for**
+- *Keep `everyone` on installs that people have signed in to, and `roles` on new ones.* Nobody loses access at the upgrade. It needs a guess from
+  the database, a stored value so that a lost line does not open the install, and two sets of docs. An install from before would stay open
+  until somebody reads about the setting, which is the finding this ADR answers.
+- *Keep `everyone` as the default, and have the install guide set `roles`.* Nobody is locked out. An install that misses the line is open.
+- *No setting: reading always needs a role.* Simpler still. An install that anyone may look around in, such as the public demo, could not be
+  run.
 - *A switch in the UI.* No Helm change. One click would open or close the install, and the chart could not say what it is. Could be added later.
 
 **All-orgs roles**
@@ -313,7 +304,8 @@ rewrite and `lock_timeout = '5s'`. No index is built on an existing table.
   installs do not run. The same function can serve it later.
 
 **Listing**
-- *List every host by default.* No install has to know of the setting. At the upgrade people who left lose access, which nothing restores.
+- *A threshold an operator can set, with today's 5 as the default.* No roles go at the upgrade. People who left keep access on a small install
+  until somebody reads about the setting.
 - *Listen to GitHub's `organization` webhook.* Faster than 6 hours. A missed delivery is never noticed, so the listing would still be needed.
 
 **Export**

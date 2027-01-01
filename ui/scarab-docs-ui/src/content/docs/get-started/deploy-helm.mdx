@@ -580,26 +580,35 @@ server checks every request.
 
 | Value | A person who signs in and holds no role |
 |-------|------------------------------------------|
-| `roles` | reads nothing. The dashboard says so and shows the handle to send to an admin |
-| `everyone` | reads every org, as a [Reader](/scarab-ci/usage/api-tokens/#roles) |
-| empty (the default) | what the database says: `roles` on a new install, `everyone` on one where people had signed in before the setting existed |
+| `roles` (the default) | reads nothing. The dashboard says so and shows the handle to send to an admin |
+| `everyone` | reads every org, as a [Reader](/scarab-ci/usage/api-tokens/#roles). Only for an install whose logs and artifacts anyone who can sign in may read |
 
-An upgrade changes nobody's access. People in `scarab.oauth.owners` are not affected, and neither are API tokens, which
-never read more than their owner's own roles. Each server logs the value it uses, and where it came from, when it starts.
+People in `scarab.oauth.owners` are always let in. An API token never reads more than its owner's own roles, whatever the value.
+Each server logs the value when it starts.
 
-Before you set `roles` on an install that has `everyone`:
+To find the people who need a role and give them one:
 
-1. Open **Members › Signed in, no role** in each org. Those people opened the org in the last 90 days and would no longer
-   be able to read it. Someone who used only the command line is not in the list.
-2. Give a role to each one who should keep reading. **Re-sync collaborators** gives the roles the forge knows in one step.
-3. Set `scarab.oauth.signInReads: roles` and upgrade. It applies to open sessions too, from the next request.
+1. Open **Organization settings › Members › Signed in, no role** in each org. It lists the people who opened the org, or a
+   repository or Run of it, in the last 90 days, also those who were refused. Someone who used only the command line or only the
+   dashboard is not in it; an owner sees every sign-in under [Sign-in records](#sign-in-records).
+2. Give a role to each one who should read, in the org or in one repository. To take the roles from the forge, use
+   **Re-sync collaborators** on a repository's **Settings › Access** page.
+3. For someone who should read every org, give [Reader on all orgs](#a-role-on-all-orgs).
 
-The server stores `roles` when it starts with it, and the install-wide security log gets the event `sign_in_reads.roles`. If the
-line is later lost from your values, reading still needs a role. To go back, set `everyone`; it is never stored, so keep the
-line. Someone who signed in while it was `roles` reads every org again after their next sign-in.
+A role counts from the next request. A person who may not read a Run, a repository or an org gets the same answer as for
+one that does not exist. A Run that belongs to no repository can be read by owners of the install only.
 
-With `roles`, an address of a Run, repository or org that a person may not read says the same as one that does not exist.
-A Run that belongs to no repository can be read by owners of the install only.
+#### Upgrading from 0.37 or older
+
+Until 0.37 whoever signed in could read every org. After the upgrade a person who holds no role reads nothing, and one who holds a role
+in one org no longer reads the others. The list above is filled already, so you can give the roles before you upgrade. To
+keep what you had, set this before you upgrade:
+
+```yaml
+scarab:
+  oauth:
+    signInReads: everyone
+```
 
 ### A role on all orgs
 
