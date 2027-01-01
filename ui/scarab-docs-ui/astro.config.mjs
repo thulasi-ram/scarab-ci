@@ -83,6 +83,7 @@ export default defineConfig({
           navLinks: [
             { label: 'Get Started', link: '/get-started/overview/' },
             { label: 'Usage', link: '/usage/pipeline-syntax/' },
+            { label: 'Compare', link: '/compare/' },
             { label: 'References', link: '/reference/api/' },
             // The public demo. Absolute URLs are passed through untouched by
             // the theme (it only rewrites relative links), so no base here.
@@ -141,6 +142,27 @@ export default defineConfig({
             { label: 'Plugin UI (framed)', slug: 'usage/plugin-ui' },
             { label: 'Pushing to Amazon ECR', slug: 'usage/pushing-to-ecr' },
             { label: 'Environment Variables', slug: 'usage/environment-variables' },
+          ],
+        },
+        {
+          label: 'Compare',
+          items: [
+            { slug: 'compare' },
+            { slug: 'compare/jenkins' },
+            { slug: 'compare/tekton' },
+            { slug: 'compare/argo-workflows' },
+            { slug: 'compare/drone' },
+            { slug: 'compare/woodpecker' },
+            { slug: 'compare/hatchet' },
+          ],
+        },
+        {
+          label: 'Articles',
+          items: [
+            { slug: 'articles' },
+            { slug: 'articles/ci-server-restart' },
+            { slug: 'articles/sharing-files-between-pods' },
+            { slug: 'articles/forgejo-ci-on-kubernetes' },
           ],
         },
         {

@@ -49,6 +49,14 @@ release.yml uses that version's section as the GitHub Release text. See
   default branch and yours, and takes a pasted commit.
   [Starting a Run by hand](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-by-hand).
 
+### Documentation
+
+- **How Scarab compares** with Jenkins, Tekton, Argo Workflows, Drone, Woodpecker and Hatchet, and when it is the wrong choice.
+  [Compare](https://thulasi-ram.github.io/scarab-ci/compare/).
+- **Three articles**: what happens to a build when the CI server restarts, passing files between Pods without a shared volume, and
+  CI for Forgejo on Kubernetes. [Articles](https://thulasi-ram.github.io/scarab-ci/articles/).
+- **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
+
 ## [0.36.0] - 2027-01-01
 
 ### Breaking changes
