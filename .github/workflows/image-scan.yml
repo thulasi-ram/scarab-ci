@@ -1,0 +1,59 @@
+# Scan the images of the newest release, every week: a release does not change,
+# and the list of known CVEs does. image.yml scans the same way before a
+# release tag names an image (docs/security-scanning.md).
+#
+# Fails on a critical finding that has a fix. The images are public by then.
+# The failed run is in the Actions tab, its job summary has the table, and
+# GitHub mails the person who last edited the schedule below.
+name: image-scan
+
+on:
+  schedule:
+    # Mondays, after security.yml.
+    - cron: "53 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to scan, e.g. 0.36.0 or edge. Empty is the newest release.
+        required: false
+
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the repository and read the newest release
+      packages: read # pull from ghcr.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          IMAGE_BASE: ghcr.io/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+            TAG="${TAG#v}"
+          fi
+          scripts/sec/image_scan.sh \
+            "$IMAGE_BASE/scarab-server:$TAG" \
+            "$IMAGE_BASE/scarab-results-sidecar:$TAG" \
+            "$IMAGE_BASE/scarab-wsfetch:$TAG" \
+            "$IMAGE_BASE/scarab-credential-server:$TAG"

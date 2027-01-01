@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -74,6 +75,20 @@ class ChangelogTest(unittest.TestCase):
         self.assertTrue(out.startswith("### Bug Fixes\n\n- A fix.\n\n### Misc\n\n- A CI guard.\n\n## Install\n"))
         self.assertIn("--version 0.2.2 ", out)
         self.assertEqual(self.run_main("notes", "v0.9.0")[0], 1)
+
+    def test_notes_list_the_digests_they_are_given(self):
+        image, chart = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        digests = self.root / "digests.json"
+        digests.write_text(json.dumps({"images": {"scarab-server": image}, "chart": chart}))
+        code, out, _ = self.run_main("notes", "v0.2.2", str(digests))
+        self.assertEqual(code, 0)
+        self.assertIn(f"| `ghcr.io/thulasi-ram/scarab-server` | `{image}` |", out)
+        self.assertIn(f"| `ghcr.io/thulasi-ram/charts/scarab` | `{chart}` |", out)
+        self.assertNotIn("## Digests", self.run_main("notes", "v0.2.2")[1])
+        # A digest that did not arrive must not become an empty cell.
+        digests.write_text(json.dumps({"images": {"scarab-server": image}, "chart": ""}))
+        with self.assertRaises(ValueError):
+            self.run_main("notes", "v0.2.2", str(digests))
 
     def test_a_missing_or_empty_section_fails(self):
         self.assertEqual(self.run_main("section", "0.9.0")[0], 1)

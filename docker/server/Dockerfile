@@ -8,7 +8,7 @@
 # binary needs nothing but libc and CA roots for outbound TLS.
 
 # --- builder ---------------------------------------------------------------
-FROM rust:1-bookworm AS chef
+FROM rust:1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8 AS chef
 
 # aws-lc-sys (rustls, jsonwebtoken, rcgen) and ring (scarab-webauthn) compile
 # C; the bookworm base ships gcc, and aws-lc-sys's default build needs no
@@ -24,6 +24,14 @@ WORKDIR /src
 COPY rust-toolchain.toml ./
 RUN rustc --version
 RUN cargo install cargo-chef --locked --version 0.1.78
+
+# cargo-auditable writes the list of crates into the binary. Without it an SBOM
+# or a CVE scan of this image sees the Debian packages and no crate.
+ADD --checksum=sha256:fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3978cf2 \
+    https://static.crates.io/crates/cargo-auditable/cargo-auditable-0.7.8.crate /tmp/cargo-auditable.crate
+RUN tar -xzf /tmp/cargo-auditable.crate -C /tmp \
+    && cargo install --locked --path /tmp/cargo-auditable-0.7.8 \
+    && rm -rf /tmp/cargo-auditable*
 
 # Dependency caching (cargo-chef). This build used a BuildKit cache mount on
 # target/, which in CI started EMPTY on every runner — `cache-to: type=gha`
@@ -53,7 +61,8 @@ ARG SCARAB_GIT_SHA=
 
 # Build only the server binary in release mode, on top of the cooked
 # dependencies.
-RUN cargo build --release --locked -p scarab-server \
+RUN cargo auditable build --release --locked -p scarab-server \
+    && readelf --sections --wide target/release/scarab-server | grep -q '\.dep-v0' \
     && cp target/release/scarab-server /usr/local/bin/scarab-server
 
 # --- runtime ---------------------------------------------------------------
@@ -62,7 +71,7 @@ RUN cargo build --release --locked -p scarab-server \
 # shared brand assets from its sibling `ui/brand` via `../../../brand/...`
 # (the ASCII motifs, PR #18), so both must sit under a common `ui/` root here
 # or those relative imports resolve outside the tree and rollup fails.
-FROM node:22-bookworm-slim AS ui
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS ui
 WORKDIR /ui/scarab-web-ui
 COPY ui/scarab-web-ui/package.json ui/scarab-web-ui/package-lock.json ./
 RUN npm ci
@@ -71,7 +80,7 @@ COPY ui/brand /ui/brand
 COPY openapi.json /openapi.json
 RUN sed -i 's|../../openapi.json|/openapi.json|' package.json && npm run gen && npm run build
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \

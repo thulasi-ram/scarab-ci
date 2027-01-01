@@ -117,18 +117,43 @@ git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The tag starts three workflows:
+The tag starts two workflows:
 
-- `image.yml` checks the versions again, builds and pushes the three images,
-  and publishes the chart to `oci://ghcr.io/thulasi-ram/charts/scarab`.
-- `release.yml` creates the GitHub Release. Its text is the `[X.Y.Z]` section
-  of CHANGELOG.md, the install lines, and GitHub's list of merged pull
-  requests. It fails when the section is missing. The clone and build
-  libraries are released from github.com/scarab-ci/source and
-  github.com/scarab-ci/image.
+- `image.yml`, in this order:
+  1. checks the versions and the changelog section, and builds the four images;
+  2. writes an SBOM for each image and platform, and scans the images. A critical
+     finding that has a fix stops here (see below);
+  3. attests and signs each image's digest, and then gives it the tags `X.Y.Z`,
+     `X.Y` and `latest`;
+  4. publishes the chart to `oci://ghcr.io/thulasi-ram/charts/scarab` and signs
+     its digest;
+  5. calls `release.yml`, which creates the GitHub Release. Its text is the
+     `[X.Y.Z]` section of CHANGELOG.md, the install lines, the digest of each
+     image and of the chart, and GitHub's list of merged pull requests. The
+     SBOMs are its assets.
+
+  The Release comes last because it names the digests: when it exists, all it
+  names is public and signed. The clone and build libraries are
+  released from github.com/scarab-ci/source and github.com/scarab-ci/image.
 - `docs.yml` publishes the docs for the `X.Y` line. Between releases it publishes the docs of main as **latest (beta)**
   (`/scarab-ci/beta/`) when a merge changes them; the site opens on the highest release.
 
+### When the scan stops a release
+
+The `scan` job of the `image` run is red, and its job summary lists the findings.
+Nothing with the version in its name was published. Fix the finding on main
+([security-scanning.md](security-scanning.md#the-published-images)), and release
+the next patch version. To avoid it, look at the last `image` run on main before you
+tag: the same scan ran there and left a warning.
+
+### After a release
+
+Check one image the way a user would, with the commands in
+[Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
+
 To change the Release text afterwards, edit CHANGELOG.md on main and edit the
-Release by hand; a re-run of release.yml leaves an existing Release's text as
-it is.
+Release by hand; a re-run leaves an existing Release's text as it is. If a failed
+job has to be run again, use **Re-run failed jobs**. A re-run of all jobs builds
+new images with new digests and moves the version tags to them; the `release`
+job then fails until you put the new Digests table, which it prints, into the
+Release text.

@@ -128,3 +128,15 @@ slop:
 [doc('Security scanners; every finding in target/sec/report.html')]
 sec:
     scripts/sec/scan.sh
+
+# Critical CVEs with a fix in the published images of a tag (a version, `edge`
+# or `sha-<sha>`), on both platforms, with the Trivy version
+# scripts/sec/tools.sh pins. image.yml runs the same script on a release before
+# its tag names an image, and image-scan.yml every week on the newest release.
+[doc('Critical CVEs with a fix in the published images of a tag')]
+images tag:
+    scripts/sec/image_scan.sh \
+      ghcr.io/thulasi-ram/scarab-server:{{tag}} \
+      ghcr.io/thulasi-ram/scarab-results-sidecar:{{tag}} \
+      ghcr.io/thulasi-ram/scarab-wsfetch:{{tag}} \
+      ghcr.io/thulasi-ram/scarab-credential-server:{{tag}}
