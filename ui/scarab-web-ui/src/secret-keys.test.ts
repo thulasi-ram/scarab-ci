@@ -4,9 +4,11 @@ import {
   envSummary,
   foldLabel,
   isOrgKey,
+  isOrgs,
   keySummary,
   matrixFromNames,
   namesSetAt,
+  orgKeysAt,
   scopeLines,
   sortedKeys,
   stateText,
@@ -194,6 +196,16 @@ describe("the org's value for an Environment, on a repository's list", () => {
     expect(envSummary(orgEnvRow, "production")).toBe(
       "set here, overrides the org value for production",
     );
+  });
+
+  // Kills: a Set or Clear offered to a repository admin that the server
+  // refuses, or taken from them where the org has no value of its own for the
+  // Environment.
+  it("is the org's to replace where it has one, and nowhere else", () => {
+    const at = (c: string) => isOrgs(orgEnvRow, c);
+    expect([at("production"), at("staging"), at("qa"), at("")]).toEqual([true, true, false, false]);
+    expect(isOrgs(row("GHCR_TOKEN"), "qa")).toBe(false);
+    expect(orgKeysAt(m, "staging")).toEqual(["AWS_DEPLOY_ROLE"]);
   });
 });
 

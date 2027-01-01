@@ -17,6 +17,8 @@
 // compared by the rules the server uses (`splitDocuments`, `sameStoredText`).
 // Writes are kept for the page load.
 import checkpoints from "../fixtures/policy-checkpoints.json";
+import type { components } from "../api/schema";
+import { me } from "./identity";
 import { canonicalJson, sameStoredText, splitDocuments } from "../policy-yaml";
 
 const now = Date.now();
@@ -827,4 +829,145 @@ function crud(
     return json(p);
   }
   return json(p);
+}
+
+// ── Repository differences ──────────────────────────────────────────────
+// A row of each kind for acme's repositories, one repository that is not
+// enabled and left settings, and the CSV. `?differences=none|error|failed-part|refused`
+// picks another state.
+type DifferenceRow = components["schemas"]["DifferenceDto"];
+type Answer = components["schemas"]["RepositoryDifferencesDto"];
+
+let differencesScene = "";
+export function setDifferencesScene(name: string | null) {
+  differencesScene = name ?? "";
+}
+
+const differs = (
+  repository: string,
+  kind: string,
+  name: string,
+  verdict: string,
+  [org, here, explanation]: [string, string, string],
+  more: Partial<DifferenceRow> = {},
+): DifferenceRow => ({
+  repository,
+  repository_state: "enabled",
+  kind,
+  name,
+  verdict,
+  org,
+  here,
+  explanation,
+  changed_at: ago(12 * day),
+  changed_by: "j.lee",
+  ...more,
+});
+
+const DIFFERENCES: DifferenceRow[] = [
+  differs("infra", "privilege_grant", "production", "weaker", [
+    "Privileged containers: none",
+    "Privileged containers: 1 image",
+    "An org admin gave this to the repository alone.",
+  ], { environment: "production", changed_by: "a.kim", changed_at: ago(93 * day) }),
+  differs("infra", "cloud_identity", "aws-plan", "weaker", [
+    "The org's for production, after approval",
+    "Its own for production, before approval",
+    "The repository's Steps get its identity before anyone approves the Run.",
+  ], { environment: "production", id: "id-aws-plan", changed_by: "a.kim" }),
+  differs("payments-api", "policy_exception", "no-latest-tags", "weaker", [
+    "1 rule",
+    "Excepted",
+    "The Policy does not apply to this repository.",
+  ], { id: "pol-latest", changed_by: "a.kim" }),
+  differs("payments-api", "secret", "STRIPE_API_KEY", "different", [
+    "The org's for production",
+    "Its own for production",
+    "Runs of this repository get its value. Values are never shown, so how they differ is not known.",
+  ], { environment: "production" }),
+  differs("scarab", "secret", "SENTRY_DSN", "different", [
+    "The org's default",
+    "Its own default",
+    "Runs of this repository get its value. Values are never shown, so how they differ is not known.",
+  ], { changed_at: undefined, changed_by: undefined }),
+  differs("scarab", "environment_rules", "production", "stricter", [
+    "Approvers: 1 of release-managers, m.diaz",
+    "Also required: j.lee. Wait: 5 min",
+    "A repository adds to the org's rules and cannot remove any.",
+  ], { environment: "production" }),
+  differs("payments-api", "policy", "payments-libraries", "stricter", [
+    "The org's Policies",
+    "Also: Libraries allowed: github.com/acme/scarab-libs/*",
+    "A Run has to pass the org's Policies and this one.",
+  ], { id: "pol-libs" }),
+  differs("mobile-app", "secret", "APP_STORE_KEY", "own", [
+    "Nothing",
+    "Its own default",
+    "It replaces nothing of the org's.",
+  ], { repository_state: "left" }),
+  differs("mobile-app", "privilege_grant", "production", "weaker", [
+    "Privileged containers: none",
+    "Privileged containers: 1 image",
+    "An org admin gave this to the repository alone.",
+  ], { repository_state: "left", environment: "production", changed_by: "a.kim" }),
+];
+
+const ADMIN_KINDS = ["secret", "cloud_identity"];
+const REPOSITORIES = 4;
+
+/** `GET /v1/orgs/{org}/repository-differences`; `null` for any other path. */
+export function repositoryDifferencesRoute(path: string, search: string): Response | null {
+  const org = path.match(/^\/v1\/orgs\/([^/]+)\/repository-differences$/)?.[1];
+  if (org === undefined) return null;
+  if (differencesScene === "error") return new Response("the database did not answer", { status: 503 });
+  if (differencesScene === "refused") return new Response("you need the Read capability here", { status: 403 });
+  const q = new URLSearchParams(search);
+  const admin = me.admin_orgs.includes(org);
+  const rows = (differencesScene === "none" || org !== "acme" ? [] : DIFFERENCES).filter((r) => admin || !ADMIN_KINDS.includes(r.kind));
+  if (q.get("format") === "csv") return differencesCsv(org, rows);
+  const left = rows.filter((r) => r.repository_state === "left");
+  const here = rows.filter((r) => r.repository_state !== "left");
+  const count = (verdict: string) => here.filter((r) => r.verdict === verdict).length;
+  const by_kind: Record<string, number> = {};
+  for (const r of here) by_kind[r.kind] = (by_kind[r.kind] ?? 0) + 1;
+  const repositories = [...new Set(here.map((r) => r.repository))].sort();
+  const counts = q.get("limit") === "0";
+  const leftBy = new Map<string, number>();
+  for (const r of left) leftBy.set(r.repository, (leftBy.get(r.repository) ?? 0) + 1);
+  const asked = (r: DifferenceRow) => ["verdict", "kind", "repository"].every((f) => !q.get(f) || q.get(f) === r[f as keyof DifferenceRow]);
+  const answer: Answer = {
+    read_at: Date.now(),
+    summary: {
+      repositories: REPOSITORIES,
+      differing: repositories.length,
+      weaker: count("weaker"),
+      different: count("different"),
+      stricter: count("stricter"),
+      own: 0,
+      by_kind,
+    },
+    repositories: counts ? [] : repositories,
+    secrets: !admin ? "admin_only" : differencesScene === "failed-part" ? "failed" : "read",
+    cloud_identities: admin ? "read" : "admin_only",
+    rows: counts ? [] : (q.get("state") === "left" ? left : here).filter(asked),
+    left: [...leftBy].map(([repository, settings]) => ({ repository, settings })),
+    left_total: leftBy.size,
+    elsewhere: { roles: 14, tokens: 5, service_account_roles: 1 },
+  };
+  return new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } });
+}
+
+function differencesCsv(org: string, rows: DifferenceRow[]): Response {
+  const lines = [
+    '"kind","name","repository"',
+    ...rows.map((r) => `"${r.kind}","${r.name}","${r.repository}"`),
+    `"end_of_differences","${rows.length}",""`,
+    "",
+  ];
+  return new Response(lines.join("\r\n"), {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="scarab-differences-${org}-2026-07-01.csv"`,
+    },
+  });
 }

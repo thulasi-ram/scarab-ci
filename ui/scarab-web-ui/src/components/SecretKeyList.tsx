@@ -16,6 +16,9 @@
 // Reading the list needs Administer on the repository, or on the org for the
 // org's: anyone else reads who can, and gets no New secret.
 //
+// Where the org has its own value of a key for an Environment, only an org
+// admin sets the repository's in its place, changes it or clears it.
+//
 // Values are write-only: nothing here can display one. A line shows only which
 // scope a value lives at, and an opened key ends with what the marks mean:
 //
@@ -41,9 +44,11 @@ import {
   envSummary,
   foldLabel,
   isOrgKey,
+  isOrgs,
   keySummary,
   matrixFromNames,
   namesSetAt,
+  orgKeysAt,
   scopeColumns,
   scopeLabel,
   scopeLines,
@@ -52,6 +57,8 @@ import {
   statusAt,
   type SecretKeyRow,
 } from "../secret-keys";
+import { me } from "../session";
+import { administers } from "../settings-nav";
 import BusyButton, { useBusy } from "./BusyButton";
 import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
@@ -177,6 +184,7 @@ export default function SecretKeyList(props: {
     const s = () => statusAt(p.row, p.column);
     const cell = () => ({ key: p.row.key, column: p.column });
     const at = () => `${p.row.key} in ${where(p.column)}`;
+    const locked = () => !isOrg() && isOrgs(p.row, p.column) && !administers(me(), props.org);
     return (
       <li class="skey-line">
         <span class={`skey-g skey-g-${s()}`} aria-hidden="true">{GLYPH[s()]}</span>
@@ -185,10 +193,22 @@ export default function SecretKeyList(props: {
         </span>
         <span class="skey-state">{stateText(p.row, p.column, isOrg())}</span>
         <span class="skey-acts">
-          <RowAction aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`} onClick={() => setEditing(cell())}>
-            {s() === "set" ? "Edit" : "Set"}
-          </RowAction>
-          <Show when={s() === "set"}>
+          <Show
+            when={!locked()}
+            fallback={
+              <span
+                class="subtle"
+                title={`${props.org} has its own value of ${p.row.key} for ${p.column}. Only an org admin sets, changes or clears this repository's in its place.`}
+              >
+                Org admins only
+              </span>
+            }
+          >
+            <RowAction aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`} onClick={() => setEditing(cell())}>
+              {s() === "set" ? "Edit" : "Set"}
+            </RowAction>
+          </Show>
+          <Show when={s() === "set" && !locked()}>
             <RowAction aria-label={`Clear ${at()}`} onClick={() => setClearing(cell())}>
               Clear
             </RowAction>
@@ -392,6 +412,9 @@ export default function SecretKeyList(props: {
           scope={props.repo ? { org: props.org, repo: props.repo } : { org: props.org }}
           defaultLabel={scopeLabel(REPO_DEFAULT_COLUMN, isOrg())}
           existing={(env) => (matrix() ? namesSetAt(matrix()!, env) : [])}
+          orgAdminsOnly={(env) =>
+            isOrg() || administers(me(), props.org) || !matrix() ? [] : orgKeysAt(matrix()!, env)
+          }
           environments={envs()}
           environment={picked()}
           onClose={() => setCreating(false)}

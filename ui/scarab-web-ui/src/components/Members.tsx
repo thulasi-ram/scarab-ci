@@ -26,7 +26,7 @@
 // Download access review saves who has access to the org as a CSV file.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A, useSearchParams } from "@solidjs/router";
-import { grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
+import { accessReviewCsv, grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
 import { absTime, relTime } from "../fmt";
 import {
   grantableRoles,
@@ -40,7 +40,7 @@ import {
   type SuggestedPerson,
 } from "../identities";
 import { me } from "../session";
-import AccessReviewDownload from "./AccessReviewDownload";
+import CsvDownload from "./CsvDownload";
 import Icon from "./Icon";
 import BusyButton, { useAction } from "./BusyButton";
 import { RowAction } from "./DetailRows";
@@ -53,6 +53,17 @@ import Pill from "./Pill";
 import RemovedPeople from "./RemovedPeople";
 
 type Person = { id: string; handle: string };
+
+/** `org`: one org; `null`: the whole server, for its owners. */
+function AccessReview(props: { org: string | null; label: string }) {
+  return (
+    <CsvDownload
+      read={() => accessReviewCsv(props.org)}
+      label={props.label}
+      title="Who holds which role, token and approval, as a CSV file"
+    />
+  );
+}
 
 export default function Members(props: { org: string }) {
   const [search, setSearch] = useSearchParams<{ view?: string }>();
@@ -90,7 +101,7 @@ export default function Members(props: { org: string }) {
     <>
       <Show when={available()}>
         <PageAction>
-          <AccessReviewDownload org={props.org} label="Download access review" />
+          <AccessReview org={props.org} label="Download access review" />
           <button class="btn btn-primary btn-sm" onClick={() => setGranting(true)}>
             <Icon icon="plus" size={14} /> Grant role
           </button>
@@ -143,7 +154,7 @@ export default function Members(props: { org: string }) {
           />
         </Show>
         <Show when={removed()}>
-          <AccessReviewDownload org={null} label="Download review of every org" />
+          <AccessReview org={null} label="Download review of every org" />
         </Show>
       </div>
       <div class="panel">

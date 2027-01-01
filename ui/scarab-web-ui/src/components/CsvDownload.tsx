@@ -1,13 +1,19 @@
-// Saves who has access to an org, or to the whole server, as a CSV file for
-// an access review. The server records each download as a security event.
+// Saves a list the server answers as a CSV file: who has access, what
+// repositories set differently. The server records each download as a security
+// event.
 import { Show } from "solid-js";
-import { accessReviewCsv } from "../api/client";
+import type { CsvFile } from "../api/http";
 import BusyButton, { useAction } from "./BusyButton";
+import Icon from "./Icon";
 
-/** `org`: one org; `null`: the whole server, for its owners. */
-export default function AccessReviewDownload(props: { org: string | null; label: string }) {
+export default function CsvDownload(props: {
+  read: () => Promise<CsvFile>;
+  label: string;
+  /** What the file lists. */
+  title: string;
+}) {
   const downloading = useAction(async () => {
-    const { name, file } = await accessReviewCsv(props.org);
+    const { name, file } = await props.read();
     const url = URL.createObjectURL(file);
     const a = document.createElement("a");
     a.href = url;
@@ -22,10 +28,10 @@ export default function AccessReviewDownload(props: { org: string | null; label:
         type="button"
         busy={downloading.busy()}
         busyLabel="Preparing…"
-        title="Who holds which role, token and approval, as a CSV file"
+        title={props.title}
         onClick={() => void downloading.run()}
       >
-        {props.label}
+        <Icon icon="download" size={14} /> {props.label}
       </BusyButton>
       <Show when={downloading.failure()}>
         <span class="error" role="alert">{downloading.failure()}</span>

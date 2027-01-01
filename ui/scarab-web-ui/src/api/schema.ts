@@ -2653,6 +2653,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/repository-differences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What repositories set differently from the org */
+        get: operations["repository_differences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/secrets/match": {
         parameters: {
             query?: never;
@@ -4142,7 +4159,9 @@ export interface paths {
         /**
          * Define (or overwrite) a secret at a scope. The value is stored
          *     envelope-encrypted and is **never** returned by any endpoint. Administering
-         *     secrets requires the Administer capability.
+         *     secrets requires the Administer capability. A repository's value for an
+         *     Environment that the org has its own value of that name for needs it on the
+         *     Org.
          * @description `repo` is matched ignoring ASCII case: a value for `web-api` is
          *     `Web-API`'s, a new one is stored as the Project is spelled, and one the
          *     Project already holds under another spelling is overwritten in place. A
@@ -4150,7 +4169,10 @@ export interface paths {
          *     would read its value.
          */
         post: operations["put_secret"];
-        /** Delete a secret at a scope. Idempotent. */
+        /**
+         * Delete a secret at a scope. Idempotent. A repository's value that stands in
+         *     front of the org's own for the Environment needs Administer on the Org.
+         */
         delete: operations["delete_secret"];
         options?: never;
         head?: never;
@@ -5789,6 +5811,56 @@ export interface components {
              */
             recorded_repository_now?: string | null;
         };
+        /** @description One setting of one repository that is not the org's. */
+        DifferenceDto: {
+            /**
+             * Format: int64
+             * @description Unix ms. Absent: not recorded.
+             */
+            changed_at?: number | null;
+            /** @description The handle of who changed it last. Absent: not recorded. */
+            changed_by?: string | null;
+            environment?: string | null;
+            /** @description What the difference means. */
+            explanation: string;
+            /** @description What the repository has, in words. Never a secret's value. */
+            here: string;
+            /** @description The Policy's or cloud identity's id. */
+            id?: string | null;
+            /**
+             * @description `environment_rules` | `privilege_grant` | `policy_exception` | `policy` |
+             *     `cloud_identity` | `secret`.
+             */
+            kind: string;
+            /** @description The name of the secret, cloud identity, Policy or Environment. */
+            name: string;
+            /** @description What the org has, in words. Never a secret's value. */
+            org: string;
+            repository: string;
+            /**
+             * @description `enabled`, `unreachable` (the forge no longer lets Scarab reach it) or
+             *     `left` (not enabled: what it set applies again if it is).
+             */
+            repository_state: string;
+            /** @description `weaker` | `different` | `stricter` | `own`. */
+            verdict: string;
+        };
+        /** @description Counts over the enabled repositories, whatever the filters. */
+        DifferencesSummaryDto: {
+            /** @description Rows that are not `own`, by kind. */
+            by_kind: {
+                [key: string]: number;
+            };
+            different: number;
+            /** @description How many of them have a row that is not `own`. */
+            differing: number;
+            /** @description Settings of a repository that replace or change nothing of the org's. */
+            own: number;
+            /** @description How many repositories the org has enabled. */
+            repositories: number;
+            stricter: number;
+            weaker: number;
+        };
         /**
          * @description Which trigger a dispatch opts into: a human [`Manual`](DispatchKind::Manual)
          *     dispatch (the default) or its programmatic [`Api`](DispatchKind::Api) sibling.
@@ -5956,6 +6028,21 @@ export interface components {
              *     `approvers` is empty.
              */
             wait_timer_s: number;
+        };
+        /** @description What gives access to one repository, which other pages list. */
+        ElsewhereDto: {
+            /** Format: int64 */
+            roles: number;
+            /**
+             * Format: int64
+             * @description Roles of service accounts.
+             */
+            service_account_roles: number;
+            /**
+             * Format: int64
+             * @description API tokens that work now.
+             */
+            tokens: number;
         };
         /** @description A cloud identity defined at one of an Environment's scopes. */
         EnvironmentCloudIdentityDto: {
@@ -7076,6 +7163,11 @@ export interface components {
              * @description 0 to 100. 0 turns leak checks off in the org.
              */
             per_hour: number;
+        };
+        /** @description A repository that is not enabled and has settings. */
+        LeftRepositoryDto: {
+            repository: string;
+            settings: number;
         };
         /**
          * @description The cloud identity an org chose for one entry of a library's
@@ -8230,6 +8322,11 @@ export interface components {
             /** @description The full ref name, such as `refs/heads/main`. */
             git_ref: string;
         };
+        /**
+         * @description Whether a part of the list was read.
+         * @enum {string}
+         */
+        PartState: "read" | "admin_only" | "not_configured" | "failed";
         /** @description One of the caller's passkeys. */
         PasskeyDto: {
             /** @description The credential may be synced to other devices (BE). */
@@ -9965,6 +10062,32 @@ export interface components {
          * @enum {string}
          */
         RepoWebhookDto: "own" | "shared" | "missing";
+        /** @description What an org's repositories set differently from it. */
+        RepositoryDifferencesDto: {
+            cloud_identities: components["schemas"]["PartState"];
+            elsewhere: components["schemas"]["ElsewhereDto"];
+            /**
+             * @description Repositories that are not enabled and have settings, by name; at most
+             *     200.
+             */
+            left: components["schemas"]["LeftRepositoryDto"][];
+            left_total: number;
+            /** @description Ask for the next page with it. Absent: this is the last. */
+            next_cursor?: string | null;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            read_at: number;
+            /**
+             * @description The enabled repositories that have a row that is not `own`, by name; at
+             *     most 1000. None with `limit=0`.
+             */
+            repositories: string[];
+            rows: components["schemas"]["DifferenceDto"][];
+            secrets: components["schemas"]["PartState"];
+            summary: components["schemas"]["DifferencesSummaryDto"];
+        };
         /**
          * @description An allowed read on a connection: method + path pattern (`*` = one
          *     segment) + the query keys it may carry.
@@ -20088,6 +20211,88 @@ export interface operations {
             };
         };
     };
+    repository_differences: {
+        parameters: {
+            query?: {
+                /** @description only `weaker`, `different`, `stricter` or `own` */
+                verdict?: string;
+                /** @description only one kind of setting */
+                kind?: string;
+                /** @description only this repository; also with `format=csv` */
+                repository?: string;
+                /** @description also settings that replace or change nothing of the org's */
+                include_own?: boolean;
+                /** @description `enabled` (the default), or `left`: the repositories that are not enabled */
+                state?: string;
+                /** @description rows of a page, at most 1000 (200 by default); 0 gives the counts only */
+                limit?: number;
+                /** @description `next_cursor` of the page before */
+                cursor?: string;
+                /** @description `json` (the default) or `csv` */
+                format?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description as `text/csv` with `format=csv` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryDifferencesDto"];
+                };
+            };
+            /** @description an unknown parameter or value, or a filter that CSV does not take */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Read on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a CSV of more than 50,000 rows (`repository_differences_too_large`, JSON): name a repository */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a CSV: a part of the list could not be read, or the security event log is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     org_secret_match: {
         parameters: {
             query?: never;
@@ -23857,7 +24062,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
+            /** @description no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23914,7 +24119,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
+            /** @description no Administer on the scope; or the value replaces the org's own for the Environment, and the caller has no Administer on the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;

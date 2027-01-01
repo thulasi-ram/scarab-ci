@@ -7,7 +7,7 @@
 // page.
 import type { components } from "../api/schema";
 import { ago, json, min } from "./base";
-import { leakCheckLimits, me } from "./identity";
+import { leakCheckLimits, me, repoAdminOf } from "./identity";
 import { SCARAB_LIBS } from "./libraries";
 import { orgEnvironments } from "./environments";
 import { cloudIdentityPlugins } from "./plugins";
@@ -346,8 +346,8 @@ const newId = () =>
 /** The server's answer to a read of `org`'s secrets or cloud identities by
  *  someone who does not administer it (`?admin_orgs=globex` on an acme page):
  *  a 403. `null` for an admin. */
-export function adminOnlyRead(org: string): Response | null {
-  if (me.admin_orgs.includes(org)) return null;
+export function adminOnlyRead(org: string, repo?: string): Response | null {
+  if (me.admin_orgs.includes(org) || (repo !== undefined && repoAdminOf.has(repo))) return null;
   return new Response("you need the Administer capability here", { status: 403 });
 }
 

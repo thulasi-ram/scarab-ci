@@ -23,6 +23,9 @@ export function NewSecretDialog(props: {
   scope: SecretScope;
   /** The names already set at a scope (`""` is the scope itself). */
   existing: (environment: string) => string[];
+  /** The names only an org admin may set at a scope: the org has its own value
+   *  of them for that Environment. */
+  orgAdminsOnly?: (environment: string) => string[];
   /** The Environments a value can be set in; none hides the scope field. */
   environments?: string[];
   /** The scope picked when the dialog opens; `""` is the default. */
@@ -45,7 +48,8 @@ export function NewSecretDialog(props: {
   const target = (): SecretScope =>
     environment() ? { ...props.scope, environment: environment() } : props.scope;
   const exists = () => props.existing(environment()).includes(name().trim());
-  const blocked = () => exists() && !overwrite();
+  const orgs = () => !!props.orgAdminsOnly?.(environment()).includes(name().trim());
+  const blocked = () => orgs() || (exists() && !overwrite());
   const where = () =>
     [props.scope.repo ? `${props.scope.org}/${props.scope.repo}` : props.scope.org, target().environment]
       .filter(Boolean)
@@ -133,7 +137,13 @@ export function NewSecretDialog(props: {
           </Select>
         </Field>
       </Show>
-      <Show when={exists()}>
+      <Show when={orgs()}>
+        <p class="error" role="alert">
+          {props.scope.org} has its own value of <code class="mono">{name().trim()}</code> for{" "}
+          {environment()}. Only an org admin sets this repository's in its place.
+        </p>
+      </Show>
+      <Show when={exists() && !orgs()}>
         <Checkbox
           tone="warn"
           checked={overwrite()}

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { accessReviewPath, isWholeReview, type PersonAccess } from "./api/client";
+import { accessReviewPath, type PersonAccess } from "./api/client";
+import { isWholeCsv } from "./api/http";
 import { endsAtOnce, needsSomebodyElse, unfinished } from "./person-access";
 
 const nothing: PersonAccess = {
@@ -54,11 +55,12 @@ test("an access review's address names the org only when there is one", () => {
   expect(accessReviewPath(null, "csv")).toBe("/v1/access-review?format=csv");
 });
 
-// Kills: a download that is saved as an access review with rows missing.
-test("only an access review with its last row is whole", () => {
+// Kills: a download that is saved as an access review, or as the repository
+// differences, with rows missing.
+test.each(["end_of_review", "end_of_differences"])("only a list with its last row, %s, is whole", (last) => {
   const rows = '"kind","name"\r\n"org_role",""\r\n';
-  expect(isWholeReview(`${rows}"end_of_review","1"\r\n`)).toBe(true);
-  expect(isWholeReview(rows)).toBe(false);
-  expect(isWholeReview(`${rows}"end_of_review","1`)).toBe(false);
-  expect(isWholeReview(`${rows}"org_role","\r\n""end_of_review"",x"\r\n`)).toBe(false);
+  expect(isWholeCsv(`${rows}"${last}","1"\r\n`, last)).toBe(true);
+  expect(isWholeCsv(rows, last)).toBe(false);
+  expect(isWholeCsv(`${rows}"${last}","1`, last)).toBe(false);
+  expect(isWholeCsv(`${rows}"org_role","\r\n""${last}"",x"\r\n`, last)).toBe(false);
 });
