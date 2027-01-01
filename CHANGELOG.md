@@ -18,6 +18,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Documentation
+
+- **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
+  original, and no longer compete with it. A page the latest release does not have still names itself.
+
 ## [0.37.0] - 2027-01-01
 
 ### Breaking changes
@@ -54,11 +59,6 @@ release.yml uses that version's section as the GitHub Release text. See
   Steps that will run and the inputs side by side with the list. The branch picker searches branches and tags, starts with the
   default branch and yours, and takes a pasted commit.
   [Starting a Run by hand](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-by-hand).
-
-### Documentation
-
-- **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
-  original, and no longer compete with it. A page the latest release does not have still names itself.
 
 ## [0.36.0] - 2027-01-01
 
