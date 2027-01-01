@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use scarab_db_postgres::event_log::{lost_security_events, lost_sign_in_records};
 use scarab_db_postgres::run_expiry::RunExpiryReport;
 
 /// Commit-status posts the forge rejected (any `ForgePort::set_status` error).
@@ -44,6 +45,39 @@ pub fn forge_status_failures() -> u64 {
 /// Commit-status messages dead-lettered since process start.
 pub fn forge_status_dead_lettered() -> u64 {
     FORGE_STATUS_DEAD_LETTERED.load(Ordering::Relaxed)
+}
+
+/// Audit records the server lost: what they record was done, and the log did
+/// not take them. The stores count their own ([`lost_security_events`],
+/// [`lost_sign_in_records`]); `/metrics` shows the sum, from 0, so that an
+/// alert can be written before anything fails.
+static SECURITY_EVENTS_LOST: AtomicU64 = AtomicU64::new(0);
+static SIGN_IN_RECORDS_LOST: AtomicU64 = AtomicU64::new(0);
+static PLUGIN_JOURNAL_LOST: AtomicU64 = AtomicU64::new(0);
+
+/// Count one security event the log did not take, about something done.
+pub fn record_security_event_lost() {
+    SECURITY_EVENTS_LOST.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one record of a refused sign-in the log did not take.
+pub fn record_sign_in_record_lost() {
+    SIGN_IN_RECORDS_LOST.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count `records` of what plugins did that were not written to a journal.
+pub fn record_plugin_journal_lost(records: usize) {
+    PLUGIN_JOURNAL_LOST.fetch_add(records as u64, Ordering::Relaxed);
+}
+
+/// Security events lost since process start.
+pub fn security_events_lost() -> u64 {
+    SECURITY_EVENTS_LOST.load(Ordering::Relaxed) + lost_security_events()
+}
+
+/// Sign-in records lost since process start.
+pub fn sign_in_records_lost() -> u64 {
+    SIGN_IN_RECORDS_LOST.load(Ordering::Relaxed) + lost_sign_in_records()
 }
 
 /// Marked (reachable) workspace objects the LAST CAS GC pass found MISSING
@@ -354,6 +388,21 @@ scarab_forge_status_dead_lettered_total {}
 ",
         forge_status_failures(),
         forge_status_dead_lettered()
+    ));
+    out.push_str(&format!(
+        "# HELP scarab_security_events_lost_total Security events the log did not take, about something that was done.
+# TYPE scarab_security_events_lost_total counter
+scarab_security_events_lost_total {}
+# HELP scarab_sign_in_records_lost_total Sign-ins, sign-outs and refused sign-ins the sign-in log did not take.
+# TYPE scarab_sign_in_records_lost_total counter
+scarab_sign_in_records_lost_total {}
+# HELP scarab_plugin_journal_lost_total Calls by and for plugins whose record was not written to a journal.
+# TYPE scarab_plugin_journal_lost_total counter
+scarab_plugin_journal_lost_total {}
+",
+        security_events_lost(),
+        sign_in_records_lost(),
+        PLUGIN_JOURNAL_LOST.load(Ordering::Relaxed),
     ));
     out.push_str(&format!(
         "# HELP scarab_cas_gc_cold_residue Reachable workspace objects the last GC pass found missing from cold storage (torn cold tier; alarmed).

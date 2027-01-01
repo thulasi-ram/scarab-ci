@@ -1175,6 +1175,36 @@ mod tests {
     use super::*;
     use scarab_testkit::InMemoryPasskeys;
 
+    /// No database is needed: a closed pool takes nothing.
+    /// Kills: a record the server itself could not write, in no number that an
+    /// alert can read; the stores' own counts left out of `/metrics`.
+    #[tokio::test]
+    async fn records_the_logs_did_not_take_are_on_metrics() {
+        use crate::auth::sign_ins::SignIns;
+        use scarab_identity::{LoginKind, SignInRefusal};
+
+        let shown = || {
+            let mut out = String::new();
+            crate::base::metrics::render(&mut out);
+            ["security_events", "sign_in_records"].map(|what| {
+                let series = format!("\nscarab_{what}_lost_total ");
+                let value = out.split(&series).nth(1).expect(what);
+                value.lines().next().unwrap().parse::<u64>().unwrap()
+            })
+        };
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        pool.close().await;
+        let log = Arc::new(scarab_db_postgres::PostgresDb::with_pool(pool));
+        assert_eq!(shown(), [0, 0], "shown before anything is lost");
+
+        let ev = event("repair.refused", "amy", "session".into(), None, 1);
+        append_best_effort(log.as_ref(), &ev).await;
+        SignIns::new(log)
+            .refused(SignInRefusal::NoLoginStarted, None, LoginKind::Browser, 1)
+            .await;
+        assert_eq!(shown(), [1, 1]);
+    }
+
     #[test]
     fn the_boot_line_is_the_criterion_text() {
         assert_eq!(

@@ -87,11 +87,12 @@ fn fill_batch(rx: &mut mpsc::Receiver<BrokerJournalEntry>, batch: &mut Vec<Broke
 }
 
 /// Write `batch` and empty it. A failed write is retried once; then the
-/// batch is logged as lost.
+/// batch is logged and counted as lost.
 async fn write_batch(store: &dyn PluginStore, batch: &mut Vec<BrokerJournalEntry>) {
     if let Err(first) = store.append_broker_journal(batch).await {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if let Err(again) = store.append_broker_journal(batch).await {
+            crate::base::metrics::record_plugin_journal_lost(batch.len());
             tracing::error!(
                 lost = batch.len(),
                 first = %first,

@@ -60,7 +60,7 @@ async fn append_within_lock_timeout(
 /// once the change is made. A change that must work without its event (a kill,
 /// a revoke) appends it under a savepoint, so an append that fails, or that
 /// waits on a lock for longer than two seconds, undoes only itself: it is
-/// logged, and the change commits.
+/// logged and counted, and the change commits.
 pub(crate) async fn record_change(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     record: Option<&ChangeRecord>,
@@ -79,6 +79,7 @@ pub(crate) async fn record_change(
     match append_within_lock_timeout(&mut savepoint, event).await {
         Ok(_) => savepoint.commit().await,
         Err(e) => {
+            super::lost::count_security_event();
             tracing::error!(
                 error = %e,
                 event = %event.for_server_log(),

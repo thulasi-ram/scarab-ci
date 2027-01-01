@@ -210,7 +210,8 @@ The server's `/metrics` has these when an address is set:
 | `scarab_event_relay_stand_ins_total` | events your receiver refuses, for which it got a [stand-in](#when-the-receiver-refuses-an-event) |
 
 Three alerts cover it. The first says that events are late, the second that no server sends, and the third that your receiver refuses
-events for what they hold, by mistake or because someone chose a name for that:
+events for what they hold, by mistake or because someone chose a name for that. The chart
+can [install them](/scarab-ci/usage/metrics/#alerts):
 
 ```text
 max(scarab_event_relay_behind_seconds) > 600

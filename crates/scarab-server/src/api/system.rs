@@ -113,6 +113,17 @@ pub(crate) async fn metrics(State(st): State<AppState>) -> Result<Response, ApiE
 ",
         st.db.outbox_depth().await?
     ));
+    // Only on the replica that holds the lease, so that no series at all also
+    // says something: no replica schedules.
+    if let Some(idle) = st.driver_health.as_ref().and_then(|d| d.leader_idle()) {
+        out.push_str(&format!(
+            "# HELP scarab_scheduler_last_pass_age_seconds Seconds since the scheduler loop last made progress. Only on the replica that holds the scheduler lease.
+# TYPE scarab_scheduler_last_pass_age_seconds gauge
+scarab_scheduler_last_pass_age_seconds {}
+",
+            idle.as_secs()
+        ));
+    }
     // Process-lifetime counters for failures that leave no distinguishing state
     // in the store — a rejected commit-status post looks like an untried one
     // (ba921db). See `crate::metrics`.

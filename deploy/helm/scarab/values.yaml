@@ -1451,6 +1451,38 @@ serviceMonitor:
   enabled: false
   interval: 30s
 
+# Alerts for the Prometheus Operator, as one PrometheusRule. Off by default.
+# What each one says is in the docs under Metrics and alerts.
+prometheusRule:
+  enabled: false
+  # Labels of the PrometheusRule, for a Prometheus that selects rules by label,
+  # such as `release: kube-prometheus-stack`.
+  labels: {}
+  # Which series are this install's, as a PromQL label matcher. Empty: the
+  # targets of the chart's ServiceMonitor, which must then be enabled.
+  selector: ""
+  # The three about events are in the rule only when events.webhook.url or
+  # secrets.existingSecret is set.
+  rules:
+    notReady:
+      enabled: true
+    schedulerStalled:
+      enabled: true
+    auditRecordLost:
+      enabled: true
+    outboxDeep:
+      enabled: true
+      # Messages that wait to be handled, above which the alert fires.
+      above: 1000
+    forgeStatusDeadLettered:
+      enabled: true
+    eventRelayBehind:
+      enabled: true
+    eventRelayStopped:
+      enabled: true
+    eventRefused:
+      enabled: true
+
 # The OAuth authorization server for plugin endpoints (SCARAB_OAUTH_SERVER):
 # an app such as claude.ai signs a user in, asks for consent (a passkey
 # confirmation each time) and gets a token for one plugin endpoint. Off by

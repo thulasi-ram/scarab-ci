@@ -81,6 +81,11 @@ release.yml uses that version's section as the GitHub Release text. See
   page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
   write approves, this Admin included.
   [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+- **Every metric has a page, and the chart can install alerts.** The docs list each metric of the server and the Data Depot with its type and labels.
+  `prometheusRule.enabled: true` installs eight alerts for the Prometheus Operator, among them that no server schedules and that a
+  record was lost. It is off by default. Three new counters say how many security events, sign-in records and plugin calls were
+  not recorded although the change was made, and `scarab_scheduler_last_pass_age_seconds` says whether the scheduler moves.
+  [Metrics and alerts](https://thulasi-ram.github.io/scarab-ci/usage/metrics/).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

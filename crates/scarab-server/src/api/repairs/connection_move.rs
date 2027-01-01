@@ -26,6 +26,7 @@ use crate::auth::Caller;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connection_move::{self as moves, MovePorts, MoveRefusal, RefusalCode};
 use crate::state::AppState;
+use crate::step_up::append_best_effort;
 use crate::step_up::ops::Op;
 
 /// `POST …/diagnoses/moves` body: the Project and the connection it is to
@@ -246,9 +247,7 @@ pub(super) async fn check_and_record(
             "replaced": open_before.filter(|before| *before != id),
         });
         // The Diagnosis is stored; this record is best effort.
-        if let Err(e) = log.append(&ev).await {
-            tracing::error!(error = %e, org, "diagnosis.move_requested could not be recorded");
-        }
+        append_best_effort(log, &ev).await;
     }
     Ok(RecordedMove {
         diagnosis: diagnosis_of(store, org, &id).await?,
@@ -411,7 +410,5 @@ async fn record_refused(r: &Repairing<'_>, err: &ApiError, settled: &moves::Sett
         "hook_withdrawn": settled.hook_withdrawn,
         "follow_up": settled.follow_up,
     });
-    if let Err(e) = log.append(&ev).await {
-        tracing::error!(error = %e, diagnosis = %r.id, "repair.refused could not be recorded");
-    }
+    append_best_effort(log, &ev).await;
 }

@@ -96,11 +96,12 @@ impl SignIns {
         self.append(rows).await;
     }
 
-    /// Append `rows`. One that is not taken is logged: the person gets the
+    /// Append `rows`. One that is not taken is logged and counted: the person gets the
     /// same answer either way.
     async fn append(&self, rows: Vec<SignInRecord>) {
         for row in rows {
             if let Err(e) = self.log.append_refused(&row).await {
+                crate::base::metrics::record_sign_in_record_lost();
                 tracing::error!(
                     error = %e,
                     reason = row.reason.as_deref().unwrap_or("-"),

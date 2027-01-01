@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use crate::common::fresh_db;
+use scarab_db_postgres::event_log::lost_security_events;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     api_token_hash, security_event_kind as kind, ApiToken, ApiTokenStore, Binding, BindingOrigin,
@@ -878,7 +879,8 @@ async fn a_change_and_its_event_are_written_once() {
 /// A log that takes no event: a change that takes something away is made all
 /// the same, and one that gives something back is not, its row left as it
 /// was. Kills: the savepoint gone, so that a failed append undoes a revoke or
-/// a kill; a loosening made without its event.
+/// a kill; a loosening made without its event; an event lost and not counted, or
+/// one counted although its change was refused.
 #[tokio::test]
 async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening() {
     let Some((tdb, db, bob)) = world().await else {
@@ -901,6 +903,7 @@ async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening(
         sqlx::query(statement).execute(&tdb.pool).await.unwrap();
     }
 
+    let lost = lost_security_events();
     for op in REFUSED_WITHOUT_EVENT {
         let record = ChangeRecord::required(change_of(op, op));
         let refused = run(&db, &bob, op, Some(&record)).await.expect_err(op);
@@ -908,9 +911,11 @@ async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening(
         // There is still something to change, so nothing was.
         assert!(run(&db, &bob, op, None).await.expect(op), "{op}");
     }
-    for op in KEPT_WITHOUT_EVENT.into_iter().chain(["group.delete"]) {
+    assert_eq!(lost_security_events(), lost, "a refused change loses none");
+    for (n, op) in (1..).zip(KEPT_WITHOUT_EVENT.into_iter().chain(["group.delete"])) {
         let record = ChangeRecord::best_effort(change_of(op, op));
         assert!(run(&db, &bob, op, Some(&record)).await.expect(op), "{op}");
+        assert_eq!(lost_security_events(), lost + n, "{op}");
         assert!(!run(&db, &bob, op, None).await.expect(op), "{op} is made");
         assert!(events_of(&db, op).await.is_empty(), "{op}");
     }

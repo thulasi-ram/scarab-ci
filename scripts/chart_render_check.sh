@@ -110,6 +110,11 @@
 #      render. So does retention.depotExpiry=on beside this Job or that of 16.
 #      The Job's name and its Pod's label have at most 63 characters. The
 #      server's Pod template does not change.
+#  18. prometheusRule. Off by default. On, every alert looks at the targets of
+#      the chart's ServiceMonitor or at prometheusRule.selector, and without
+#      either the render fails. The alerts about events need a webhook's
+#      address, or an existing Secret that can hold one. A rule can be turned
+#      off, and with the values of an older chart each is on.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -983,4 +988,29 @@ for got in "$(name "$out")" "$(yq -N '.spec.template.metadata.labels["app.kubern
   [[ ${#got} -le 63 && $got == *-depot-repair-records* ]] || fail "a name of the Job that repairs the records is $got"
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot and the repair of its records render as expected"
+# 18. The alerts.
+[ -z "$(yq 'select(.kind == "PrometheusRule")' <<<"$plain")" ] || fail "a PrometheusRule renders by default"
+refuses "prometheusRule without a ServiceMonitor" "prometheusRule.selector" --set prometheusRule.enabled=true
+alerts() { # <helm args...>: the name of each alert and its expression, one a line
+  helm template t "$chart" --set secrets.workspaceTokenSecret=x --set prometheusRule.enabled=true "$@" --show-only templates/prometheusrule.yaml |
+    yq '.spec.groups[].rules[] | .alert + " " + .expr'
+}
+monitored=(--set serviceMonitor.enabled=true)
+got=$(alerts "${monitored[@]}" | cut -d' ' -f1 | xargs)
+want="ScarabNotReady ScarabSchedulerStalled ScarabAuditRecordLost ScarabOutboxDeep ScarabForgeStatusDeadLettered"
+[ "$got" = "$want" ] || fail "the alerts without a webhook are: $got"
+webhook=(--set events.webhook.url=https://e.example --set secrets.eventsWebhookSecret=whsec_x)
+got=$(alerts "${monitored[@]}" "${webhook[@]}" | cut -d' ' -f1 | xargs)
+[ "$got" = "$want ScarabEventRelayBehind ScarabEventRelayStopped ScarabEventRefused" ] || fail "the alerts with a webhook are: $got"
+[ "$(alerts "${monitored[@]}" --set prometheusRule.rules=null --set secrets.existingSecret=s | wc -l | tr -d ' ')" = 8 ] \
+  || fail "the values of an older chart, or an existing Secret, leave alerts out"
+got=$(alerts "${monitored[@]}" "${webhook[@]}" --set prometheusRule.rules.outboxDeep.above=2000000 --set prometheusRule.rules.notReady.enabled=false)
+grep -q '^ScarabNotReady' <<<"$got" && fail "prometheusRule.rules.notReady.enabled=false leaves the alert in"
+grep -qF '> 2000000' <<<"$got" || fail "prometheusRule.rules.outboxDeep.above does not reach the alert: $got"
+# Each series in braces, and none without this install's labels.
+[ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="t-scarab", namespace="default"}' ] || fail "an alert looks at other series: $got"
+grep -qE '(scarab_[a-z_]+|up)([^a-z_{]|$)' <<<"$got" && fail "an alert has a series without labels: $got"
+got=$(alerts --set-string 'prometheusRule.selector=job="mine"')
+[ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="mine"}' ] || fail "prometheusRule.selector does not reach the alerts: $got"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records and the alerts render as expected"

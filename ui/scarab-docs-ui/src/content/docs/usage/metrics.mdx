@@ -1,0 +1,138 @@
+---
+title: Metrics and alerts
+description: Every metric of the server and the Data Depot, with its type and labels, and the alerts the Helm chart can install.
+---
+
+The server and the Data Depot each answer `GET /metrics` in the Prometheus text format. With the Prometheus Operator in the cluster,
+`serviceMonitor.enabled` in the chart has Prometheus read both:
+
+```yaml
+serviceMonitor:
+  enabled: true
+```
+
+Without the Operator, point your scraper at every Pod of the server and of the Depot, not at their Services: each Pod counts for itself,
+and a Service answers from one of them.
+
+## How to read them
+
+- A counter (`_total`) starts at 0 with its process and goes back to 0 when the Pod restarts. Use `increase()` or `rate()`, which allow for that.
+- With more than one server, most work is done by the one that holds a lease. Its numbers move and the others stay at 0. The table says
+  where a metric is missing on the others.
+- Sum over the Pods for counters. Use `max` for a gauge that one server sets.
+
+## The server
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `scarab_runs` | gauge | `status` | Runs in the database, by status. Every server gives the same number |
+| `scarab_outbox_depth` | gauge | | work that is written down and not started yet: Pods to launch, statuses to post. Every server gives the same number |
+| `scarab_scheduler_last_pass_age_seconds` | gauge | | seconds since the scheduler loop made progress. Only on the server that holds the scheduler lease. If no server has it, none schedules |
+| `scarab_security_events_lost_total` | counter | | changes that were made and are not in the [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log). See [Lost records](#lost-records) |
+| `scarab_sign_in_records_lost_total` | counter | | sign-ins, sign-outs and refused sign-ins that are not in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
+| `scarab_plugin_journal_lost_total` | counter | | calls by a plugin, or to a credential a plugin uses, whose record was not written |
+| `scarab_forge_status_failures_total` | counter | | commit statuses the forge refused. Each is tried again |
+| `scarab_forge_status_dead_lettered_total` | counter | | commit statuses given up after the last try. The commit never gets them |
+| `scarab_event_relay_leader` | gauge | | 1 on the server that [sends events](/scarab-ci/usage/sending-events/), 0 on the others. This and the next four are missing when no webhook is set |
+| `scarab_event_relay_behind_seconds` | gauge | `log` | seconds since everything in that log was sent. Only on the server that sends |
+| `scarab_event_relay_sent_total` | counter | | events the receiver took |
+| `scarab_event_relay_failures_total` | counter | | tries that got no 2xx answer |
+| `scarab_event_relay_stand_ins_total` | counter | | events the receiver refuses, for which it got a [stand-in](/scarab-ci/usage/sending-events/#when-the-receiver-refuses-an-event) |
+| `scarab_secrets_rows_under_nonactive_key` | gauge | | secrets and log keys still encrypted with an old master key when this server started. At 0 the old key [can go](/scarab-ci/get-started/deploy-helm/#master-keys-and-value-ledgers) |
+| `scarab_cas_gc_leader` | gauge | | 1 on the server that did the last cleanup of old workspace files |
+| `scarab_cas_gc_cold_residue` | gauge | | files a Run needs that the last cleanup did not find in the bucket. Above 0, they exist only on the Depot's volume |
+| `scarab_cas_gc_cold_residue_suppressed` | gauge | | the same for files so new that an upload may still be running |
+| `scarab_cas_gc_depot_probe_failed` | gauge | | 1 when that cleanup could not ask the Depot what it has. The number of files missing from the bucket can then be too high |
+| `scarab_depot_expiry_mode` | gauge | `mode` | always 1; the label is what `SCARAB_DEPOT_EXPIRY` is set to |
+| `scarab_depot_expired_fences_total` | counter | | stored outputs deleted because they are past their retention |
+| `scarab_depot_expiry_pass_skipped_total` | counter | | passes of that deletion that met a database error. The next pass tries again |
+| `scarab_depot_expiry_lock_busy_total` | counter | | passes that did nothing because another process was at it |
+| `scarab_depot_expiry_skipped_candidates_total` | counter | | outputs a pass looked at and kept, because something still needs them |
+| `scarab_depot_expiry_floor_held` | gauge | | 1 while outputs from before Scarab recorded what each Run reads are kept, because one of those Runs still exists |
+| `scarab_depot_expiry_past_ttl_records` | gauge | | stored outputs past their retention. Only with `SCARAB_DEPOT_EXPIRY=report`, on the server that counted last |
+| `scarab_depot_expiry_ready_records` | gauge | | those of them that nothing needs. Missing like the one above |
+| `scarab_run_expiry_mode` | gauge | `mode` | always 1; the label is what `SCARAB_RUN_EXPIRY` is set to |
+| `scarab_run_expiry_past_ttl_runs` | gauge | | [old Runs](/scarab-ci/get-started/deploy-helm/#how-long-runs-are-kept), as of the last daily report. This and the next four are only on the server that made it, until it restarts |
+| `scarab_run_expiry_ready_runs` | gauge | | old Runs that nothing holds |
+| `scarab_run_expiry_kept_runs` | gauge | `reason` | old Runs that would stay, by what holds them |
+| `scarab_run_expiry_waiting_runs` | gauge | `for` | old Runs whose files are not deleted yet |
+| `scarab_run_expiry_table_bytes` | gauge | `table` | the size of each table with rows of Runs, with its indexes |
+| `scarab_workspace_warm_write_failed_total` | counter | | workspace files the server stored in the bucket and could not put on the Depot |
+| `scarab_workspace_cold_fallback_total` | counter | | workspace files the server read from the bucket because the Depot did not have them |
+| `scarab_workspace_warm_read_failed_total` | counter | | the same, because the Depot answered with an error |
+
+### Lost records
+
+Some changes stand without their record. Killing a plugin or revoking a token must work while the log does not, so the server makes the change,
+writes the event to its own log and counts it here. Changes that loosen something are refused when they cannot be recorded, and are not counted.
+
+When one of the three counters rises, look in the server's log for `did not take`, `was not journaled` and `entries lost`. The first has what
+was done and by whom. There is no other record, so keep the line. The last has only how many requests to a credential are missing.
+
+Two cases are in no counter: a server that is killed between a change and its record, and a count that was not read before the Pod restarted.
+
+## The Data Depot
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `scarab_workspace_warm_used_bytes` | gauge | | bytes on the volume |
+| `scarab_workspace_warm_budget_bytes` | gauge | | the most it keeps there. Above it, the least used files go |
+| `scarab_workspace_warm_inodes_free` | gauge | | free inodes of the volume, as of the last sweep |
+| `scarab_workspace_warm_inodes_total` | gauge | | all of them. 0 on a filesystem that has no such limit |
+| `scarab_workspace_warm_inodes_floor` | gauge | | free inodes the sweep keeps |
+| `scarab_workspace_warm_evicted_bytes_total` | counter | `class` | bytes the sweep took off the volume: `durable` ones are also in the bucket, `cache_only` ones are a Cache that has to be made again |
+| `scarab_workspace_warm_evicted_objects_total` | counter | `class` | the same in files |
+| `scarab_workspace_warm_evict_pass_skipped_total` | counter | | sweeps that could not run, or could not tell the two classes apart |
+| `scarab_workspace_warm_full_total` | counter | | writes refused because the volume is full |
+| `scarab_workspace_warm_write_failed_total` | counter | | files stored in the bucket and not on the volume |
+| `scarab_workspace_warm_backfill_failed_total` | counter | | files read from the bucket that could not be put back on the volume |
+| `scarab_workspace_warm_volume_read_failed_total` | counter | | reads of the volume that failed. The volume may be damaged |
+| `scarab_workspace_cold_fallback_total` | counter | | files read from the bucket because the volume did not have them |
+| `scarab_workspace_pack_copy_bad_total` | counter | | stored packs a read found missing or damaged, before it tried another copy |
+| `scarab_workspace_pack_reclaim_rows_total` | counter | | leftover rows about packs deleted from the database |
+| `scarab_workspace_pack_reclaim_packs_total` | counter | | leftover packs deleted from the database |
+| `scarab_workspace_pack_reclaim_orphan_objects_total` | counter | | packs deleted from the bucket because no record needs them |
+| `scarab_workspace_pack_reclaim_orphan_bytes_total` | counter | | the same in bytes |
+| `scarab_workspace_pack_reclaim_pass_skipped_total` | counter | | passes of that cleanup that met an error and deleted nothing |
+| `scarab_depot_blob_authz_would_deny_total` | counter | `mode` | reads of a file the Step's token does not cover |
+| `scarab_depot_blob_authz_walks_total` | counter | | how often the Depot had to search to see whether a token covers a file |
+
+## Alerts
+
+The chart can install these as a `PrometheusRule`. It is off until you set it:
+
+```yaml
+serviceMonitor:
+  enabled: true
+prometheusRule:
+  enabled: true
+  labels:
+    release: kube-prometheus-stack   # what your Prometheus selects rules by
+  rules:
+    outboxDeep:
+      above: 5000
+    forgeStatusDeadLettered:
+      enabled: false
+```
+
+| Alert | Key under `rules` | Fires when |
+|---|---|---|
+| `ScarabNotReady` | `notReady` | for 5 minutes Prometheus got no metrics from any server. A server that cannot reach its database gives none |
+| `ScarabSchedulerStalled` | `schedulerStalled` | for 5 minutes no server schedules, or the one that should makes no progress |
+| `ScarabAuditRecordLost` | `auditRecordLost` | one of the three [lost records](#lost-records) counters rose in the last 15 minutes |
+| `ScarabOutboxDeep` | `outboxDeep` | `scarab_outbox_depth` was over `above` (1000) for 15 minutes |
+| `ScarabForgeStatusDeadLettered` | `forgeStatusDeadLettered` | the server gave up on a commit status in the last 30 minutes |
+| `ScarabEventRelayBehind` | `eventRelayBehind` | events are more than 10 minutes late |
+| `ScarabEventRelayStopped` | `eventRelayStopped` | for 5 minutes no server sends events |
+| `ScarabEventRefused` | `eventRefused` | the receiver refused an event in the last hour |
+
+The last three are in the rule when `events.webhook.url` or `secrets.existingSecret` is set.
+
+The rules look at the targets of the chart's ServiceMonitor. If you read the metrics in another way, leave `serviceMonitor.enabled` off and
+tell the rules which series are this install's:
+
+```yaml
+prometheusRule:
+  enabled: true
+  selector: 'job="scarab-pods", cluster="ci"'
+```

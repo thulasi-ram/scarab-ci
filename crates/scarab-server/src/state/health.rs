@@ -93,6 +93,12 @@ impl DriverHealth {
         now.saturating_duration_since(p.at)
     }
 
+    /// How long ago the driver last made progress, while this replica holds
+    /// the scheduler lease; `None` while another one does, or none.
+    pub(crate) fn leader_idle(&self) -> Option<Duration> {
+        self.pulse.held().then(|| self.observe())
+    }
+
     /// Why the driver counts as stalled, or `None`: it has made no progress
     /// for more than `stalled_after`. Every replica's driver runs a cycle
     /// each interval, leader or not, so this holds for a replica waiting to

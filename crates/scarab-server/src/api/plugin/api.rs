@@ -62,6 +62,7 @@ async fn refuse_journaled(
 ) -> Response {
     let now = st.clock.now().await.0;
     if let Err(e) = call.finish(refusal.status().as_u16(), now).await {
+        crate::base::metrics::record_plugin_journal_lost(1);
         let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: a refusal was not journaled");
     }
@@ -244,6 +245,7 @@ pub(crate) async fn authenticate_delegated_call(
     let resp = delegating(delegated, next.run(req)).await;
     let done = st.clock.now().await.0;
     if let Err(e) = call.finish(resp.status().as_u16(), done).await {
+        crate::base::metrics::record_plugin_journal_lost(1);
         let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: the call's result was not journaled");
     }

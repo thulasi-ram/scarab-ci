@@ -51,8 +51,8 @@ pub(super) async fn append(
 }
 
 /// Append `row` under a savepoint, the last statement before the commit. One
-/// that fails, or waits on a lock for longer than two seconds, is logged, and
-/// the rest of `tx` still commits.
+/// that fails, or waits on a lock for longer than two seconds, is logged and
+/// counted, and the rest of `tx` still commits.
 async fn append_or_log(
     tx: &mut Transaction<'_, Postgres>,
     row: &SignInRecord,
@@ -61,6 +61,7 @@ async fn append_or_log(
     match insert(&mut savepoint, row).await {
         Ok(()) => savepoint.commit().await,
         Err(e) => {
+            crate::event_log::count_sign_in_record();
             tracing::error!(
                 error = %e,
                 kind = %row.kind,
