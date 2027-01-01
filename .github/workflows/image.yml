@@ -509,7 +509,10 @@ jobs:
   # signature is last: `changes` reads it as "this image has all of them".
   sign:
     needs: [changes, merge, scan]
-    if: ${{ !cancelled() && needs.scan.result == 'success' }}
+    # Only main and release tags: a dispatch on another branch is never signed.
+    if: >-
+      !cancelled() && needs.scan.result == 'success' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

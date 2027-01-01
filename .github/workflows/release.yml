@@ -83,11 +83,12 @@ jobs:
           fi
           # A re-run. The Release may have been edited by hand, so its text stays
           # as it is; it must not go on naming digests the tag no longer has.
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber sbom/*.cdx.json
           for digest in $(jq -r '.images[], .chart' digests.json); do
             if [[ "$body" != *"$digest"* ]]; then
               echo "::error::$TAG already has a Release, and its text does not name $digest. Replace its Digests table with the one this job printed"
               exit 1
             fi
           done
+          # After the check, so the SBOMs are always those of the digests in the text.
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber sbom/*.cdx.json
           echo "::notice::$TAG already has a Release; its text is left as it is"

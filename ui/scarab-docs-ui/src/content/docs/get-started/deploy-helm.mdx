@@ -109,7 +109,7 @@ for, and GitHub vouches for both:
 | Identity | `https://github.com/thulasi-ram/scarab-ci/.github/workflows/image.yml@refs/tags/v<version>` |
 | Issuer | `https://token.actions.githubusercontent.com` |
 
-**The signatures.** Use cosign 3.1.6 or later. Take each digest from the release notes:
+**The signatures.** Use cosign 3.1.7, which signs them, or later. Take each digest from the release notes:
 
 ```sh
 VERSION=X.Y.Z
@@ -119,6 +119,9 @@ cosign verify "ghcr.io/thulasi-ram/scarab-server@$DIGEST" \
   --certificate-identity "https://github.com/thulasi-ram/scarab-ci/.github/workflows/image.yml@refs/tags/v$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+If you start from a tag and not from the release notes, add `--certificate-github-workflow-sha <commit>` with the
+commit of the release, so that a tag moved to another commit is refused.
 
 Do the same for `scarab-wsfetch`, `scarab-results-sidecar` and `scarab-credential-server`, which run in
 step Pods, and for the chart, `ghcr.io/thulasi-ram/charts/scarab`. `helm pull
@@ -163,7 +166,7 @@ An admission controller that checks cosign signatures can require the same ident
 tried one.
 
 Images of main (`edge`, `sha-<commit>`) are signed too, with `@refs/heads/main` at the end of the
-identity. An image that a merge did not change keeps the signature and the provenance of the commit that
+identity, or the tag of the release that was made from the same commit. An image that a merge did not change keeps the signature and the provenance of the commit that
 built it.
 
 ## Forge connections

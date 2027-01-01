@@ -40,12 +40,15 @@ for ref in "$@"; do
     echo "==> $ref $digest $platform"
     "$TRIVY" image --quiet --image-src remote --platform "$platform" \
       --scanners vuln --severity CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml \
-      --exit-code 10 --output "$OUT/table.txt" "$image@$digest"
+      --exit-code 10 --exit-on-eol 11 --output "$OUT/table.txt" "$image@$digest"
     status=$?
     cat "$OUT/table.txt" 2>/dev/null
     case "$status" in
       0) verdict="no critical finding with a fix" ;;
       10) verdict="**critical finding with a fix**"; found=1 ;;
+      # A distribution past its end of life gets no fixes, so "no finding with a
+      # fix" would say nothing about it.
+      11) verdict="**base image past its end of life**"; broken=1 ;;
       *) verdict="**not scanned**"; broken=1 ;;
     esac
     echo "- \`$ref\` \`$digest\` $platform: $verdict" >> "$SUMMARY"
@@ -56,5 +59,5 @@ for ref in "$@"; do
   done
 done
 
-if (( broken )); then echo "error: an image was not scanned" >&2; exit 2; fi
+if (( broken )); then echo "error: an image was not scanned, or its base is past its end of life" >&2; exit 2; fi
 if (( found )); then echo "error: a critical finding has a fix (docs/security-scanning.md)" >&2; exit 1; fi
