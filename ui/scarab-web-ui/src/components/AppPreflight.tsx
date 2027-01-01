@@ -28,6 +28,8 @@ export default function AppPreflight(props: { conn: Connection }) {
   const [report] = createResource(() => props.conn.id, connectionPreflight);
   const required = () => report()?.missing.filter((g) => g.severity === "required") ?? [];
   const recommended = () => report()?.missing.filter((g) => g.severity === "recommended") ?? [];
+  // Without it people who left keep what they have, and nothing else says so.
+  const leavers = () => recommended().filter((g) => g.kind === "permission" && g.name === "members");
 
   return (
     <div class="conn-preflight">
@@ -47,7 +49,13 @@ export default function AppPreflight(props: { conn: Connection }) {
             <Show when={r().status === "ok"}>
               <span class="conn-ok">
                 <Icon icon="shield-check" size={12} /> matches what Scarab needs
+                <Show when={leavers().length > 0}>, and Scarab cannot tell who left the org</Show>
               </span>
+              <Show when={leavers().length > 0}>
+                <ul class="preflight-gaps">
+                  <For each={leavers()}>{(gap) => <PreflightGap gap={gap} />}</For>
+                </ul>
+              </Show>
             </Show>
             <Show when={r().status === "unknown"}>
               <span class="subtle">
@@ -67,7 +75,8 @@ export default function AppPreflight(props: { conn: Connection }) {
                 silently broken until it is. Recommended gaps are listed on a
                 degraded connection too — an operator fixing one setting on
                 GitHub should fix them all in the same visit — but never on
-                their own, or the line cries wolf. */}
+                their own, or the line cries wolf. The one for people who left is
+                the exception, above. */}
             <Show when={r().status === "degraded"}>
               <ul class="preflight-gaps">
                 <For each={[...required(), ...recommended()]}>

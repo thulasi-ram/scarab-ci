@@ -28,7 +28,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    gate_approvers, Db, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    gate_approvers, Db, DeployContext, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
 };
 use scarab_forge::ForgeConnectionStore;
 use scarab_identity::{
@@ -267,6 +267,21 @@ async fn waiting_run(pg: &PostgresDb, id: &str) -> RunId {
     let sched = Scheduler::new(pg, &clock, &exec, "sched");
     sched.tick(&run).await.unwrap();
     sched.tick(&run).await.unwrap();
+    run
+}
+
+/// [`waiting_run`], its gate an approval of a deploy into `prod`.
+async fn deploy_waiting_on_prod(pg: &PostgresDb, id: &str) -> RunId {
+    let run = waiting_run(pg, id).await;
+    let ctx = DeployContext {
+        org: "acme".into(),
+        project: "web".into(),
+        environment: "prod".into(),
+        git_ref: "refs/heads/main".into(),
+        locked_out: false,
+        environment_id: None,
+    };
+    pg.set_run_deploy_context(&run, &ctx).await.unwrap();
     run
 }
 
@@ -1469,14 +1484,84 @@ async fn a_sign_in_during_the_listing_is_kept_until_the_next_one() {
     assert_eq!(w.baseline_approvers().await, ["bob"]);
 }
 
+/// GitHub's pages shifted while they were read, and ada fell between two of
+/// them. Asked about by name, GitHub says that she is a member, then fails,
+/// then limits the calls, and at last says that she is not one.
+/// Kills: a listing that is enough by itself to take away what somebody has;
+/// and a failed check taken for a "no".
+#[tokio::test]
+async fn someone_the_listing_left_out_is_asked_about_before_anything_is_taken() {
+    let Some(w) = world(&["ada", "bob"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    token(&w.pg, "t-ada", "ada").await;
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    w.acme_lists(vec![BOB]);
+    for says in [
+        StatusCode::NO_CONTENT,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        w.forge.says("acme", "ada", says);
+        w.pass().await;
+        assert_eq!(w.baseline_approvers().await, ["ada", "bob"], "{says}");
+        assert_eq!(w.events_about("ada").await, [], "{says}");
+    }
+    w.forge.says("acme", "ada", StatusCode::NOT_FOUND);
+    w.pass().await;
+    assert_eq!(w.baseline_approvers().await, ["bob"]);
+}
+
+/// 201 people leave acme at once.
+/// Kills: a pass that asks GitHub about each of them, however many, and uses up
+/// the calls that Runs need; and one that forgets those it did not ask about.
+#[tokio::test]
+async fn a_pass_asks_about_so_many_leavers_and_the_next_one_goes_on() {
+    let Some(w) = world(&[], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO principals (id, handle, created_at, claimed_at)
+             SELECT 'p' || n, 'p' || n, 0, 0 FROM generate_series(1, 201) AS n;
+         INSERT INTO principal_identities
+             (provider, external_id, principal_id, handle, linked_at, last_login_at)
+             SELECT 'default', (9000 + n)::text, 'p' || n, 'p' || n, 0, 0
+               FROM generate_series(1, 201) AS n;
+         INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
+             SELECT 'acme', 'p' || n, 'default', 0 FROM generate_series(1, 201) AS n;",
+    )
+    .execute(w.pg.pool_for_tests())
+    .await
+    .unwrap();
+    let left = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM forge_org_memberships WHERE principal_id LIKE 'p%'",
+        )
+        .fetch_one(w.pg.pool_for_tests())
+        .await
+        .unwrap()
+    };
+    w.acme_lists(vec![BOB]);
+    w.pass().await;
+    assert_eq!(left().await, 1);
+    w.pass().await;
+    assert_eq!(left().await, 0);
+}
+
 /// `prod` asks for 2 approvals of ada and bob. One gate has both. On the
 /// other ada has approved when an owner removes her access. She is still on the
 /// list, since acme's clean-up failed, and bob's approval does not open the
 /// gate.
-/// Her account on the login provider then gets a verified address that the
-/// owners list names, which is not her signing in.
+/// The owners list names an address, as an entry no approval can be checked
+/// against, so whoever is on the approver list passes the rule on roles. Her
+/// account on the login provider then gets that address, which is not her
+/// signing in.
 /// Kills: an approval that counts for somebody who has no access, by her place
-/// on the list or as an install owner; and a removal that closes what was
+/// on the list or by the rule on owners; and a removal that closes what was
 /// already approved.
 #[tokio::test]
 async fn an_approval_given_before_the_removal_does_not_open_a_gate_after_it() {
@@ -1496,8 +1581,8 @@ async fn an_approval_given_before_the_removal_does_not_open_a_gate_after_it() {
     }
     let ada = login(&w.app, "ada-code").await;
     let bob = login(&w.app, "bob-code").await;
-    let open = waiting_run(&w.pg, "r-open").await;
-    let waits = waiting_run(&w.pg, "r-waits").await;
+    let open = deploy_waiting_on_prod(&w.pg, "r-open").await;
+    let waits = deploy_waiting_on_prod(&w.pg, "r-waits").await;
     for (run, who) in [(&open, &ada), (&open, &bob), (&waits, &ada)] {
         let (status, body) = approve(&w, who, run).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -1531,11 +1616,11 @@ async fn an_approval_given_before_the_removal_does_not_open_a_gate_after_it() {
     .await
     .unwrap();
 
-    let (_, body) = approve(&w, &bob, &waits).await;
-    assert_eq!(
-        gate_status(&w.pg, &waits).await,
-        StepStatus::Pending,
-        "{body}"
-    );
+    let (status, body) = approve(&w, &bob, &waits).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["released"], false, "{body}");
+    assert_eq!(answer["approvals"], serde_json::json!(["bob"]), "{body}");
+    assert_eq!(gate_status(&w.pg, &waits).await, StepStatus::Pending);
     assert_eq!(gate_status(&w.pg, &open).await, StepStatus::Succeeded);
 }
