@@ -115,6 +115,7 @@ release.yml uses that version's section as the GitHub Release text. See
   a change where it treated them as unknown.
   - The 403 of an operation that can ask for a passkey is now one of two types: `StepUpRefusal` or `CodedError`. Code that reads `mode` or `challenge` from it checks
     `code` first.
+  - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
 
 ### Documentation

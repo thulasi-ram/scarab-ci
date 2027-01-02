@@ -23897,8 +23897,6 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["Unreadable"];
-            401: components["responses"]["NotSignedIn"];
-            403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
         };
     };

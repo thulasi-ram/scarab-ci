@@ -296,7 +296,8 @@ impl utoipa::Modify for TagGroups {
 ///
 /// Liveness/readiness/metrics are probes; the auth endpoints are how a caller
 /// gets a credential in the first place; a webhook is called by the forge and
-/// authenticates itself by signature, not by anything of ours. Everything else
+/// authenticates itself by signature, not by anything of ours; a plugin's page
+/// in a frame is asked for with a token of that frame. Everything else
 /// needs one, and [`SecuritySchemes`] says so per operation rather than only
 /// once at the top — a generated client reads the operation.
 fn is_public_path(path: &str) -> bool {
@@ -304,6 +305,7 @@ fn is_public_path(path: &str) -> bool {
         || path.starts_with("/.well-known/")
         || path.starts_with("/oauth/")
         || path.starts_with("/v1/auth/")
+        || path.starts_with("/v1/plugin-frames/")
         || matches!(
             path,
             "/healthz" | "/livez" | "/readyz" | "/metrics" | "/openapi.json"

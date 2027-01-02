@@ -21109,14 +21109,7 @@
             }
           }
         },
-        "security": [
-          {
-            "apiToken": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ]
+        "security": []
       },
       "options": {
         "tags": [
@@ -21151,24 +21144,11 @@
           "400": {
             "$ref": "#/components/responses/Unreadable"
           },
-          "401": {
-            "$ref": "#/components/responses/NotSignedIn"
-          },
-          "403": {
-            "$ref": "#/components/responses/NotAllowed"
-          },
           "404": {
             "$ref": "#/components/responses/NotHere"
           }
         },
-        "security": [
-          {
-            "apiToken": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ]
+        "security": []
       }
     },
     "/v1/plugins/{org}/{label}": {
