@@ -17,6 +17,10 @@
 # number of tests its output shows, and one that shows none has failed
 # (scripts/e2e_parts.py reads it).
 #
+# The binaries of the release are built first. Then the cluster comes up while
+# the CLI and the test binaries are built beside it; a failed build stops the run
+# once the cluster is up, with its output.
+#
 # Passes, in order (each nextest pass takes the optional nextest filter):
 #   1. crates/scarab-e2e, all but crash_resume, file_inputs and the Forgejo
 #      cases
@@ -105,9 +109,12 @@ record="${SCARAB_E2E_RECORD:-}"
 tns="${SCARAB_TEST_KUBE_NS:-scarab-kube-tests}"
 # Cluster calls run in subshells: kc exits when the cluster is gone, and that
 # must not replace the exit code being reported.
+build_pid=""
 cleanup() {
   local code=$?
   stop_forwards
+  # Its own process group (below), so cargo and rustc end with it.
+  [ -z "$build_pid" ] || kill -TERM -- "-$build_pid" 2>/dev/null || true
   if [ "$code" -ne 0 ]; then
     echo "==> scarab-server log (a step or pass failed):"
     ( kc logs -n "$ns" deploy/"$release" --tail 200 ) || true
@@ -132,7 +139,15 @@ plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
 {"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
 EOF
-SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
+# The release's binaries first: a second cargo would wait for this one's lock.
+SCARAB_KIND_BUILD_ONLY=1 bash "$here/up.sh" e2e
+build_log="$here/.state/e2e-build.log"
+echo "==> building the CLI and the test binaries while the cluster starts (deploy/kind/.state/e2e-build.log)"
+set -m
+build_tests "$part" >"$build_log" 2>&1 </dev/null &
+build_pid=$!
+set +m
+SCARAB_KIND_SKIP_BUILD=1 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
 rc=0
 clear_finished_pods() {
@@ -208,7 +223,17 @@ spec:
 EOF
 kc rollout status deployment/registry -n "$tns" --timeout=180s
 
-build_tests "$part"
+# --- the build that ran beside all that ---------------------------------------
+waited=$SECONDS
+if wait "$build_pid"; then
+  build_pid=""
+  grep Finished "$build_log" || true
+  echo "==> the CLI and the test binaries are built (waited $((SECONDS - waited)) s for them)"
+else
+  build_pid=""
+  cat "$build_log" >&2
+  die "the CLI or a test binary did not build (the output is above)"
+fi
 target="$(cargo_target_dir)"
 
 # --- what the host cannot reach on its own -----------------------------------

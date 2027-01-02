@@ -316,7 +316,9 @@ plugin-argocd, web-ui, restore and signed-in passes run only when the filter is 
 (so `just test e2e argocd` runs that one alone, with the nextest passes matching
 nothing).
 
-The test binaries
+`e2e.sh` builds the release's binaries first, then builds the CLI and the test
+binaries while the cluster comes up (output in `.state/e2e-build.log`). When that
+build fails, the run stops before the first pass and prints it. The test binaries
 run on the host. `test-env.sh` gives them what the host cannot reach directly:
 
 - Postgres (for the e2e case that seeds a connection), Forgejo, the Depot and
