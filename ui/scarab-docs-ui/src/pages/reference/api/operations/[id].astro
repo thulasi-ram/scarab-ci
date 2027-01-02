@@ -1,0 +1,307 @@
+---
+// One operation of the API: what it takes and answers, with the request and the
+// answer beside it.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code } from '@astrojs/starlight/components';
+import ApiFields from '../../../../components/ApiFields.astro';
+import ApiMethod from '../../../../components/ApiMethod.astro';
+import ApiPath from '../../../../components/ApiPath.astro';
+import DarkCode from '../../../../components/DarkCode.astro';
+import {
+  API,
+  answers,
+  curl,
+  example,
+  fields,
+  groups,
+  inner,
+  isPlainRefusal,
+  json,
+  markdown,
+  typeName,
+  variants,
+  type Answer,
+  type Operation,
+  type Schema,
+} from '../../../../lib/api';
+
+export function getStaticPaths() {
+  return groups.flatMap((group) =>
+    group.operations.map((op, i) => ({
+      params: { id: op.operationId },
+      props: { op, prev: group.operations[i - 1], next: group.operations[i + 1] },
+    })),
+  );
+}
+
+interface Props {
+  op: Operation;
+  prev?: Operation;
+  next?: Operation;
+}
+const { op, prev, next } = Astro.props;
+const { ok, errors } = answers(op);
+
+const params = (['path', 'query', 'header'] as const)
+  .map((place) => ({
+    title: { path: 'Path', query: 'Query', header: 'Headers' }[place],
+    fields: (op.parameters ?? [])
+      .filter((p) => p.in === place)
+      .map((p) => ({ ...p, required: p.required ?? false })),
+  }))
+  .filter((p) => p.fields.length);
+
+const body = Object.entries(op.requestBody?.content ?? {})[0];
+
+/** The forms a body may have, each with its fields. */
+const shapes = (schema: Schema | undefined) =>
+  schema ? variants(inner(schema)).map((s) => ({ description: s.description, fields: fields(s) })) : [];
+const headers = (answer: Answer) =>
+  Object.entries(answer.headers).map(([name, h]) => ({ name, ...h, required: false }));
+const ownRefusals = (answer: Answer) =>
+  answer.body ? variantsOf(answer.body).filter((s) => !isPlainRefusal(s)) : [];
+const variantsOf = (schema: Schema) => schema.oneOf ?? schema.anyOf ?? [schema];
+
+const shown = ok.find((answer) => answer.body);
+const link = (to?: Operation) => (to ? { link: to.href, label: to.title } : false);
+---
+
+<StarlightPage
+  frontmatter={{ title: op.title, prev: link(prev), next: link(next) }}
+  headings={[]}
+>
+  <div class="api-op not-content">
+    <div class="text">
+      <div class="endpoint">
+        <ApiMethod method={op.method} data-pagefind-meta="method" />
+        <span data-pagefind-meta="path"><ApiPath path={op.path} /></span>
+      </div>
+      <div class="lead" set:html={markdown(op.description)} />
+      <p class="access">
+        {
+          op.security?.length ? (
+            <>
+              Takes <a href={`${API}#authentication`}>an API token or a signed-in session</a>.
+            </>
+          ) : (
+            'Takes no token or session.'
+          )
+        }
+      </p>
+
+      {
+        params.map((group) => (
+          <section>
+            <h2>{group.title}</h2>
+            <ApiFields fields={group.fields} />
+          </section>
+        ))
+      }
+      {
+        body && (
+          <section>
+            <h2>
+              Body <small>{[body[0], op.requestBody?.required || 'optional'].filter((s) => s !== true).join(', ')}</small>
+            </h2>
+            <Fragment set:html={markdown(op.requestBody?.description)} />
+            {shapes(body[1].schema).map((shape, i, all) => (
+              <>
+                {all.length > 1 && <h3>Form {i + 1}</h3>}
+                {all.length > 1 && <Fragment set:html={markdown(shape.description)} />}
+                <ApiFields fields={shape.fields} />
+              </>
+            ))}
+          </section>
+        )
+      }
+      {
+        ok.map((answer) => (
+          <section>
+            <h2>
+              Answer <small class="ok">{answer.status}</small>
+            </h2>
+            <Fragment set:html={markdown(answer.description)} />
+            {headers(answer).length > 0 && <ApiFields fields={headers(answer)} />}
+            {answer.body && inner(answer.body) !== answer.body && !answer.body.$ref && (
+              <p>
+                The body is <code>{typeName(answer.body)}</code>. Each has:
+              </p>
+            )}
+            {!answer.body && answer.other && (
+              <p>
+                The body is <code>{answer.other}</code>.
+              </p>
+            )}
+            {shapes(answer.body).map((shape, i, all) => (
+              <>
+                {all.length > 1 && <h3>Form {i + 1}</h3>}
+                {all.length > 1 && <Fragment set:html={markdown(shape.description)} />}
+                <ApiFields fields={shape.fields} />
+              </>
+            ))}
+          </section>
+        ))
+      }
+      {
+        errors.length > 0 && (
+          <section>
+            <h2>Errors</h2>
+            <dl>
+              {errors.map((answer) => (
+                <div>
+                  <dt>{answer.status}</dt>
+                  <dd>
+                    <Fragment set:html={markdown(answer.description)} />
+                    {ownRefusals(answer).map((schema) => {
+                      const own = fields(inner(schema));
+                      return (
+                        own.length > 0 && (
+                          <details>
+                            <summary>The JSON body: {own.length} fields</summary>
+                            <Fragment set:html={markdown(inner(schema).description)} />
+                            <ApiFields fields={own} />
+                          </details>
+                        )
+                      );
+                    })}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p class="access">
+              The <a href={`${API}#errors`}>API reference</a> says how an error is written.
+            </p>
+          </section>
+        )
+      }
+    </div>
+    <aside data-pagefind-ignore>
+      <DarkCode>
+        <Code code={curl(op)} lang="bash" title="Request" frame="code" wrap />
+        {shown && <Code code={json(example(shown.body!, true))} lang="json" title={`Answer ${shown.status}`} />}
+      </DarkCode>
+    </aside>
+  </div>
+</StarlightPage>
+
+<style is:global>
+  /* The examples take the place of the table of contents. */
+  body:has(.api-op) .toc {
+    display: none;
+  }
+  body:has(.api-op) [data-slot='docs'] {
+    display: block;
+  }
+  body:has(.api-op) [data-slot='docs'] .main {
+    max-width: 68rem;
+  }
+</style>
+
+<style>
+  .api-op {
+    display: grid;
+    gap: 1.5rem;
+  }
+  .endpoint {
+    display: flex;
+    align-items: baseline;
+    gap: 0.625rem;
+    margin-bottom: 0.875rem;
+    font-size: 0.875rem;
+  }
+  .text {
+    min-width: 0;
+    font-size: 0.9375rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+  .text :global(p) {
+    margin: 0 0 0.6rem;
+  }
+  .text :global(:is(.field, dl) p:last-child) {
+    margin-bottom: 0;
+  }
+  .text :global(a) {
+    color: var(--scarab-emerald);
+  }
+  .text :global(:is(ul, ol)) {
+    margin: 0 0 0.6rem;
+    padding-left: 1.25rem;
+  }
+  .access {
+    font-size: 0.875rem;
+  }
+  h2 {
+    display: flex;
+    align-items: baseline;
+    gap: 0.625rem;
+    margin: 2rem 0 0.5rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border);
+    font: 600 1.0625rem/1.4 var(--scarab-display), sans-serif;
+    color: var(--foreground);
+  }
+  h3 {
+    margin: 1.25rem 0 0.25rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  small {
+    font: 500 0.75rem var(--sl-font-mono);
+    color: var(--muted-foreground);
+  }
+  .ok {
+    color: var(--scarab-emerald);
+  }
+  dl {
+    margin: 0 0 0.75rem;
+  }
+  dl > div {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.875rem;
+  }
+  dt {
+    font: 600 0.8125rem/1.72 var(--sl-font-mono);
+    color: var(--foreground);
+  }
+  dd {
+    margin: 0;
+  }
+  summary {
+    color: var(--scarab-emerald);
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+  aside {
+    display: grid;
+    gap: 1rem;
+    align-content: start;
+    min-width: 0;
+  }
+  .api-op aside :global(.expressive-code) {
+    --ec-codeFontSize: 0.78125rem;
+    --ec-uiFontSize: 0.8125rem;
+    min-width: 0;
+  }
+  aside :global(pre) {
+    max-height: 26rem;
+    overflow: auto;
+  }
+  @media (min-width: 1152px) {
+    .api-op {
+      grid-template-columns: minmax(0, 1fr) 24rem;
+      gap: 2.75rem;
+    }
+    aside {
+      position: sticky;
+      top: calc(var(--header-height) + 1.5rem);
+      max-height: calc(100vh - var(--header-height) - 3rem);
+      grid-template-rows: auto minmax(0, 1fr);
+      align-self: start;
+    }
+  }
+</style>

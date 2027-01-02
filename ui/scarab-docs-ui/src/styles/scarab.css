@@ -25,6 +25,11 @@
   --scarab-emerald: oklch(52% 0.1 162);
   --scarab-copper: oklch(52% 0.098 66);
 
+  /* Lucode fills inline code, notices and hovers with its border grey (87%),
+   * which is heavy on white. */
+  --muted: oklch(96% 0.004 162);
+  --code-ink: oklch(25% 0.03 162);
+
   /* Green, used sparingly: links, the TOC current item, and the active edge. */
   --sl-color-text-accent: var(--scarab-emerald);
   --ring: var(--scarab-emerald); /* active-nav rail + focus ring → emerald */
@@ -53,6 +58,7 @@
   --ascii-gray: oklch(52% 0.02 160);
 
   --scarab-display-ink: oklch(98% 0.005 160);
+  --code-ink: oklch(94% 0.02 162);
 }
 
 /* ---- Display voice on the page title + wordmark -------------------------
@@ -214,64 +220,72 @@ body:has(.hero) .sl-markdown-content {
   vertical-align: -0.1em;
 }
 
-/* Search: the theme fills the open panel, the bar under the pointer and the
- * shortcut with grey. Use the page's background and a border for all three. */
-site-search dialog[aria-label] {
-  background-color: var(--background);
-  border-color: var(--border);
+/* Code in a sentence is set apart by its face and by full ink, as the prose
+ * around it is grey. Lucode puts it in a padded grey box, which breaks up a
+ * line and leaves gaps before commas and brackets. */
+.sl-markdown-content :not(pre) > code {
+  padding: 0;
+  background: none;
+  font-size: 0.9em;
+  color: var(--code-ink);
 }
-site-search button[data-open-modal]:hover { background-color: var(--background); }
-site-search button[data-open-modal] > kbd,
-site-search button[data-open-modal]:hover > kbd {
-  background-color: transparent;
-  border-color: var(--border);
-}
+.sl-markdown-content a > code { color: inherit; }
 
-/* The section of each search result (src/middleware.ts), above its title. */
-#starlight__search .pagefind-ui__result-inner {
-  display: flex;
-  flex-direction: column;
-}
-#starlight__search .pagefind-ui__result-tags {
-  order: -1;
-  margin: 0;
-  padding: 0.75rem 0 0 var(--sl-search-result-pad-inline-start);
-}
-#starlight__search .pagefind-ui__result-tag {
-  margin: 0;
-  padding: 0.1rem 0.45rem;
+/* The API's methods and paths, on its pages and in the search. */
+.api-method {
+  flex: none;
+  justify-self: start;
+  width: 2.75rem;
   border-radius: 0.2rem;
-  font: 500 0.75rem/1.5 var(--sl-font-mono);
-  color: var(--scarab-emerald);
-  background: color-mix(in oklab, var(--scarab-emerald) 10%, transparent);
+  font: 600 0.65625rem/1.125rem var(--sl-font-mono);
+  text-align: center;
+  color: var(--method);
+  background: color-mix(in oklab, var(--method) 12%, transparent);
+  --method: var(--scarab-emerald);
 }
+.api-method.POST { --method: var(--ascii-gold); }
+.api-method:is(.PUT, .PATCH) { --method: var(--scarab-copper); }
+.api-method.DELETE { --method: var(--red-high); }
+.api-path {
+  font-family: var(--sl-font-mono);
+  overflow-wrap: anywhere;
+}
+.api-path i { font: inherit; color: var(--scarab-copper); }
 
 /* Lucode keeps the previous and next links on one line, so two long titles made
  * the page wider than a phone. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }
+.pagination-links a[rel] {
+  max-width: 100%;
+  height: auto;
+  min-height: 2rem;
+  white-space: normal;
+}
 
 /* Keep background doodles behind prose (Doodle.astro renders them). */
 .sl-markdown-content { position: relative; z-index: 1; }
 
-/* ---- Code blocks: a subtle emerald-tinted carapace ---------------------
- * Lucode drives every code surface (Expressive Code frames, cards, tabs,
- * asides, file-tree) from a single --code-background var (= --gray-7, a
- * neutral gray). We want only the block <pre>/EC frame to read as a faint
- * emerald surface — not the cards/tabs/asides — so we re-declare
- * --code-background SCOPED to the .expressive-code element. EC's generated
- * --ec-* backgrounds resolve var(--code-background) at that element, so the
- * override lands on code blocks alone. Inline code uses --muted (untouched).
- *
- * We keep the base lightness of --gray-7 (dark 20.5%, light 97%) and only
- * bend the hue to the brand emerald (162, the same hue as --scarab-emerald)
- * with a whisper of chroma — tinted, never neon. */
-:root .sl-markdown-content .expressive-code {
-  /* light: near-white paper with a faint green wash */
-  --code-background: oklch(97% 0.012 162);
+/* ---- Code blocks: a faint emerald wash with a hairline -----------------
+ * Lucode fills the block, its title bar and its tab with neutral greys.
+ * Expressive Code works its colours out at the root, so changing the theme's
+ * variables on a block does nothing: these set Expressive Code's own. */
+.sl-markdown-content .expressive-code {
+  --block: oklch(98.7% 0.006 162);
+  --block-bar: oklch(95.5% 0.014 162);
+  --block-ink: oklch(25% 0.03 162);
+  --ec-codeBg: var(--block);
+  --ec-frm-edBg: var(--block);
+  --ec-frm-trmBg: var(--block);
+  --ec-frm-edActTabBg: var(--block);
+  --ec-frm-edActTabFg: var(--block-ink);
+  --ec-frm-edTabBarBg: var(--block-bar);
+  --ec-frm-trmTtbBg: var(--block-bar);
 }
-:root[data-theme='dark'] .sl-markdown-content .expressive-code {
-  /* dark: near-black carapace with a subtle deep-emerald tint */
-  --code-background: oklch(21% 0.024 162);
+:root[data-theme='dark'] .sl-markdown-content .expressive-code,
+.sl-markdown-content .expressive-code[data-theme='dark'] {
+  --block: oklch(21% 0.024 162);
+  --block-bar: oklch(26% 0.02 162);
+  --block-ink: oklch(92% 0.01 162);
 }
 /* A faint emerald hairline ties the block to the brand (Lucode ships EC
  * border-width 0). Applied to the frame wrapper so tabs/terminal align. */
