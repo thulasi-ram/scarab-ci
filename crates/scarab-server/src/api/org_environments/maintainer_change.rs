@@ -10,7 +10,7 @@ use scarab_identity::security_event_kind as kind;
 use scarab_identity::{names_a_group, Action, SecurityEvent};
 use scarab_project::{
     EnvironmentMaintainerStore, EnvironmentProtectionRules, Loosening, OrgEnvironment,
-    ReplaceWaitingRuns, SelfApproval, WritePrecondition,
+    ReplaceWaitingRuns, SelfApproval, UnknownStarter, WritePrecondition,
 };
 
 use super::EnvironmentProtectionRulesDto;
@@ -230,6 +230,11 @@ impl MaintainerChange<'_> {
         }
         if o.self_approval != n.self_approval && n.self_approval == SelfApproval::Refuse {
             out.push("no longer lets the person who started a Run approve it".to_string());
+        }
+        if o.unknown_starter != n.unknown_starter
+            && n.unknown_starter == UnknownStarter::TwoApprovals
+        {
+            out.push("needs two approvals when it is not known who started a Run".to_string());
         }
         if out.is_empty() {
             out.push("changes the order or the spelling of the approvers".to_string());

@@ -211,6 +211,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             max_approval_age_s: 600,
             replace_waiting_runs: ReplaceWaitingRuns::Refuse,
             self_approval: SelfApproval::Refuse,
+            unknown_starter: scarab_project::UnknownStarter::UsualApprovals,
         },
     };
     let permissive = EnvironmentProtectionRules::default();

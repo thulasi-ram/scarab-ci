@@ -340,8 +340,8 @@ pub enum SelfApprovalSettingDto {
     /// They do, like any other approver.
     #[default]
     Allow,
-    /// Their approval does not count. A Run whose starter Scarab does not know
-    /// needs two different approvers.
+    /// Their approval does not count. `unknown_starter` says what a Run needs
+    /// whose starter Scarab does not know.
     Refuse,
 }
 
@@ -359,6 +359,38 @@ impl From<SelfApprovalSettingDto> for scarab_project::SelfApproval {
         match m {
             SelfApprovalSettingDto::Allow => Self::Allow,
             SelfApprovalSettingDto::Refuse => Self::Refuse,
+        }
+    }
+}
+
+/// What a Run needs when Scarab does not know who started it, where
+/// `self_approval` is `refuse`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownStarterDto {
+    /// The approvals of at least two different people, so that one of them is
+    /// not the starter.
+    #[default]
+    TwoApprovals,
+    /// The approvals the Environment asks for anyway. Whoever started the Run
+    /// may then be the one who approves it.
+    UsualApprovals,
+}
+
+impl From<scarab_project::UnknownStarter> for UnknownStarterDto {
+    fn from(m: scarab_project::UnknownStarter) -> Self {
+        match m {
+            scarab_project::UnknownStarter::TwoApprovals => Self::TwoApprovals,
+            scarab_project::UnknownStarter::UsualApprovals => Self::UsualApprovals,
+        }
+    }
+}
+
+impl From<UnknownStarterDto> for scarab_project::UnknownStarter {
+    fn from(m: UnknownStarterDto) -> Self {
+        match m {
+            UnknownStarterDto::TwoApprovals => Self::TwoApprovals,
+            UnknownStarterDto::UsualApprovals => Self::UsualApprovals,
         }
     }
 }
@@ -388,6 +420,10 @@ pub struct ApprovalGateRulesDto {
     /// `allow` (default) or `refuse`: whether whoever started a Run counts as
     /// an approver of it.
     pub self_approval: SelfApprovalSettingDto,
+    /// `two_approvals` (default) or `usual_approvals`: what a Run needs when
+    /// Scarab does not know who started it. It matters only where
+    /// `self_approval` is `refuse`.
+    pub unknown_starter: UnknownStarterDto,
 }
 
 impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
@@ -399,6 +435,7 @@ impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
             max_approval_age_s: r.max_approval_age_s,
             replace_waiting_runs: r.replace_waiting_runs.into(),
             self_approval: r.self_approval.into(),
+            unknown_starter: r.unknown_starter.into(),
         }
     }
 }

@@ -44,6 +44,11 @@ fn baseline(json: &Value) -> EnvironmentProtectionRules {
                 .self_approval
                 .map(Into::into)
                 .unwrap_or_default(),
+            unknown_starter: b
+                .approval_gate
+                .unknown_starter
+                .map(Into::into)
+                .unwrap_or_default(),
         },
     }
 }

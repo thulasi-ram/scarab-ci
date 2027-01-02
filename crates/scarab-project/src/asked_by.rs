@@ -21,7 +21,8 @@ pub struct AskedBy {
     pub people: Vec<Asker>,
     /// Somebody asked and Scarab does not know who, such as a push by an
     /// account that is linked to nobody. Any one approver may be them, so two
-    /// different people must approve.
+    /// different people must approve, unless the Environment says otherwise
+    /// ([`UnknownStarter`](crate::UnknownStarter)).
     pub unknown: bool,
 }
 

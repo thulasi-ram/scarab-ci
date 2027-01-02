@@ -12,7 +12,8 @@ use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0150_revert.sql");
 /// The migrations after 0150, newest first: their reverts run first.
-const REVERT_LATER: [&str; 43] = [
+const REVERT_LATER: [&str; 44] = [
+    include_str!("../../../../rollback/0194_revert.sql"),
     include_str!("../../../../rollback/0193_revert.sql"),
     include_str!("../../../../rollback/0192_revert.sql"),
     include_str!("../../../../rollback/0191_revert.sql"),

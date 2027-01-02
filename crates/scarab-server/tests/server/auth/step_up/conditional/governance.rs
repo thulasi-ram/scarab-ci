@@ -279,6 +279,7 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
                 "max_approval_age_s": 3600,
                 "replace_waiting_runs": "refuse",
                 "self_approval": "refuse",
+                "unknown_starter": "two_approvals",
             },
         })
     };
@@ -303,6 +304,7 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
             "max_approval_age_s": 3600,
             "replace_waiting_runs": "refuse",
             "self_approval": "refuse",
+            "unknown_starter": "two_approvals",
         }),
         "{b}"
     );
@@ -357,6 +359,13 @@ async fn approval_gate_setting_loosenings_need_a_step_up_and_mode_does_not() {
         &b,
         "environment.protection.put",
         "lets the person who started a Run approve it",
+    );
+    let (st, b) = put(with("unknown_starter", json!("usual_approvals"))).await;
+    assert_refused_for(
+        st,
+        &b,
+        "environment.protection.put",
+        "no longer needs two approvals when it is not known who started a Run",
     );
     // A body without the setting (a client from before it) keeps it: no
     // loosening, so no step-up, and `refuse` stays.

@@ -516,6 +516,7 @@ export function route(pathname: string, search: string, method: string, body = "
           max_approval_age_s: gateNum("max_approval_age_s") ?? 86400,
           replace_waiting_runs: gate.replace_waiting_runs === "refuse" ? "refuse" : "allow",
           self_approval: gate.self_approval === "refuse" ? "refuse" : "allow",
+          unknown_starter: gate.unknown_starter === "usual_approvals" ? "usual_approvals" : "two_approvals",
         },
       };
       env.updated_at = now;

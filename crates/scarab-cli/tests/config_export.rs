@@ -628,6 +628,7 @@ async fn values_for_the_chart_put_back_change_nothing() {
                 "max_approval_age_s": 7200,
                 "replace_waiting_runs": "refuse",
                 "self_approval": "refuse",
+                "unknown_starter": "usual_approvals",
             },
         }),
     )

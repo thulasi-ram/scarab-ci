@@ -41,8 +41,9 @@ pub struct SelfApprovalDto {
     pub asked_by: Vec<String>,
     /// Whoever reads this answer is one of them, by any account of theirs.
     pub you_asked: bool,
-    /// Scarab does not know who started the Run, or a Run it follows: two
-    /// different people must approve, also where one is enough otherwise.
+    /// Scarab does not know who started the Run, or a Run it follows, and the
+    /// Environment's `unknown_starter` is `two_approvals`: two different
+    /// people must approve, also where one is enough otherwise.
     pub starter_unknown: bool,
     /// Everyone else on the approver list together is not enough: the gate
     /// waits until an admin adds somebody, or it is rejected.

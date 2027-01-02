@@ -82,7 +82,7 @@ end. Anybody with a role can make a token up to that role, and you cannot limit 
 ### Who approves a deploy, and can they approve their own?
 
 An [Environment](/scarab-ci/usage/environments/) names approvers. With `self_approval: refuse`, the approval of whoever
-[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve. The author of the commit is somebody
+[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve, unless an admin set `unknown_starter: usual_approvals`. The author of the commit is somebody
 else if another person pushed it, and Scarab does not check that the commit was reviewed.
 
 **Evidence:** the Run page, with commit, starter, approver and time. To sample, filter a repository's Runs by Environment.
@@ -199,9 +199,10 @@ An audit often looks back over months, so set these before that period starts. N
 | `sslmode` in the Postgres URL | `verify-full`. With a CA of your own, add `sslrootcert` and mount the file in the server and the Depot | `prefer`: no TLS if the database does not offer it |
 | Approvers of each Environment that matters | two people or more, or a group | none: no approval is asked for |
 | `approval_gate.self_approval` of those Environments | `refuse` | `allow` |
+| `approval_gate.unknown_starter` of those Environments | leave it | `two_approvals` |
 | Fork Run approval of each org | `all`, if strangers can open pull requests | `agent_started` |
 
-Approvers and `self_approval` can also come [from Helm](/scarab-ci/usage/org-settings-from-helm/). Leave `scarab.oauth.signInReads` at `roles` and `scarab.devInsecure` at
+Approvers and these two settings can also come [from Helm](/scarab-ci/usage/org-settings-from-helm/). Leave `scarab.oauth.signInReads` at `roles` and `scarab.devInsecure` at
 `false`.
 
 Then do these once, and keep what comes out: an access review, a list of repository differences, a test that an event reaches your store, and a restore of your backup.

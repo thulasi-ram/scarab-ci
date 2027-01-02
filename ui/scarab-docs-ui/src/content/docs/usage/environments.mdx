@@ -292,12 +292,18 @@ A Run a **schedule** started has no starter, so anyone on the list may approve i
 can add a schedule that deploys their own change, and approve its Run.
 
 When Scarab **does not know who started** a Run, such as a push from a
-forge account nobody has linked, two different people must approve, also where one is enough otherwise. Ask people to
-[link their forge account](/scarab-ci/usage/policies/#linking-a-forge-account-without-signing-in-with-it) before you turn this on.
+forge account nobody has linked, two different people must approve, also where one is enough otherwise. Any one approver may have made that
+push. Ask people to [link their forge account](/scarab-ci/usage/policies/#linking-a-forge-account-without-signing-in-with-it) before you turn
+this on.
+
+To ask for no second approval then, clear **Two people must approve when Scarab does not know who started a run**, or set
+`approval_gate.unknown_starter: usual_approvals`. The default is `two_approvals`. With `usual_approvals` such a Run needs the approvals the
+Environment asks for anyway, and at least one. An approver who pushes from an account they did not link can then approve that Run
+alone. Changing it to `usual_approvals` needs a step-up.
 
 It holds for gates that wait now and Steps that have not launched. A Step that is running goes on. Turning it off again
 needs a step-up. In the API it is `approval_gate.self_approval`, `allow` or `refuse`; a write that leaves it out keeps what is stored. Servers
-older than this setting do not read it, so turn it on once every server is upgraded. Before you go back to one, take the key
+older than this setting do not read it, so turn it on once every server is upgraded. Before you go back to one, take both keys
 [out of the Helm values](/scarab-ci/usage/org-settings-from-helm/#to-037).
 
 ### The check at launch

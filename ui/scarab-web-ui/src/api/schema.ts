@@ -4611,6 +4611,12 @@ export interface components {
              *     an approver of it.
              */
             self_approval: components["schemas"]["SelfApprovalSettingDto"];
+            /**
+             * @description `two_approvals` (default) or `usual_approvals`: what a Run needs when
+             *     Scarab does not know who started it. It matters only where
+             *     `self_approval` is `refuse`.
+             */
+            unknown_starter: components["schemas"]["UnknownStarterDto"];
         };
         /**
          * @description `POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval
@@ -9831,6 +9837,7 @@ export interface components {
              */
             required_approvals?: number | null;
             self_approval?: null | components["schemas"]["SelfApprovalSettingDto"];
+            unknown_starter?: null | components["schemas"]["UnknownStarterDto"];
         };
         /**
          * @description A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -10964,8 +10971,9 @@ export interface components {
              */
             nobody_left: boolean;
             /**
-             * @description Scarab does not know who started the Run, or a Run it follows: two
-             *     different people must approve, also where one is enough otherwise.
+             * @description Scarab does not know who started the Run, or a Run it follows, and the
+             *     Environment's `unknown_starter` is `two_approvals`: two different
+             *     people must approve, also where one is enough otherwise.
              */
             starter_unknown: boolean;
             /** @description Whoever reads this answer is one of them, by any account of theirs. */
@@ -11730,6 +11738,12 @@ export interface components {
         UninstalledPluginDto: {
             name: string;
         };
+        /**
+         * @description What a Run needs when Scarab does not know who started it, where
+         *     `self_approval` is `refuse`.
+         * @enum {string}
+         */
+        UnknownStarterDto: "two_approvals" | "usual_approvals";
         /** @description A connection of the org that could not list its repositories, and why. */
         UnlistedConnectionDto: {
             connection_id: string;

@@ -28508,7 +28508,8 @@
           "missing_gate_mode",
           "max_approval_age_s",
           "replace_waiting_runs",
-          "self_approval"
+          "self_approval",
+          "unknown_starter"
         ],
         "properties": {
           "added_gate_expiry_s": {
@@ -28546,6 +28547,10 @@
           "self_approval": {
             "$ref": "#/components/schemas/SelfApprovalSettingDto",
             "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it."
+          },
+          "unknown_starter": {
+            "$ref": "#/components/schemas/UnknownStarterDto",
+            "description": "`two_approvals` (default) or `usual_approvals`: what a Run needs when\nScarab does not know who started it. It matters only where\n`self_approval` is `refuse`."
           }
         }
       },
@@ -38220,6 +38225,17 @@
                 "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it. `refuse` → `allow` needs a step-up. Omitted keeps\nwhat is stored."
               }
             ]
+          },
+          "unknown_starter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UnknownStarterDto",
+                "description": "`two_approvals` (default) or `usual_approvals`: what a Run needs when\nScarab does not know who started it, where `self_approval` is `refuse`.\n`two_approvals` → `usual_approvals` needs a step-up. Omitted keeps what\nis stored."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -40244,7 +40260,7 @@
           },
           "starter_unknown": {
             "type": "boolean",
-            "description": "Scarab does not know who started the Run, or a Run it follows: two\ndifferent people must approve, also where one is enough otherwise."
+            "description": "Scarab does not know who started the Run, or a Run it follows, and the\nEnvironment's `unknown_starter` is `two_approvals`: two different\npeople must approve, also where one is enough otherwise."
           },
           "you_asked": {
             "type": "boolean",
@@ -41606,6 +41622,14 @@
             "type": "string"
           }
         }
+      },
+      "UnknownStarterDto": {
+        "type": "string",
+        "description": "What a Run needs when Scarab does not know who started it, where\n`self_approval` is `refuse`.",
+        "enum": [
+          "two_approvals",
+          "usual_approvals"
+        ]
       },
       "UnlistedConnectionDto": {
         "type": "object",

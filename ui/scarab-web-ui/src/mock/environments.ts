@@ -64,6 +64,7 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
         max_approval_age_s: 86400,
         replace_waiting_runs: "allow",
         self_approval: "allow",
+        unknown_starter: "two_approvals",
       },
     },
     eligibility: { all_projects: true, projects: [] },
@@ -223,6 +224,7 @@ export function effectiveOf(
       max_approval_age_s: 86400,
       replace_waiting_runs: "allow" as const,
       self_approval: "allow" as const,
+      unknown_starter: "two_approvals" as const,
     },
   };
 }
