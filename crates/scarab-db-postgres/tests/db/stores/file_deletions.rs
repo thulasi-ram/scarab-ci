@@ -131,7 +131,7 @@ async fn a_run_takes_no_file_whose_deletion_was_asked_for_meanwhile() {
         .await
         .unwrap();
     let commit = async {
-        wait_until_blocked(&tdb.pool, "%ORDER BY id FOR SHARE%").await;
+        wait_until_blocked(&tdb.pool, "%ORDER BY id FOR KEY SHARE%").await;
         request.commit().await.unwrap();
     };
     let rows = [row("second")];

@@ -171,7 +171,7 @@ release.yml uses that version's section as the GitHub Release text. See
   [Metrics](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#the-server).
 - **A Rerun of a Run whose logs were deleted keeps its own log.** After the retention period deleted a Run's logs, a Rerun or Retry of that Run
   stored none: its log stayed empty. Now only the logs of the earlier attempts stay deleted. While servers of both versions run, a Run whose logs
-  the older one deletes stores no new log until a new server has taken it over, which is a few minutes.
+  the older one deletes stores no new log until a new server has taken it over, which is about half an hour.
 
 ### Tests
 

@@ -24,8 +24,9 @@ pub const UNFINISHED_OF_RUN: &str = "SELECT EXISTS (
          SELECT 1 FROM run_file_deletions WHERE run_id = $1 AND finished_at IS NULL)";
 
 /// Lock the Runs `$1` against a request to delete their files until the transaction
-/// ends.
-pub const LOCK_SOURCES: &str = "SELECT 1 FROM runs WHERE id = ANY ($1) ORDER BY id FOR SHARE";
+/// ends. The weakest lock that conflicts with the `FOR UPDATE` of [`LOCK_RUN`]: the
+/// scheduler can still change the status of such a Run.
+pub const LOCK_SOURCES: &str = "SELECT 1 FROM runs WHERE id = ANY ($1) ORDER BY id FOR KEY SHARE";
 
 /// Whether the uploaded files of one of the Runs `$1` were asked to be deleted.
 pub const SOURCE_DELETED: &str = "SELECT EXISTS (
