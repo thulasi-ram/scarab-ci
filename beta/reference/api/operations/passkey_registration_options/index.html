@@ -1614,7 +1614,7 @@
 </div></div><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">id</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>Pass back with the credential.</p>
 </div></div><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">public_key</code><span class="type astro-hvk65ij3">object</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p><code>PublicKeyCredentialRequestOptionsJSON</code> (or <code>…CreationOptionsJSON</code>
 for enrollment) — feed it to <code>parse*OptionsFromJSON</code>.</p>
-</div></div></div></section><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Errors</h2><dl class="astro-d4xez5kb"><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">400</dt><dd class="astro-d4xez5kb"><p>The path, the query or the body cannot be read</p>
+</div></div></div></section><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Errors</h2><dl class="astro-d4xez5kb"><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">400</dt><dd class="astro-d4xez5kb"><p>The path, the query or the body cannot be read, or holds the NUL character</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">401</dt><dd class="astro-d4xez5kb"><p>No credential, or one that is unknown, expired or revoked</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">403</dt><dd class="astro-d4xez5kb"><p><code>fresh_login_required</code> (a first passkey needs a browser login from the last 5 minutes), <code>step_up_required</code> (a later passkey is always-ask), or not a browser session</p>
 <details class="astro-d4xez5kb"><summary class="astro-d4xez5kb">The JSON body: 11 fields</summary><p>The body of a <code>403 step_up_required</code>.</p>
@@ -1638,6 +1638,7 @@ action) or <code>enroll</code> (no passkey yet).</p>
 </div></div></div></details></div></div></details></dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">404</dt><dd class="astro-d4xez5kb"><p>Step-up is off</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">409</dt><dd class="astro-d4xez5kb"><p>The governed state changed between this request&#39;s read and its write (reload and retry), or the request conflicts with the current state</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">413</dt><dd class="astro-d4xez5kb"><p>The body is larger than the server reads</p>
+</dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">414</dt><dd class="astro-d4xez5kb"><p>The URL is longer than the server reads: about 64 KiB, and less behind some proxies. No body</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">415</dt><dd class="astro-d4xez5kb"><p>The body is not sent as <code>application/json</code></p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">422</dt><dd class="astro-d4xez5kb"><p>A field of the body is missing, or has the wrong type</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">429</dt><dd class="astro-d4xez5kb"><p>An API token or Bearer session already has 10 step-up confirmation requests waiting</p>

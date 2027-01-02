@@ -1657,6 +1657,7 @@ action) or <code>enroll</code> (no passkey yet).</p>
 </div></div></div></details></div></div></details></dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">404</dt><dd class="astro-d4xez5kb"><p>This server keeps no registered Apps</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">409</dt><dd class="astro-d4xez5kb"><p>The App is the server&#39;s own or is registered already; the server&#39;s public URL is a loopback address; or the App&#39;s webhook posts to another URL (JSON <code>{code: &quot;webhook_url_differs&quot;, current_url, message}</code>)</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">413</dt><dd class="astro-d4xez5kb"><p>The body is larger than the server reads</p>
+</dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">414</dt><dd class="astro-d4xez5kb"><p>The URL is longer than the server reads: about 64 KiB, and less behind some proxies. No body</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">415</dt><dd class="astro-d4xez5kb"><p>The body is not sent as <code>application/json</code></p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">429</dt><dd class="astro-d4xez5kb"><p>An API token or Bearer session already has 10 step-up confirmation requests waiting</p>
 </dd></div><div class="astro-d4xez5kb"><dt class="astro-d4xez5kb">502</dt><dd class="astro-d4xez5kb"><p>GitHub could not be asked</p>
