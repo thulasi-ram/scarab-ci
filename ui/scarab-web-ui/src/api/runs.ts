@@ -661,6 +661,36 @@ export async function unpinSnapshots(id: string): Promise<RetentionInfo> {
   return data;
 }
 
+export type FileDeletion = components["schemas"]["FileDeletionDto"];
+export type FileDeletionPreview = components["schemas"]["FileDeletionPreviewDto"];
+export type FileDeletionRequest = components["schemas"]["FileDeletionRequest"];
+
+/** The requests to delete files of a run before their retention ends, the latest first. */
+export async function listFileDeletions(id: string): Promise<FileDeletion[]> {
+  const { data, error, response } = await api.GET("/v1/runs/{id}/file-deletions", { params: { path: { id } } });
+  if (error !== undefined || !data) throw refusal(error, response, "read the deleted files");
+  return data;
+}
+
+/** What deleting the files of a run would leave, and what stands against it. */
+export async function previewFileDeletion(id: string): Promise<FileDeletionPreview> {
+  const { data, error, response } = await api.GET("/v1/runs/{id}/file-deletions/preview", {
+    params: { path: { id } },
+  });
+  if (error !== undefined || !data) throw refusal(error, response, "read what would be deleted");
+  return data;
+}
+
+/** Delete files of a run. Asks for a passkey on the way. */
+export async function deleteRunFiles(id: string, body: FileDeletionRequest): Promise<FileDeletion> {
+  const { data, error, response } = await api.POST("/v1/runs/{id}/file-deletions", {
+    params: { path: { id } },
+    body,
+  });
+  if (error !== undefined || !data) throw refusal(error, response, "delete the files");
+  return data;
+}
+
 /** Cancel a run — steps settle Cancelled, Pods tear down (`POST …/cancel`). */
 export async function cancelRun(id: string): Promise<void> {
   const { error, response } = await api.POST("/v1/runs/{id}/cancel", {

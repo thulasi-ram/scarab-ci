@@ -3937,7 +3937,7 @@ button.rh-lane:focus-visible { outline: 2px solid var(--emerald); outline-offset
 .row-menu-pop { width: 220px; }
 .row-menu-pop.wide { width: 290px; }
 .row-menu-pop .rmenu-item:not(:has(small)) .rmenu-ico { grid-row: 1; }
-.row-menu-pop .rmenu-item.is-danger, .row-menu-pop .rmenu-item.is-danger .rmenu-ico { color: var(--danger); }
+.rmenu-item.is-danger, .rmenu-item.is-danger .rmenu-ico { color: var(--danger); }
 .row-menu-pop .rmenu-item:disabled, .row-menu-pop .rmenu-item:disabled .rmenu-ico { opacity: 1; background: none; color: var(--muted-sage); cursor: not-allowed; }
 .row-menu-rule { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
 
@@ -5667,3 +5667,20 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 /* The Run page's notices of what its steps got less of than the pipeline
    declares: for fork code, and the rest. */
 .rd-withheld { margin: 20px 0; }
+/* Files an admin has had deleted: the notice, the line in place of a file, and the
+   dialog's boxes. */
+.rfd {
+  display: grid; gap: 10px; margin: 20px 0; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--emerald-surface); overflow-wrap: anywhere;
+}
+.rfd p { margin: 0; }
+.rfd-one { display: grid; gap: 4px; }
+.rfd-one + .rfd-one { border-top: 1px solid var(--border-soft); padding-top: 10px; }
+.rfd-title { font: var(--t-label); }
+.rfd-why { color: var(--muted-sage); }
+.rfd-list { margin: 0; padding-left: 18px; }
+.rfd-list b { font: var(--t-label); }
+.rfd-in-place { overflow-wrap: anywhere; white-space: normal; }
+.ri-sub + .rfd-in-place, .run-tab-panel > .rfd-in-place { margin: 0; padding: 10px 14px; }
+.rfd-kinds { display: grid; gap: 10px; }

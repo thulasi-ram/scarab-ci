@@ -16,7 +16,10 @@ import {
 } from "../run-tabs";
 import { stepDisplayName } from "../run-page";
 import { tryLabel, type AttemptPlace } from "../takes";
+import type { FileDeletion } from "../api/runs";
+import { deletionOf } from "../file-deletions";
 import Icon from "./Icon";
+import { FilesDeleted } from "./RunFileDeletions";
 
 /** Human byte size. */
 function fmtSize(bytes: number): string {
@@ -38,6 +41,8 @@ export default function RunArtifacts(props: {
   /** Show only this step's files. */
   onlyStep: string | null;
   onShowAll: () => void;
+  /** The run's files that an admin has had deleted. */
+  deletions: FileDeletion[];
   /** The outcome of the try that wrote a copy, when the run knows it. */
   outcomeOf?: (step: string, attempt: string) => string | undefined;
 }) {
@@ -46,8 +51,11 @@ export default function RunArtifacts(props: {
   const counts = () => artifactFilterCounts(inScope());
   const groups = () => artifactGroups(shownArtifacts(inScope(), filter()), props.stepOrder);
 
+  const deleted = () => deletionOf(props.deletions, "artifacts", "run");
+
   return (
     <div class="panel run-tab-panel">
+      <Show when={deleted()}>{(d) => <FilesDeleted deletion={d()} kind="artifacts" />}</Show>
       <div class="rt-filters" role="group" aria-label="Artifact copies">
         <button type="button" class="chip" aria-pressed={filter() === "record"} onClick={() => setFilter("record")}>
           Of record <span class="mono">{counts().record}</span>
@@ -69,11 +77,13 @@ export default function RunArtifacts(props: {
       <For
         each={groups()}
         fallback={
-          <p class="empty rt-empty">
-            {props.onlyStep
-              ? "This step published no artifacts in this version."
-              : "No artifacts published by this run."}
-          </p>
+          <Show when={!deleted()}>
+            <p class="empty rt-empty">
+              {props.onlyStep
+                ? "This step published no artifacts in this version."
+                : "No artifacts published by this run."}
+            </p>
+          </Show>
         }
       >
         {(g) => (

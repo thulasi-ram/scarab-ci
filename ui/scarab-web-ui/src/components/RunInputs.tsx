@@ -10,6 +10,9 @@ import { paramValueText, type RunFileParam, type RunSecretParam } from "../param
 import { formatSize } from "../format";
 import { dayMonth } from "../fmt";
 import { runLabel } from "../file-upload";
+import type { FileDeletion } from "../api/runs";
+import { deletionOf } from "../file-deletions";
+import { FilesDeleted } from "./RunFileDeletions";
 
 export default function RunInputs(props: {
   org: string;
@@ -22,6 +25,8 @@ export default function RunInputs(props: {
   secrets: RunSecretParam[];
   /** Whether the run's files have passed their retention, and when. */
   retention: { expired: boolean; expires_at?: number | null } | null;
+  /** The run's files that an admin has had deleted. */
+  deletions: FileDeletion[];
   pipeline: string | null;
   onNewRun: () => void;
 }) {
@@ -35,6 +40,8 @@ export default function RunInputs(props: {
       ...props.secrets.map((secret) => ({ name: secret.name, secret })),
     ].sort((a, b) => a.name.localeCompare(b.name));
   const files = () => [...props.files].sort((a, b) => a.name.localeCompare(b.name));
+  const filesDeleted = () => deletionOf(props.deletions, "uploaded_files", "run");
+  const secretsDeleted = () => deletionOf(props.deletions, "secret_inputs", "run");
   const download = (name: string) =>
     `/v1/runs/${encodeURIComponent(props.runId)}/params/${encodeURIComponent(name)}/file`;
   return (
@@ -75,7 +82,7 @@ export default function RunInputs(props: {
                       <dd class="ri-secret">
                         <Icon icon="key-round" size={13} />
                         <span>Secret, {s().shown}</span>
-                        <Show when={s().expired}>
+                        <Show when={s().expired || secretsDeleted()}>
                           <span class="ri-gone">Value deleted</span>
                         </Show>
                       </dd>
@@ -90,10 +97,13 @@ export default function RunInputs(props: {
           <div class="ri-sub">
             Files
             <span class="sp" />
-            <span class="ri-sub-note">
-              <Icon icon="eye" size={13} /> Anyone who can view this project's Runs can download these.
-            </span>
+            <Show when={!filesDeleted()}>
+              <span class="ri-sub-note">
+                <Icon icon="eye" size={13} /> Anyone who can view this project's Runs can download these.
+              </span>
+            </Show>
           </div>
+          <Show when={filesDeleted()}>{(d) => <FilesDeleted deletion={d()} kind="uploaded_files" />}</Show>
           <table class="ri-files">
             <thead>
               <tr>
@@ -111,7 +121,7 @@ export default function RunInputs(props: {
                   <tr>
                     <td class="mono">{f.name}</td>
                     <td>
-                      <div class="mono" classList={{ dim: !!props.retention?.expired }}>
+                      <div class="mono" classList={{ dim: !!props.retention?.expired || !!filesDeleted() }}>
                         {f.filename}
                       </div>
                       <div class="mono dim">
@@ -139,10 +149,13 @@ export default function RunInputs(props: {
                     </td>
                     <td class="ri-dl">
                       <Show
-                        when={!props.retention?.expired}
+                        when={!props.retention?.expired && !filesDeleted()}
                         fallback={
                           <span class="ri-gone">
-                            {props.retention?.expires_at ? `Expired on ${dayMonth(props.retention.expires_at)}` : "Expired"}
+                            {filesDeleted()
+                              ? "Deleted"
+                              : props.retention?.expires_at ? `Expired on ${dayMonth(props.retention.expires_at)}`
+                                : "Expired"}
                           </span>
                         }
                       >

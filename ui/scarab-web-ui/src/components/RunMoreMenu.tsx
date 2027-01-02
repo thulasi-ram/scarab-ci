@@ -1,7 +1,8 @@
 // The run header's ⋯ menu: New run with these inputs (the run form for this
 // run's pipeline, filled in with this run's inputs), Keep workspace snapshots
 // (pin or unpin this run's snapshots past the retention window), Policy
-// decisions (every one of the run's, with a count) and Copy run ID, which the CLI and support requests need. Keyboard reachable:
+// decisions (every one of the run's, with a count), Copy run ID, which the CLI and
+// support requests need, and Delete files for an org admin. Keyboard reachable:
 // Enter or Space opens it on its first enabled item, the arrow keys move
 // between enabled items, Escape closes and returns focus to the button.
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
@@ -18,6 +19,8 @@ export default function RunMoreMenu(props: {
   policyDecisions: number;
   /** Opens the list of them. */
   onPolicyDecisions: () => void;
+  /** Opens the dialog that deletes the run's files; null hides the item. */
+  onDeleteFiles: (() => void) | null;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
   /** While the pin request runs: the item shows a spinner. Clicking the item
@@ -189,6 +192,23 @@ export default function RunMoreMenu(props: {
             </span>
             <small class="rmenu-id">{props.runId}</small>
           </button>
+          <Show when={props.onDeleteFiles}>
+            {(del) => (
+              <button
+                type="button"
+                role="menuitem"
+                class="rmenu-item is-danger"
+                onClick={() => {
+                  close();
+                  del()();
+                }}
+              >
+                <Icon icon="trash-2" size={14} class="rmenu-ico" />
+                <span class="rmenu-lbl">Delete files…</span>
+                <small>Logs, artifacts or stored outputs, before their retention ends.</small>
+              </button>
+            )}
+          </Show>
         </div>
       </Show>
       <span class="sr-only" role="status">

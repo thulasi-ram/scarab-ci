@@ -7,6 +7,7 @@ import { type OrgEnvironmentDto, json, min, now, mockStepId, withStepKeys } from
 import {
   ENV_GATE_RUN_ID,
   FILE_RUN_ID,
+  fileDeletionsRoute,
   FILE_REUSED_RUN_ID,
   FILE_EXPIRED_RUN_ID,
   fileExpiredRefusal,
@@ -153,6 +154,8 @@ export function route(pathname: string, search: string, method: string, body = "
   if (p === "/v1/me") return json(me);
   const shell = shellRoute(p, method);
   if (shell) return shell;
+  const deletions = fileDeletionsRoute(p, method, body);
+  if (deletions) return deletions;
   const identityAnswer = cloudIdentityRoute(p, search, method, body);
   if (identityAnswer) return identityAnswer;
   // A try's or a shared service's whole log as a file.

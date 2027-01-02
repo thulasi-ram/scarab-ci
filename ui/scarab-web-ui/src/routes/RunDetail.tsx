@@ -61,6 +61,10 @@ import {
   type RetentionInfo,
   isForbidden,
 } from "../api/client";
+import type { FileDeletion } from "../api/runs";
+import { deleting } from "../file-deletions";
+import { me } from "../session";
+import { administers } from "../settings-nav";
 import { activeInfraConditions, infraReasonText, NODE_WAIT_REASONS, type ActiveInfraCondition } from "../events";
 import {
   deriveTakes,
@@ -133,6 +137,8 @@ import CheckLaneBadge from "../components/CheckLaneBadge";
 import { RunPolicyBlocks, RunPolicyDecisions, useRunPolicyDecisions } from "../components/RunPolicies";
 import { policyBlocks, type PolicyBlock } from "../policies";
 import { RunWithheldNotices } from "../components/Withheld";
+import DeleteRunFiles from "../components/DeleteRunFiles";
+import RunFileDeletions, { createFileDeletions } from "../components/RunFileDeletions";
 import RunGateBar from "../components/RunGateBar";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
@@ -540,6 +546,9 @@ export default function RunDetail() {
   const rerunBlockedByYank = () =>
     rerunYank(sel(), stepList().map((s) => ({ id: s.id, needs: s.needs ?? [] })), yanks());
 
+  const filesGoing = () =>
+    deleting(deletions()) ? "refused: files of this run are being deleted; the notice above says how far that is" : null;
+
   // The selected step's tries in the version in view, from the event log.
   const stripTries = (): FilmstripTry[] => {
     const s = selectedStep();
@@ -570,6 +579,19 @@ export default function RunDetail() {
   const [artifacts, { refetch: refetchArtifacts }] = createResource(id, (rid) =>
     listArtifacts(rid).catch(() => [] as Artifact[]),
   );
+
+  // Files of the run that an admin has had deleted.
+  const { deletions, addDeletion } = createFileDeletions(id);
+  const [deletingFiles, setDeletingFiles] = createSignal(false);
+  const onFilesDeleted = (d: FileDeletion) => {
+    addDeletion(d);
+    void refetchArtifacts();
+  };
+  // The latest version's instance of the service in view.
+  const serviceVersion = (name: string): number | null => {
+    const takes = (services() ?? []).filter((s) => s.name === name).map((s) => s.take);
+    return takes.length ? Math.max(...takes) : null;
+  };
 
   // Shared services render as peer nodes in the graph. Polled alongside a
   // live run; a terminal run's set is fixed.
@@ -1295,6 +1317,11 @@ export default function RunDetail() {
                   policyDecisions={policyViews().length}
                   onPolicyDecisions={() => setPoliciesOpen(true)}
                   onNewRun={newRunWithInputs}
+                  onDeleteFiles={
+                    isTerminal(r().status) && administers(me(), org()) && !deleting(deletions())
+                      ? () => setDeletingFiles(true)
+                      : null
+                  }
                   retention={retention()}
                   pinning={pin.busy(id())}
                   pinError={pin.failure(id())}
@@ -1362,6 +1389,7 @@ export default function RunDetail() {
             {/* What steps got less of than the pipeline declares: for fork
                 code, with what to start instead; then the rest. */}
             <RunWithheldNotices run={r()} />
+            <RunFileDeletions deletions={deletions()} org={org()} repo={repo()} />
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
                 installed version. */}
@@ -1629,6 +1657,7 @@ export default function RunDetail() {
                 fallback={
                   <StepPane
                     runId={id()}
+                    deletions={deletions()}
                     step={selectedStep()}
                     allowedTry={selectedAllowedTry()}
                     events={visibleEvents()}
@@ -1691,14 +1720,15 @@ export default function RunDetail() {
                             disabled={
                               (againAct.busy() && !againBusyOutside("retry")) ||
                               !!prereqBlocker(sel()) ||
+                              !!filesGoing() ||
                               !!rerunBlockedByYank()
                             }
                             title={
-                              rerunBlockedByYank()
+                              filesGoing() ?? (rerunBlockedByYank()
                                 ? `refused: ${sel()} comes from lib:${rerunBlockedByYank()!.name}, which is yanked; start a new run`
                                 : prereqBlocker(sel())
                                   ? `blocked — prerequisite ${prereqBlocker(sel())} failed; retry that first`
-                                  : `retry ${sel()} — another try in this version (no new version)`
+                                  : `retry ${sel()} — another try in this version (no new version)`)
                             }
                           >
                             <Icon icon="rotate-cw" size={13} /> Retry step
@@ -1713,8 +1743,8 @@ export default function RunDetail() {
                             onClick={() => sel() && openConfirm("ask_anyway", sel()!)}
                             busy={againBusyOutside("ask_anyway")}
                             busyLabel="Asking…"
-                            disabled={againAct.busy() && !againBusyOutside("ask_anyway")}
-                            title={`re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back. It is a rerun, so in a run of a pull request from a fork it also asks for the fork run approval again`}
+                            disabled={(againAct.busy() && !againBusyOutside("ask_anyway")) || !!filesGoing()}
+                            title={filesGoing() ?? `re-arm ${sel()} without its skip_when, so a person decides; the steps after it come back. It is a rerun, so in a run of a pull request from a fork it also asks for the fork run approval again`}
                           >
                             <Icon icon="user" size={13} /> Ask anyway
                           </BusyButton>
@@ -1734,11 +1764,12 @@ export default function RunDetail() {
                             timeTraveling() ||
                             !!guardedOffReason() ||
                             !!prereqBlocker(sel()) ||
+                            !!filesGoing() ||
                             !!rerunBlockedByYank()
                           }
                           title={
-                            guardedOffReason()
-                              ? guardedOffReason()!
+                            (filesGoing() ?? guardedOffReason())
+                              ? (filesGoing() ?? guardedOffReason())!
                               : rerunBlockedByYank()
                               ? `refused: it would launch a Step from lib:${rerunBlockedByYank()!.name}, which is yanked; start a new run`
                               : timeTraveling()
@@ -1775,7 +1806,12 @@ export default function RunDetail() {
                   />
                 }
               >
-                <ServicePane runId={id()} service={selectedService()!} />
+                <ServicePane
+                  runId={id()}
+                  service={selectedService()!}
+                  version={serviceVersion(selectedService()!.name)}
+                  deletions={deletions()}
+                />
               </Show>
               {/* A plugin's page for the selected gate step, below its pane. */}
               <Show when={!isServiceSel()}>
@@ -1850,6 +1886,7 @@ export default function RunDetail() {
             <Show when={runTab() === "artifacts"}>
               <RunArtifacts
                 runId={id()}
+                deletions={deletions()}
                 artifacts={visibleArtifacts()}
                 stepOrder={stepList().map((s) => s.id)}
                 places={places()}
@@ -1877,6 +1914,7 @@ export default function RunDetail() {
                 org={org()}
                 repo={repo()}
                 runId={id()}
+                deletions={deletions()}
                 params={runParams(r())}
                 files={runFileParams(r())}
                 secrets={runSecretParams(r())}
@@ -1920,6 +1958,16 @@ export default function RunDetail() {
                   onClose={() => setRelaunch(null)}
                 />
               )}
+            </Show>
+            <Show when={deletingFiles()}>
+              <DeleteRunFiles
+                runId={id()}
+                org={org()}
+                repo={repo()}
+                label={r().run_number != null ? `#${r().run_number}` : id().slice(0, 8)}
+                onDeleted={onFilesDeleted}
+                onClose={() => setDeletingFiles(false)}
+              />
             </Show>
             <Show when={shell()} keyed>
               {(s) => (

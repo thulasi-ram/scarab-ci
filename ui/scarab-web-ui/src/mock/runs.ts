@@ -1,6 +1,7 @@
 // Runs in the mock: the run ids, a dispatch, the
 // dashboard's repos and runs, per-repo strips, manifests, the plain run detail,
 // the GATES and ENVIRONMENT GATE runs, and the schedules.
+import type { FileDeletion, FileDeletionPreview, FileDeletionRequest } from "../api/runs";
 import {
   type RefusedRunDto,
   type RunManifestDto,
@@ -1275,4 +1276,62 @@ export function secretExpiredRefusal(): Response {
  * preview of a run whose file has expired. */
 export function fileExpiredRefusal(): Response {
   return json({ code: "file_expired", message: "the file has expired; start a new Run" }, { status: 409 });
+}
+
+// ---- files of a run that an admin has had deleted ----
+// None to begin with, and each request is kept until the page is loaded again. One
+// output of the run that reused the release notes is needed by another run.
+const asked = new Map<string, FileDeletion[]>();
+
+const neededBy = (run: string) =>
+  run === FILE_REUSED_RUN_ID ? [{ id: FILE_RUN_ID, repository: "scarab", number: 121 }] : [];
+
+function preview(run: string): FileDeletionPreview {
+  const needed = neededBy(run);
+  return {
+    outputs_needed: needed.length,
+    uploaded_files_needed: 0,
+    needed_by: needed,
+    needed_by_more: false,
+    outputs_finished_about: now + (needed.length ? 14 : 2) * DAY,
+    caches: needed.length,
+    run_status: "succeeded",
+    approved_gate: needed.length > 0,
+    deploy_run: false,
+  };
+}
+
+function accept(run: string, body: FileDeletionRequest): FileDeletion {
+  const kind = (k: string, objects: number, bytes: number) => {
+    const kept = k === "outputs" ? neededBy(run) : [];
+    return { kind: k, state: "waiting", objects, bytes, kept: kept.length, needed_by: kept };
+  };
+  const deletion: FileDeletion = {
+    id: `mock-${run}`,
+    requested_by: { id: "u-kim", handle: "a.kim", display_name: "Ada Kim" },
+    requested_at: Date.now(),
+    reason: body.reason,
+    run_status: "succeeded",
+    run_ended_at: now,
+    approved_gate: neededBy(run).length > 0,
+    deploy_run: false,
+    late_artifacts: 0,
+    attempts: {},
+    kinds: [
+      ...(body.logs ? [{ ...kind("logs", 0, 0), note: "nobody can read them; their bytes go within minutes" }] : []),
+      ...(body.artifacts ? [kind("artifacts", 2, 18_432)] : []),
+      ...(body.outputs ? [kind("outputs", 3, 4_194_304), kind("uploaded_files", 1, 1234), kind("secret_inputs", 0, 0)] : []),
+    ],
+  };
+  asked.set(run, [deletion, ...(asked.get(run) ?? [])]);
+  return deletion;
+}
+
+export function fileDeletionsRoute(p: string, method: string, body: string): Response | null {
+  const m = p.match(/^\/v1\/runs\/([^/]+)\/file-deletions(\/preview)?$/);
+  if (!m) return null;
+  const run = m[1]!;
+  if (m[2]) return json(preview(run));
+  if (method === "POST") return json(accept(run, JSON.parse(body) as FileDeletionRequest), { status: 202 });
+  return json(asked.get(run) ?? []);
 }
