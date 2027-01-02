@@ -1,12 +1,13 @@
 ---
 // The Chronicle page (/articles/): one featured article, then every other one,
-// newest first, and a side column of guides and comparisons.
+// newest first, with a Related list beside them.
 //
 // To add an article, add a line to `articles`. The title comes from the
 // article's own page. The date is when the thing happened; the article says
 // when it was published.
 import { getEntry } from 'astro:content';
 import { DOCS_BASE } from '../lib/docs-env.mjs';
+import DotArt from './DotArt.astro';
 
 const FEATURED = 'four-bugs-from-a-model-checker';
 
@@ -21,16 +22,13 @@ const articles = [
   { slug: 'sharing-files-between-pods', date: 'Jul–Aug 2026', blurb: 'We measure, guess wrong about which half is slow, and build 10,000 lines to speed up the fast half.' },
 ];
 
-const guide = { slug: 'forgejo-ci-on-kubernetes', blurb: 'Four ways to do it, and what each asks of your cluster.' };
-
-const compare = [
-  ['Jenkins', 'jenkins'],
-  ['Tekton', 'tekton'],
-  ['Argo Workflows', 'argo-workflows'],
-  ['Drone', 'drone'],
-  ['Woodpecker', 'woodpecker'],
-  ['Hatchet', 'hatchet'],
-];
+const related = [
+  { kind: 'Guide', title: 'Forgejo CI on Kubernetes: your options in 2027', path: 'articles/forgejo-ci-on-kubernetes', icon: 'git-branch', tone: 'emerald' },
+  { kind: 'Compare', title: 'Scarab and Jenkins', path: 'compare/jenkins', icon: 'container', tone: 'gold' },
+  { kind: 'Compare', title: 'Scarab and Argo Workflows', path: 'compare/argo-workflows', icon: 'waypoints', tone: 'copper' },
+  { kind: 'Compare', title: 'All six tools, side by side', path: 'compare', icon: 'boxes', tone: 'emerald' },
+  { kind: 'Records', title: 'Every decision, including the ones we reversed', path: 'tech/adr/readme', icon: 'git-commit', tone: 'gold' },
+] as const;
 
 /** The title and link of an article; a slug with no page fails the build. */
 async function withTitle<T extends { slug: string }>(item: T) {
@@ -41,18 +39,13 @@ async function withTitle<T extends { slug: string }>(item: T) {
 const all = await Promise.all(articles.map(withTitle));
 const featured = all.find((a) => a.slug === FEATURED)!;
 const rest = all.filter((a) => a !== featured);
-const forgejo = await withTitle(guide);
-
-// The dot-matrix icons baked by ui/brand/ascii, as in Doodle.astro.
-const svgs = import.meta.glob('../../../brand/ascii/generated/doodles/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWith(`/${icon}.svg`))?.[1];
 ---
 
 <div class="chronicle not-content">
   <section>
     <p class="intro">How Scarab got to be the way it is, newest first. The dates are when things happened. Each article says when it was published.</p>
     <a class="featured" href={featured.href}>
-      <span class="art bug" aria-hidden="true" set:html={art('bug')} />
+      <DotArt icon="bug" tone="copper" class="bug" />
       <span class="caption">
         <span class="mono">Featured · {featured.date}</span>
         <strong class="title">{featured.title}</strong>
@@ -86,19 +79,21 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
   </section>
 
   <aside>
-    <h2 class="mono">Guides</h2>
-    <a class="guide" href={forgejo.href}>
-      <span class="art branch" aria-hidden="true" set:html={art('git-branch')} />
-      <h3 class="title">{forgejo.title}</h3>
-      <span class="blurb">{forgejo.blurb}</span>
-    </a>
-    <h2 class="mono"><a href={`${DOCS_BASE}compare/`}>How Scarab compares</a></h2>
-    <ul class="links">
-      {compare.map(([name, slug]) => <li><a href={`${DOCS_BASE}compare/${slug}/`}>{name}</a></li>)}
-    </ul>
-    <h2 class="mono">Design records</h2>
-    <ul class="links">
-      <li><a href={`${DOCS_BASE}tech/adr/readme/`}>Every decision, including the ones we reversed</a></li>
+    <h2 class="mono">Related</h2>
+    <ul>
+      {
+        related.map(({ kind, title, path, icon, tone }) => (
+          <li>
+            <a class="thumb" href={`${DOCS_BASE}${path}/`}>
+              <DotArt icon={icon} tone={tone} class="tile" />
+              <span>
+                <span class="mono">{kind}</span>
+                <span class="name">{title}</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
     </ul>
   </aside>
 </div>
@@ -127,7 +122,7 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
 <style>
   .chronicle {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 15rem;
+    grid-template-columns: minmax(0, 1fr) 17rem;
     max-width: 74rem;
     margin: 0 auto;
     padding: 1.5rem 0 4rem;
@@ -147,12 +142,23 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
     outline: 2px solid var(--ring);
     outline-offset: 4px;
   }
+  /* The featured article spans the page; the list and Related share the row
+     below it. */
   section {
+    display: contents;
+  }
+  .intro,
+  .featured {
+    grid-column: 1 / -1;
+  }
+  .chronicle .rows {
+    margin-top: 1rem;
     padding-right: 2rem;
     border-right: 1px dotted var(--border);
   }
   aside {
-    padding-left: 2rem;
+    margin-top: 1rem;
+    padding: 1.6rem 0 0 2rem;
   }
   .mono {
     font: 500 0.75rem/1.4 var(--sl-font-mono);
@@ -168,7 +174,7 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
     color: var(--foreground);
     text-wrap: balance;
   }
-  .chronicle :is(a:hover .title, .links a:hover, h2 a:hover) {
+  .chronicle a:hover :is(.title, .name) {
     text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 0.2em;
@@ -183,36 +189,17 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
     margin-bottom: 1.25rem;
   }
 
-  /* The pictures are dark in both themes. */
-  .art {
-    display: block;
+  .featured :global(.bug) {
     position: relative;
-    overflow: hidden;
-    background: oklch(21% 0.012 160);
-  }
-  .art :global(svg) {
-    display: block;
-    width: 100%;
-    height: 100%;
-    fill: currentColor;
-  }
-  .bug {
     height: 24rem;
-    color: oklch(73% 0.11 50);
   }
-  .bug :global(svg) {
+  .featured :global(.bug svg) {
     position: absolute;
     top: -3rem;
     right: 2rem;
     width: 30rem;
     height: 30rem;
     transform: rotate(-12deg);
-  }
-  .branch {
-    height: 11rem;
-    padding: 1rem;
-    margin-bottom: 0.9rem;
-    color: oklch(78% 0.12 162);
   }
 
   .featured {
@@ -256,27 +243,35 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
     font-size: 1.4rem;
   }
 
-  .chronicle aside .mono {
-    margin: 2.5rem 0 1rem;
-    font-size: 0.75rem;
+  .chronicle aside h2 {
+    margin-bottom: 0.6rem;
   }
-  .chronicle aside .mono a {
-    font-size: inherit;
+  .thumb {
+    display: flex;
+    gap: 0.9rem;
+    align-items: center;
+    padding: 0.7rem 0;
   }
-  .chronicle aside .mono:first-child {
-    margin-top: 0;
+  .thumb :global(.tile) {
+    width: 4rem;
+    height: 4rem;
+    padding: 0.4rem;
   }
-  .guide .title {
-    margin-bottom: 0.3rem;
-    font-size: 1.05rem;
+  /* Larger dots, so the icon reads at this size. */
+  .thumb :global(.tile circle) {
+    r: 0.36;
   }
-  .guide .blurb {
-    font-size: 0.9rem;
+  .thumb .mono {
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.7rem;
   }
-  .links {
-    display: grid;
-    gap: 0.5rem;
+  .name {
+    display: block;
     font-size: 0.95rem;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--foreground);
   }
 
   @media (max-width: 1280px) {
@@ -288,17 +283,17 @@ const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWit
     .chronicle {
       grid-template-columns: minmax(0, 1fr);
     }
-    section {
+    .chronicle .rows {
       padding: 0;
       border: 0;
     }
     aside {
-      padding: 2.5rem 0 0;
+      padding: 1.5rem 0 0;
     }
-    .bug {
+    .featured :global(.bug) {
       height: 13rem;
     }
-    .bug :global(svg) {
+    .featured :global(.bug svg) {
       top: -1rem;
       right: 0;
       width: 16rem;

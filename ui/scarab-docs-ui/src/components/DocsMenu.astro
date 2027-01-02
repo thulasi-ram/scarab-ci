@@ -1,17 +1,71 @@
 ---
-// The Docs menu in the top bar: one link to each part of the docs. The theme's
-// navLinks are flat, so the menu is ours and VersionedHeader places it.
+// The Docs menu in the top bar: a panel across the page with the main links of
+// each part of the docs. The theme's navLinks are flat, so the menu is ours and
+// VersionedHeader places it. The whole list of pages is in the sidebar.
 //
 // A <details>, so it opens without script. The script closes it on Escape, on
 // a click elsewhere, and when the focus leaves it.
+import { getEntry } from 'astro:content';
 import { DOCS_BASE } from '../lib/docs-env.mjs';
+import DotArt from './DotArt.astro';
 
-const items = [
-  { label: 'Installation', path: 'get-started/deploy-helm/' },
-  { label: 'Usage', path: 'usage/pipeline-syntax/' },
-  { label: 'References', path: 'reference/api/' },
-  { label: 'Compare', path: 'compare/' },
-];
+const sections = [
+  {
+    title: 'Get started',
+    icon: 'rocket',
+    tone: 'emerald',
+    links: [
+      ['Overview', 'get-started/overview'],
+      ['Run locally', 'get-started/run-locally'],
+      ['Installation', 'get-started/deploy-helm'],
+      ['Your own GitHub App', 'usage/github-apps'],
+    ],
+  },
+  {
+    title: 'Usage',
+    icon: 'workflow',
+    tone: 'gold',
+    links: [
+      ['Pipeline syntax', 'usage/pipeline-syntax'],
+      ['Secrets', 'usage/secrets'],
+      ['Environments', 'usage/environments'],
+      ['Policies', 'usage/policies'],
+      ['Libraries', 'usage/libraries'],
+    ],
+  },
+  {
+    title: 'References',
+    icon: 'terminal',
+    tone: 'copper',
+    links: [
+      ['API', 'reference/api'],
+      ['Design records', 'tech/adr/readme'],
+      ['Security and audits', 'usage/security-and-audits'],
+      ['Metrics and alerts', 'usage/metrics'],
+    ],
+  },
+  {
+    title: 'Compare',
+    icon: 'waypoints',
+    tone: 'emerald',
+    links: [
+      ['Jenkins', 'compare/jenkins'],
+      ['Tekton', 'compare/tekton'],
+      ['Argo Workflows', 'compare/argo-workflows'],
+      ['Drone', 'compare/drone'],
+      ['Woodpecker', 'compare/woodpecker'],
+      ['Hatchet', 'compare/hatchet'],
+    ],
+  },
+] as const;
+
+// A link to a page that is gone fails the build. The API reference is
+// generated, so it is not in the collection.
+for (const [, slug] of sections.flatMap((s) => [...s.links])) {
+  if (slug !== 'reference/api' && !(await getEntry('docs', slug))) {
+    throw new Error(`DocsMenu: no page "${slug}"`);
+  }
+}
 ---
 
 <details class="docs-menu">
@@ -21,20 +75,30 @@ const items = [
       <path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   </summary>
-  <ul>
-    {
-      items.map(({ label, path }) => {
-        const href = DOCS_BASE + path;
-        return (
-          <li>
-            <a href={href} aria-current={Astro.url.pathname === href ? 'page' : undefined}>
-              {label}
-            </a>
-          </li>
-        );
-      })
-    }
-  </ul>
+  <div class="panel">
+    <div class="sections">
+      {
+        sections.map(({ title, icon, tone, links }) => (
+          <div>
+            <DotArt icon={icon} tone={tone} class="menu-icon" />
+            <p class="title">{title}</p>
+            <ul>
+              {links.map(([label, slug]) => {
+                const href = `${DOCS_BASE}${slug}/`;
+                return (
+                  <li>
+                    <a href={href} aria-current={Astro.url.pathname === href ? 'page' : undefined}>
+                      {label}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+  </div>
 </details>
 
 <script>
@@ -56,7 +120,6 @@ const items = [
 
 <style>
   .docs-menu {
-    position: relative;
     font-size: 0.875rem;
     line-height: 1.25rem;
   }
@@ -82,38 +145,85 @@ const items = [
   summary:focus-visible,
   a:focus-visible {
     outline: 2px solid var(--ring, var(--sl-color-accent));
-    outline-offset: -2px;
+    outline-offset: 2px;
   }
-  ul {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
+  summary svg {
+    transition: transform 0.18s;
+  }
+  .docs-menu[open] summary svg {
+    transform: rotate(180deg);
+  }
+
+  /* Against the window, under the theme's 3.5rem header. */
+  .panel {
+    position: fixed;
+    inset: 3.5rem 0 auto;
     z-index: 50;
-    min-width: 10rem;
-    margin: 0;
-    padding: 0.25rem;
-    list-style: none;
+    max-height: calc(100vh - 3.5rem);
+    overflow-y: auto;
     background-color: var(--popover-background, var(--sl-color-bg));
     color: var(--popover-foreground, var(--foreground));
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-md);
+    border-block: 1px solid var(--border);
+    box-shadow: 0 18px 50px -12px rgb(0 0 0 / 0.33);
+    animation: open 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes open {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
+  .sections {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 2rem;
+    max-width: 74rem;
+    margin: 0 auto;
+    padding: 2rem 1.25rem 2.25rem;
+  }
+  .sections :global(.menu-icon) {
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0.3rem;
+    border-radius: 8px;
+  }
+  /* Larger dots, so the icon reads at this size. */
+  .sections :global(.menu-icon circle) {
+    r: 0.36;
+  }
+  .title {
+    margin: 0.8rem 0 0.5rem;
+    font: 600 1rem var(--scarab-display), sans-serif;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
   li {
     margin: 0;
   }
-  a {
-    display: block;
-    padding: 0.375rem 0.5rem;
-    border-radius: calc(var(--radius) * 0.75);
-    color: inherit;
+  li a {
+    display: inline-block;
+    padding: 0.3rem 0;
+    color: var(--muted-foreground);
     text-decoration: none;
   }
-  a:hover {
-    background-color: var(--accent);
-    color: var(--accent-foreground, inherit);
+  li a:hover {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
-  a[aria-current='page'] {
+  li a[aria-current='page'] {
+    color: var(--foreground);
     font-weight: 600;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .panel {
+      animation: none;
+    }
+    summary svg {
+      transition: none;
+    }
   }
 </style>
