@@ -30,6 +30,8 @@ pub use credentials::{
 };
 mod depot_wait;
 use depot_wait::wait_for_depot;
+mod file_deletions;
+pub use file_deletions::sweep_file_deletions;
 mod gc_key;
 use gc_key::GcKey;
 pub mod ledger_sweep;
@@ -1259,6 +1261,8 @@ pub struct Sweeper {
     pub db: Arc<dyn Db>,
     pub cas: Arc<dyn scarab_storage::Cas>,
     pub store: Arc<dyn ObjectStore>,
+    /// The early deletions of files of one Run.
+    pub file_deletions: Arc<scarab_db_postgres::PostgresDb>,
     pub clock: Arc<dyn Clock>,
     /// This replica, as the holder of the sweep's lease.
     pub owner: String,
@@ -1299,6 +1303,7 @@ impl Sweeper {
             db,
             cas,
             store,
+            file_deletions,
             clock,
             owner,
             cfg,
@@ -1324,6 +1329,11 @@ impl Sweeper {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
                     Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),
+                }
+                match sweep_file_deletions(&file_deletions, &store, &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(finished = n, "retention: files deleted early"),
+                    Err(e) => tracing::warn!(error = %e, "early file deletion pass failed"),
                 }
                 match sweep_webhook_deliveries(
                     db.as_ref(),
