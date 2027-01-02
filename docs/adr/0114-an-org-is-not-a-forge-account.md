@@ -1,6 +1,6 @@
 # 0114. An Org is not a forge account
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-02
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** 0046 (forge connections), 0049 (roles), 0060 (Org settings), 0089 (one GitHub App per connection),
@@ -11,8 +11,7 @@
   - Scarab is beta: the upgrade stops the old server first, and the notes say so. Nothing is built for an older server beside a new one;
   - the first use of an account needs an install-wide owner, even when the account owns the Org's GitHub App, and an owner can take the
     approval back, which stops work at once (section 2);
-  - a move carries no secrets and no roles. Runs made before it stay in the old Org, and the Project starts afresh in the new one (section 7)
-- **Assumed, not yet confirmed by the owner:**
+  - a move carries no secrets and no roles. Runs made before it stay in the old Org, and the Project starts afresh in the new one (section 7);
   - `from_run` does not reach across Orgs (section 6);
   - a repository that comes back to an Org gets its old Project and id, and the admin picks which old settings come back (section 9)
 - **Built:** nothing. The code facts below were read at 3c28fd2a1.
