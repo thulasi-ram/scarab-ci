@@ -42,10 +42,13 @@ const article = chapter(entry.id);
   body:has(.article-hero) [data-slot='docs'] .main {
     max-width: 46rem;
   }
-  /* The theme sets 15px on each of these. */
-  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th, blockquote, p a, li a, td a) {
+  /* The theme sets 15px on every element, so words inside need it too. */
+  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th) {
     font-size: 1.0625rem;
     line-height: 1.7;
+  }
+  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th) :is(a, strong, em) {
+    font-size: inherit;
   }
   @media (min-width: 1024px) {
     body:has(.article-hero) [data-slot='docs'] {
