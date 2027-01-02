@@ -57,6 +57,7 @@ export default defineConfig({
       components: {
         Header: './src/components/VersionedHeader.astro',
         Banner: './src/components/VersionBanner.astro',
+        Sidebar: './src/components/Sidebar.astro',
       },
       customCss: [
         // Geist is the face shadcn/ui (and thus the Lucode base) is drawn with —

@@ -1,0 +1,320 @@
+---
+// The Chronicle page (/articles/): one featured article, then every other one,
+// newest first, and a side column of guides and comparisons.
+//
+// To add an article, add a line to `articles`. The title comes from the
+// article's own page. The date is when the thing happened; the article says
+// when it was published.
+import { getEntry } from 'astro:content';
+import { DOCS_BASE } from '../lib/docs-env.mjs';
+
+const FEATURED = 'four-bugs-from-a-model-checker';
+
+const articles = [
+  { slug: 'ci-server-restart', date: '1 Jan 2027', blurb: 'Our README says two other tools lose builds when they restart. We go and read the issues it links to.' },
+  { slug: 'model-checking-a-race', date: '25 Dec 2026', blurb: 'The model has passed for three weeks. We split one of its moves in two and find what it was hiding.' },
+  { slug: 'four-bugs-from-a-model-checker', date: '1 Dec 2026', blurb: 'Reviewers find five bugs in the same corner. We write a model of it, to see if a program would have found them.' },
+  { slug: 'half-delivered-webhooks', date: '22 Nov 2026', blurb: 'A webhook is marked as done before it is, and pressing Redeliver does nothing.' },
+  { slug: 'the-leader-that-came-back', date: '1 Nov 2026', blurb: 'A leader is paused, replaced, and wakes up with a write still in its hand. The fix takes three tries.' },
+  { slug: 'deleting-the-deployment-tracker', date: '28 Oct 2026', blurb: 'The deployments board is six days old, tested and merged. It is also turning us into a different product.' },
+  { slug: 'the-cache-rule', date: '3 Aug 2026', blurb: 'We write one rule in place of a replication protocol, and find our own code breaking it.' },
+  { slug: 'sharing-files-between-pods', date: 'Jul–Aug 2026', blurb: 'We measure, guess wrong about which half is slow, and build 10,000 lines to speed up the fast half.' },
+];
+
+const guide = { slug: 'forgejo-ci-on-kubernetes', blurb: 'Four ways to do it, and what each asks of your cluster.' };
+
+const compare = [
+  ['Jenkins', 'jenkins'],
+  ['Tekton', 'tekton'],
+  ['Argo Workflows', 'argo-workflows'],
+  ['Drone', 'drone'],
+  ['Woodpecker', 'woodpecker'],
+  ['Hatchet', 'hatchet'],
+];
+
+/** The title and link of an article; a slug with no page fails the build. */
+async function withTitle<T extends { slug: string }>(item: T) {
+  const entry = await getEntry('docs', `articles/${item.slug}`);
+  if (!entry) throw new Error(`Chronicle: no article "${item.slug}"`);
+  return { ...item, title: entry.data.title, href: `${DOCS_BASE}articles/${item.slug}/` };
+}
+const all = await Promise.all(articles.map(withTitle));
+const featured = all.find((a) => a.slug === FEATURED)!;
+const rest = all.filter((a) => a !== featured);
+const forgejo = await withTitle(guide);
+
+// The dot-matrix icons baked by ui/brand/ascii, as in Doodle.astro.
+const svgs = import.meta.glob('../../../brand/ascii/generated/doodles/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const art = (icon: string) => Object.entries(svgs).find(([path]) => path.endsWith(`/${icon}.svg`))?.[1];
+---
+
+<div class="chronicle not-content">
+  <section>
+    <p class="intro">How Scarab got to be the way it is, newest first. The dates are when things happened. Each article says when it was published.</p>
+    <a class="featured" href={featured.href}>
+      <span class="art bug" aria-hidden="true" set:html={art('bug')} />
+      <span class="caption">
+        <span class="mono">Featured · {featured.date}</span>
+        <strong class="title">{featured.title}</strong>
+        <span class="blurb">{featured.blurb}</span>
+      </span>
+    </a>
+    <ul class="rows">
+      {
+        rest.map((a) => (
+          <li>
+            <a href={a.href}>
+              <span class="mono">{a.date}</span>
+              <span>
+                <h2 class="title">{a.title}</h2>
+                <span class="blurb">{a.blurb}</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+      <li>
+        <a href={`${DOCS_BASE}tech/adr/0005-tenancy-and-k8s-only/`}>
+          <span class="mono">12 Jul 2026</span>
+          <span>
+            <h2 class="title">Kubernetes, and nowhere else</h2>
+            <span class="blurb">The first commit has 30 design decisions in it and no product. This is one of them.</span>
+          </span>
+        </a>
+      </li>
+    </ul>
+  </section>
+
+  <aside>
+    <h2 class="mono">Guides</h2>
+    <a class="guide" href={forgejo.href}>
+      <span class="art branch" aria-hidden="true" set:html={art('git-branch')} />
+      <h3 class="title">{forgejo.title}</h3>
+      <span class="blurb">{forgejo.blurb}</span>
+    </a>
+    <h2 class="mono"><a href={`${DOCS_BASE}compare/`}>How Scarab compares</a></h2>
+    <ul class="links">
+      {compare.map(([name, slug]) => <li><a href={`${DOCS_BASE}compare/${slug}/`}>{name}</a></li>)}
+    </ul>
+    <h2 class="mono">Design records</h2>
+    <ul class="links">
+      <li><a href={`${DOCS_BASE}tech/adr/readme/`}>Every decision, including the ones we reversed</a></li>
+    </ul>
+  </aside>
+</div>
+
+<style is:global>
+  /* This page is wider than a docs page, and its title panel is for screen
+     readers and search only: the top bar already says Chronicle. */
+  body:has(.chronicle) :is(main, .content-panel, .sl-container) {
+    max-width: none;
+  }
+  body:has(.chronicle) main > :has(h1#_top):not(:has(.chronicle)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  body:has(.chronicle) .nav-bar a[href$='/articles/'] {
+    text-decoration: underline;
+    text-decoration-color: var(--scarab-emerald);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.45em;
+  }
+</style>
+
+<style>
+  .chronicle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 15rem;
+    max-width: 74rem;
+    margin: 0 auto;
+    padding: 1.5rem 0 4rem;
+  }
+  .chronicle :is(h2, h3, p, ul) {
+    margin: 0;
+    padding: 0;
+  }
+  ul {
+    list-style: none;
+  }
+  .chronicle a {
+    color: inherit;
+    text-decoration: none;
+  }
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
+  section {
+    padding-right: 2rem;
+    border-right: 1px dotted var(--border);
+  }
+  aside {
+    padding-left: 2rem;
+  }
+  .mono {
+    font: 500 0.75rem/1.4 var(--sl-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .title {
+    display: block;
+    font-family: var(--scarab-display), sans-serif;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--foreground);
+    text-wrap: balance;
+  }
+  .chronicle :is(a:hover .title, .links a:hover, h2 a:hover) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .blurb,
+  .intro {
+    color: var(--muted-foreground);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+  .chronicle .intro {
+    margin-bottom: 1.25rem;
+  }
+
+  /* The pictures are dark in both themes. */
+  .art {
+    display: block;
+    position: relative;
+    overflow: hidden;
+    background: oklch(21% 0.012 160);
+  }
+  .art :global(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: currentColor;
+  }
+  .bug {
+    height: 24rem;
+    color: oklch(73% 0.11 50);
+  }
+  .bug :global(svg) {
+    position: absolute;
+    top: -3rem;
+    right: 2rem;
+    width: 30rem;
+    height: 30rem;
+    transform: rotate(-12deg);
+  }
+  .branch {
+    height: 11rem;
+    padding: 1rem;
+    margin-bottom: 0.9rem;
+    color: oklch(78% 0.12 162);
+  }
+
+  .featured {
+    display: block;
+    position: relative;
+  }
+  .caption {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    display: grid;
+    gap: 0.5rem;
+    max-width: 30rem;
+    padding: 1.5rem 1.75rem;
+    background: oklch(15% 0.01 160);
+  }
+  .caption .mono,
+  .caption .blurb {
+    color: oklch(78% 0.012 160);
+  }
+  .caption .title {
+    font-size: 1.6rem;
+    color: #fff;
+  }
+
+  .rows li {
+    border-bottom: 1px solid var(--border);
+  }
+  .rows a {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: 1.5rem;
+    padding: 1.6rem 0;
+  }
+  .rows .mono {
+    padding-top: 0.45rem;
+    text-align: right;
+  }
+  .rows .title {
+    margin-bottom: 0.35rem;
+    font-size: 1.4rem;
+  }
+
+  .chronicle aside .mono {
+    margin: 2.5rem 0 1rem;
+    font-size: 0.75rem;
+  }
+  .chronicle aside .mono a {
+    font-size: inherit;
+  }
+  .chronicle aside .mono:first-child {
+    margin-top: 0;
+  }
+  .guide .title {
+    margin-bottom: 0.3rem;
+    font-size: 1.05rem;
+  }
+  .guide .blurb {
+    font-size: 0.9rem;
+  }
+  .links {
+    display: grid;
+    gap: 0.5rem;
+    font-size: 0.95rem;
+  }
+
+  @media (max-width: 1280px) {
+    .chronicle {
+      padding-inline: 1.25rem;
+    }
+  }
+  @media (max-width: 860px) {
+    .chronicle {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    section {
+      padding: 0;
+      border: 0;
+    }
+    aside {
+      padding: 2.5rem 0 0;
+    }
+    .bug {
+      height: 13rem;
+    }
+    .bug :global(svg) {
+      top: -1rem;
+      right: 0;
+      width: 16rem;
+      height: 16rem;
+    }
+    .caption {
+      position: static;
+      max-width: none;
+    }
+    .rows a {
+      grid-template-columns: 1fr;
+      gap: 0.4rem;
+    }
+    .rows .mono {
+      padding: 0;
+      text-align: left;
+    }
+  }
+</style>
