@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::{Clock, Db, RunId, RunStatus, Scheduler, StepId};
@@ -111,7 +111,7 @@ async fn tick_until(
 
 #[tokio::test]
 async fn the_runs_list_names_the_replacing_run_the_failed_step_and_the_waiting_gate() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -266,7 +266,7 @@ async fn get_json(app: &axum::Router, uri: &str) -> Value {
 /// row never carries more.
 #[tokio::test]
 async fn a_run_is_stamped_with_at_most_200_characters_of_its_pipeline_name() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -392,7 +392,7 @@ async fn a_rerun_clears_the_supersede_mark_in_memory() {
 
 #[tokio::test]
 async fn a_rerun_clears_the_supersede_mark_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -495,7 +495,7 @@ async fn a_cancel_in_progress_group_marks_the_run_it_cancels_in_memory() {
 
 #[tokio::test]
 async fn a_cancel_in_progress_group_marks_the_run_it_cancels_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -559,7 +559,7 @@ async fn a_run_held_for_an_environment_lists_its_approval_gate_in_memory() {
 
 #[tokio::test]
 async fn a_run_held_for_an_environment_lists_its_approval_gate_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -628,7 +628,7 @@ async fn session_of(
 /// repository of their own org and an untenanted one, and none of those.
 #[tokio::test]
 async fn other_tenants_newer_runs_do_not_crowd_the_callers_runs_list() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

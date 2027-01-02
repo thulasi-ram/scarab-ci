@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 
 use super::{delivery, keys, GitHub, APP, CI_YAML, SERVER_APP, SERVER_SECRET};
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_forge::{
@@ -77,7 +77,7 @@ async fn stack() -> Stack {
 
 /// [`stack`] with App 42 registered for `app_org`.
 async fn stack_with_app_of(app_org: &str) -> Stack {
-    let tdb = fresh_db().await.expect("SCARAB_TEST_DATABASE_URL");
+    let tdb = migrated_db().await.expect("SCARAB_TEST_DATABASE_URL");
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let secrets = Arc::new(scarab_secrets_postgres::PostgresSecrets::with_keys(

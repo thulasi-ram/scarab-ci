@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{blocked_count, fresh_db, wait_until_blocked};
+use crate::common::{blocked_count, migrated_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{
     Claim, Inserted, RunFileRoot, SignedInVia, Upload, UploadOwner, UploadStore, UploadTotals,
@@ -106,7 +106,7 @@ async fn upload_store_contract_in_memory() {
 
 #[tokio::test]
 async fn upload_store_contract_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -174,7 +174,7 @@ async fn upload_insert_limit_in_memory() {
 
 #[tokio::test]
 async fn upload_insert_limit_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -190,7 +190,7 @@ async fn upload_insert_limit_on_postgres() {
 /// counts the rows before any of them commits.
 #[tokio::test]
 async fn concurrent_inserts_never_pass_the_limit_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -234,7 +234,7 @@ async fn concurrent_inserts_never_pass_the_limit_on_postgres() {
 /// row and answer it.
 #[tokio::test]
 async fn the_sweep_never_deletes_an_upload_a_claim_holds() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -499,7 +499,7 @@ async fn upload_claim_contract_in_memory() {
 
 #[tokio::test]
 async fn upload_claim_contract_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -570,7 +570,7 @@ async fn upload_release_arm_contract_in_memory() {
 /// its claim.
 #[tokio::test]
 async fn upload_release_arm_contract_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -601,7 +601,7 @@ async fn upload_release_arm_contract_on_postgres() {
 /// claim.
 #[tokio::test]
 async fn the_release_arm_never_frees_a_live_runs_claim() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -692,7 +692,7 @@ async fn one_wins(
 /// wait (both would answer Claimed, the second overwriting the first).
 #[tokio::test]
 async fn two_claims_of_one_upload_one_wins_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -734,7 +734,7 @@ async fn two_claims_of_one_upload_one_wins_on_postgres() {
 /// one claim with an error).
 #[tokio::test]
 async fn two_claims_in_opposite_orders_never_deadlock_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

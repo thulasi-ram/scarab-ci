@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{EventPayload, RunId};
@@ -194,7 +194,7 @@ impl World {
 /// A fresh database; `mcp` installed in `acme` from a listed publisher; amy
 /// a Member of `acme`.
 async fn world() -> Option<World> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let clock = Arc::new(FakeClock::new(CLOCK_START_MS));

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -49,7 +49,7 @@ pub(super) struct MultiWorld {
 /// The shared fixture (see the module doc), with each `(slot, name)` of
 /// `binds` bound in `argo`.
 pub(super) async fn multi_world(binds: &[(&str, &str)]) -> Option<MultiWorld> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
@@ -116,7 +116,7 @@ async fn get_json(app: &axum::Router, uri: &str) -> serde_json::Value {
 /// also run the database pool's timers.
 #[tokio::test]
 async fn a_partial_delivery_under_a_run_create_policy_is_repaired_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -204,7 +204,7 @@ async fn a_partial_delivery_under_a_run_create_policy_is_repaired_on_postgres() 
 /// onto either DTO.
 #[tokio::test]
 async fn a_pull_request_run_lists_its_head_branch_on_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

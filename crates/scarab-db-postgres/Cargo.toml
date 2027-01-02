@@ -31,6 +31,6 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 scarab-secrets-postgres = { workspace = true }
-scarab-testkit = { workspace = true }
+scarab-testkit = { workspace = true, features = ["postgres"] }
 scarab-storage = { workspace = true }
 scarab-storage-s3 = { workspace = true }

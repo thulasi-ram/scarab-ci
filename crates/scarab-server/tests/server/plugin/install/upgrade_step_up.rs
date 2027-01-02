@@ -15,7 +15,7 @@ use scarab_identity::{Role, Scope};
 use scarab_plugin::{InstallationState, PluginInstallation, PluginStore, RuntimeStatus};
 use scarab_server::test_support::{manifest_sha256, StaticFetcher, ARGOCD_MANIFEST};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use crate::plugin::install::upgrade::argocd_manifest_with;
 use crate::step_up_harness::*;
 
@@ -59,7 +59,7 @@ struct World {
 
 impl World {
     async fn new() -> Option<Self> {
-        let tdb = fresh_db().await?;
+        let tdb = migrated_db().await?;
         let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
         pg.migrate().await.unwrap();
         let installed = PluginInstallation {

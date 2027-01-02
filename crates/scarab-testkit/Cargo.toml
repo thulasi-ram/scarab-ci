@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# `postgres::create_migrated`: a database per test, copied from a migrated
+# template. Off, this crate names no infra crate but tokio.
+postgres = ["dep:scarab-db-postgres", "dep:sqlx"]
+
 [dependencies]
 scarab-engine = { workspace = true }
 scarab-pipeline = { workspace = true }
@@ -25,5 +30,9 @@ tokio = { workspace = true, features = ["io-util"] }
 # The in-memory store mints step keys from the OS CSPRNG, as Postgres's
 # `gen_random_uuid()` does for the Postgres store.
 uuid = { workspace = true }
+# The migrations of the template, run as the server runs them. That crate's
+# integration tests use this one in turn, as a dev-dependency.
+scarab-db-postgres = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
 [dev-dependencies]
 tokio = { workspace = true }

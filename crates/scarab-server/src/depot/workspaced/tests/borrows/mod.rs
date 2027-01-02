@@ -135,8 +135,11 @@ async fn alone(session: &mut PgConnection) {
     panic!("another session stays");
 }
 
+/// `pg_locks` lists the whole server, and the table has the same OID in every
+/// test's database (`scarab_testkit::postgres`), hence the database here.
 const SOMEONE_WAITS_FOR_THE_TABLE: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks \
-     WHERE NOT granted AND relation = 'depot_fence_borrows'::regclass)";
+     WHERE NOT granted AND relation = 'depot_fence_borrows'::regclass \
+       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
 
 /// The five of the full graph of [`full`], oldest first.
 const FIVE: [&str; 5] = ["a", "b", "c", "d", "e"];
@@ -424,7 +427,8 @@ async fn a_reader_that_waited_for_the_swap_does_not_see_nobody() {
     let mut options = on();
     options.faults.before_commit = Some(
         "DO $$ BEGIN WHILE NOT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
-             AND relation = 'depot_fence_borrows'::regclass) \
+             AND relation = 'depot_fence_borrows'::regclass \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())) \
          LOOP PERFORM pg_sleep(0.005); END LOOP; END $$",
     );
     let ttls = expiry_ttls();
@@ -433,7 +437,8 @@ async fn a_reader_that_waited_for_the_swap_does_not_see_nobody() {
             db,
             "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE granted \
                AND mode = 'AccessExclusiveLock' \
-               AND relation = 'depot_fence_borrows'::regclass)",
+               AND relation = 'depot_fence_borrows'::regclass \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
         )
         .await;
         expire_without_the_pass_lock(db, &victim, &ttls).await

@@ -63,21 +63,7 @@ impl TestPg {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dbname = format!("scarab_ws_test_{}_{}", std::process::id(), n);
 
-        let admin = sqlx::PgPool::connect(&admin_url)
-            .await
-            .expect("connect admin db");
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
-            .execute(&admin)
-            .await
-            .expect("drop stale test db");
-        sqlx::query(&format!("CREATE DATABASE {dbname}"))
-            .execute(&admin)
-            .await
-            .expect("create test db");
-        admin.close().await;
-
-        let url = swap_db(&admin_url, &dbname);
-        let pool = sqlx::PgPool::connect(&url).await.expect("connect test db");
+        let pool = scarab_testkit::postgres::create_migrated(&admin_url, &dbname).await;
         scarab_db_postgres::PostgresDb::with_pool(pool.clone())
             .migrate()
             .await

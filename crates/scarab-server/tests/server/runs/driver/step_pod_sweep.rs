@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{Clock, Db, RunId, RunStatus, Timestamp};
@@ -131,7 +131,7 @@ fn wall_clock_ms() -> i64 {
 
 #[tokio::test]
 async fn deletes_only_the_leftovers_of_runs_this_database_finished_past_the_grace() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -264,7 +264,7 @@ async fn deletes_only_the_leftovers_of_runs_this_database_finished_past_the_grac
 /// Service of their Run and the Run dead-lettered.
 #[tokio::test]
 async fn a_service_taken_over_after_the_listing_is_left() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

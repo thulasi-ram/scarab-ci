@@ -53,7 +53,7 @@ struct World {
 
 impl World {
     async fn pg() -> Option<World> {
-        let tdb = crate::common::fresh_db().await?;
+        let tdb = crate::common::migrated_db().await?;
         let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
         pg.migrate().await.unwrap();
         Some(World::new(pg, Some(tdb)))

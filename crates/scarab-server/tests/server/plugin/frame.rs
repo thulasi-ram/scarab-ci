@@ -22,7 +22,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::{Clock, RunId, Scheduler, StepId};
@@ -496,7 +496,7 @@ async fn install(app: &Router, ada: &Login, org: &str, name: &str) -> String {
 /// `other`, each with pages; a Run in `acme/web` whose gates are not
 /// reached yet; the stand-in plugin up.
 async fn world() -> Option<World> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

@@ -13,3 +13,4 @@ mod run_expiry;
 mod scheduler;
 mod services;
 mod stores;
+mod template;

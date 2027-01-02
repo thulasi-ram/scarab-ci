@@ -3,7 +3,7 @@
 //! tested in `scarab-org-settings`; here is what only the store does: all or
 //! nothing, refusing everyone else, and which act binds an approver.
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::{ApproverList, ChartApplied, ChartApply, ChartApplyError, PostgresDb};
 use scarab_identity::{
     ApproverKind, Binding, BindingOrigin, FoldedPasskey, ForgeGroup, ForgeGroupStore,
@@ -30,7 +30,7 @@ use sqlx::Row;
 const RULES: &str = "checkpoint: run.create, rules: [{when: 'false', effect: deny, message: no}]";
 
 async fn migrated() -> Option<(TestDb, PostgresDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     Some((tdb, db))

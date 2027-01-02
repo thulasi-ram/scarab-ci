@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
@@ -14,7 +14,7 @@ use scarab_identity::{
 };
 
 async fn world() -> Option<(TestDb, PostgresDb)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

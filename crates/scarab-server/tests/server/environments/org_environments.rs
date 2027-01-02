@@ -2,7 +2,7 @@
 //! read API on a *real* Postgres store, and who may call it.
 //!
 //! The engine `Db` is the in-memory one; nothing here asks it for anything.
-//! Each test gets its own database (`fresh_db`). Skips cleanly when
+//! Each test gets its own database (`migrated_db`). Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset (except the unwired-store test).
 
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_server::{router, AppState, LogService};
@@ -68,7 +68,7 @@ async fn call(
 
 #[tokio::test]
 async fn create_read_replace_and_delete_round_trip() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -199,7 +199,7 @@ async fn create_read_replace_and_delete_round_trip() {
 
 #[tokio::test]
 async fn invalid_writes_are_refused_and_store_nothing() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -247,7 +247,7 @@ async fn invalid_writes_are_refused_and_store_nothing() {
 /// the one `{env}` segment and arrives decoded.
 #[tokio::test]
 async fn names_with_spaces_and_slashes_round_trip() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -277,7 +277,7 @@ async fn names_with_spaces_and_slashes_round_trip() {
 
 #[tokio::test]
 async fn writes_need_org_administer_and_reads_need_org_read() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -430,7 +430,7 @@ async fn call_with(
 /// as before.
 #[tokio::test]
 async fn the_put_honours_if_match_and_if_none_match() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

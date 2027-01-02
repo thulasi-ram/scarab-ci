@@ -6,7 +6,7 @@
 //! run. An allowed failure also meets its dependents' `needs` (ADR-0088,
 //! `allowed_failures` below, over the in-memory store). Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -69,7 +69,7 @@ fn status_of(steps: &[scarab_engine::StepRun], id: &str) -> StepStatus {
 /// `Pending` until its upstream has `Succeeded`.
 #[tokio::test]
 async fn linear_dag_admits_in_dependency_order() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -137,7 +137,7 @@ async fn linear_dag_admits_in_dependency_order() {
 /// DAG (ADR-0006).
 #[tokio::test]
 async fn fan_out_admits_independent_steps_concurrently() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -196,7 +196,7 @@ async fn fan_out_admits_independent_steps_concurrently() {
 /// self-describing (ADR-0022).
 #[tokio::test]
 async fn compiled_ir_round_trips_on_the_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

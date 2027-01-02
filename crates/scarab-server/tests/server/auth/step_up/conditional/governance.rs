@@ -1,5 +1,5 @@
 //! Environment governance writes need a step-up only when they loosen.
-//! They run on a *real* Postgres store (`fresh_db`; skipped without
+//! They run on a *real* Postgres store (`migrated_db`; skipped without
 //! `SCARAB_TEST_DATABASE_URL`), including the optimistic check that turns a
 //! change committed between the handler's read and its write into a 409.
 
@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_project::{
     DeployGovernance, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
@@ -74,7 +74,7 @@ async fn install_named(pool: &sqlx::PgPool) {
 async fn governed_with(
     governance: impl FnOnce(Arc<PostgresDb>) -> Arc<dyn EnvironmentGovernanceStore>,
 ) -> Option<Governed> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     install_named(&tdb.pool).await;

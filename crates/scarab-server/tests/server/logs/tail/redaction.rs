@@ -574,7 +574,7 @@ async fn a_cause_of_a_unit_without_a_ledger_is_replaced() {
 /// values". Kills: a seal without AAD; a load that skips a generation.
 #[tokio::test]
 async fn ledger_rows_hold_no_plaintext_and_open_only_under_their_unit() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

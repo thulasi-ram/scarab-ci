@@ -3,7 +3,7 @@
 //! maintainer makes. What the Helm chart does to them is in
 //! `chart_items.rs`.
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     Binding, BindingOrigin, FoldedPasskey, IdentityStore, LinkOutcome, OrgSecurityEventLog,
@@ -19,7 +19,7 @@ const PROD: &str = "prod";
 
 /// acme with `prod` and `staging`, and globex with a `prod` of its own.
 async fn world() -> Option<(TestDb, PostgresDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     for (n, org, name) in [

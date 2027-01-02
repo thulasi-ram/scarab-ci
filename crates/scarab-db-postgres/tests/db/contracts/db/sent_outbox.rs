@@ -125,7 +125,7 @@ contract_test!(
 /// clock that jumped ahead and deletes what is not due.
 #[tokio::test]
 async fn the_period_counts_from_the_end_of_the_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -191,7 +191,7 @@ enum Round {
 /// again.
 #[tokio::test]
 async fn nothing_done_to_a_run_after_the_delete_repeats_a_key() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
@@ -45,7 +45,7 @@ async fn lead(db: &dyn Db) -> scarab_engine::LeaderTerm {
 /// steps: every ready step is claimed exactly once, none twice.
 #[tokio::test]
 async fn concurrent_claim_yields_no_double_dispatch() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -117,7 +117,7 @@ async fn concurrent_claim_yields_no_double_dispatch() {
 /// existing idempotency_key does not add a second effect.
 #[tokio::test]
 async fn outbox_delivers_exactly_once() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

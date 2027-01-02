@@ -17,7 +17,7 @@ use std::time::Duration;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
@@ -78,7 +78,7 @@ struct Shard {
 
 impl Shard {
     async fn start() -> Option<Self> {
-        let tdb = fresh_db().await?;
+        let tdb = migrated_db().await?;
         let direct = PostgresDb::with_pool(tdb.pool.clone());
         direct.migrate().await.unwrap();
         // The throwaway database survives no crash, so a COMMIT need not

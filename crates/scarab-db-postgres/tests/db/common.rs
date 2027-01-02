@@ -16,7 +16,7 @@ use sqlx::PgPool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// A provisioned, empty (un-migrated) database plus the info needed to drop it.
+/// A provisioned database plus the info needed to drop it.
 pub struct TestDb {
     pub pool: PgPool,
     admin_url: String,
@@ -44,8 +44,9 @@ impl TestDb {
     }
 }
 
-/// Provision an isolated database, or `None` when no test server is configured.
-pub async fn fresh_db() -> Option<TestDb> {
+/// The test server and the name of a new database on it, or `None` when no
+/// test server is configured.
+fn new_name() -> Option<(String, String)> {
     let Ok(admin_url) = std::env::var("SCARAB_TEST_DATABASE_URL") else {
         if std::env::var("SCARAB_TEST_REQUIRE_PG").is_ok_and(|v| v == "1") {
             panic!("PG-backed test skipped but SCARAB_TEST_REQUIRE_PG=1");
@@ -57,7 +58,14 @@ pub async fn fresh_db() -> Option<TestDb> {
     };
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dbname = format!("scarab_test_{}_{}", std::process::id(), n);
+    Some((admin_url, dbname))
+}
 
+/// Provision an isolated, empty database, or `None` when no test server is
+/// configured. For a test about the migrations themselves, or about a database
+/// without them; any other starts from [`migrated_db`].
+pub async fn fresh_db() -> Option<TestDb> {
+    let (admin_url, dbname) = new_name()?;
     let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
     sqlx::query(&format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
         .execute(&admin)
@@ -71,6 +79,18 @@ pub async fn fresh_db() -> Option<TestDb> {
 
     let url = swap_db(&admin_url, &dbname);
     let pool = PgPool::connect(&url).await.expect("connect test db");
+    Some(TestDb {
+        pool,
+        admin_url,
+        dbname,
+    })
+}
+
+/// [`fresh_db`] with every migration applied, copied from a template
+/// (`scarab_testkit::postgres`).
+pub async fn migrated_db() -> Option<TestDb> {
+    let (admin_url, dbname) = new_name()?;
+    let pool = scarab_testkit::postgres::create_migrated(&admin_url, &dbname).await;
     Some(TestDb {
         pool,
         admin_url,

@@ -162,7 +162,7 @@ async fn server(store: Store, allowed_refs: &[&str]) -> Option<Server> {
             (Arc::new(InMemoryDb::new()), Arc::new(governance), None)
         }
         Store::Postgres => {
-            let tdb = crate::common::fresh_db().await?;
+            let tdb = crate::common::migrated_db().await?;
             let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
             pg.migrate().await.unwrap();
             pg.put_org_environment(&OrgEnvironment {
