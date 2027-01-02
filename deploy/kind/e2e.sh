@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
-# `just test e2e [filter]`: every live suite against the kind release in its
+# `just test e2e [filter | part=<a|b|c>]`: every live suite against the kind release in its
 # e2e mode (own database `scarab_e2e`, bucket `scarab-e2e`, plugins on, TLS in
 # front of the in-cluster Forgejo). The test binaries run on the
 # host; test-env.sh gives them port-forwards and the address a Pod reaches the
 # host at.
+#
+# e2e-passes.sh has the passes as a table: their order, and the part each is in.
+# CI runs the parts beside one another on a pull request, each in its own
+# cluster; here and in the weekly run everything runs in one cluster. What only
+# one cluster covers: restore copies what eight passes left, crash_resume
+# restarts a server with the whole run's history, and signed-in comes after a
+# kubelet restart.
+#   e2e.sh part=b     the passes of part b, and the depot-authz gates
+#   e2e.sh --list     every pass and its parts; starts nothing
+# SCARAB_E2E_RECORD=<file>: each pass that passed is written there with the
+# number of tests its output shows, and one that shows none has failed
+# (scripts/e2e_parts.py reads it).
 #
 # Passes, in order (each nextest pass takes the optional nextest filter):
 #   1. crates/scarab-e2e, all but crash_resume, file_inputs and the Forgejo
@@ -65,13 +77,31 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-filter="${1:-}"
+part=all
+filter=""
+case "${1:-}" in
+  part=*) part="${1#part=}" ;;
+  *) filter="${1:-}" ;;
+esac
 cd "$root"
 
 # shellcheck source=deploy/kind/lib.sh
 . "$here/lib.sh"
 # shellcheck source=deploy/kind/test-env.sh
 . "$here/test-env.sh"
+# shellcheck source=deploy/kind/e2e-passes.sh
+. "$here/e2e-passes.sh"
+case "$part" in
+  all|["$e2e_parts"]) ;;
+  *) die "no part '$part': it is one of a, b and c, or all" ;;
+esac
+rows="$(passes_of "$part")" || exit 1
+if [ "$filter" = --list ]; then
+  awk '{ print $1, $2 }' <<<"$rows"
+  exit 0
+fi
+record="${SCARAB_E2E_RECORD:-}"
+[ -z "$record" ] || : >"$record"
 tns="${SCARAB_TEST_KUBE_NS:-scarab-kube-tests}"
 # Cluster calls run in subshells: kc exits when the cluster is gone, and that
 # must not replace the exit code being reported.
@@ -126,9 +156,6 @@ clear_finished_pods
 # Before the port-forwards below, which a restart would break.
 fresh_depot_counts
 
-cargo build -p scarab-cli
-target="$(cargo_target_dir)"
-
 # --- the cluster suites' namespace, images and registry -----------------------
 kc create namespace "$tns" --dry-run=client -o yaml | kc apply -f - >/dev/null
 # A Pod created before the namespace's `default` ServiceAccount exists is refused.
@@ -180,6 +207,9 @@ spec:
       targetPort: 5000
 EOF
 kc rollout status deployment/registry -n "$tns" --timeout=180s
+
+build_tests "$part"
+target="$(cargo_target_dir)"
 
 # --- what the host cannot reach on its own -----------------------------------
 forward scarab-postgres 5432; pg_port="$fwd_port"
@@ -260,47 +290,22 @@ pass_failed() { # $1 name, $2 its exit code
   echo "==> scarab-server warnings (pass $1 failed):"
   ( kc logs -n "$ns" deploy/"$release" --tail 20000 | grep -E '"level":"(WARN|ERROR)"' | tail -n 100 ) || true
 }
-pass() { # $1 name, rest: cargo nextest run args
-  local name="$1"; shift
-  echo "==> pass: $name"
-  clear_finished_pods
-  cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || pass_failed "$name" $?
+export SCARAB_E2E_DEPOT_AUTHZ="$here/.state/e2e-depot-authz.json"
+rm -f "$SCARAB_E2E_DEPOT_AUTHZ"
+
+# A pass with no test in it is a mistake, unless a filter left it none.
+no_tests=fail
+[ -z "$filter" ] || no_tests=pass
+suite() { # a nextest pass: the selection of its row ($sel), and these arguments
+  # shellcheck disable=SC2086 # the selection is several words
+  cargo nextest run --no-fail-fast --no-tests="$no_tests" $sel "$@" ${filter:+"$filter"}
 }
 # One test of the depot-authz gate, by its exact name. --no-tests=fail: a gate
 # test that was renamed must not vanish.
-case depot-authz in
-  *"$filter"*) depot_authz=1 ;;
-  *) depot_authz=0
-     echo "==> pass: depot-authz skipped (the filter '$filter' is not part of its name)" ;;
-esac
-export SCARAB_E2E_DEPOT_AUTHZ="$here/.state/e2e-depot-authz.json"
-rm -f "$SCARAB_E2E_DEPOT_AUTHZ"
 gate() { # $1 the test's name
-  [ "$depot_authz" = 1 ] || return 0
-  echo "==> pass: depot-authz ($1)"
-  cargo nextest run --no-capture --no-tests=fail -p scarab-e2e --test depot_authz \
-    --run-ignored all -E "test(=$1)" || pass_failed "depot-authz ($1)" $?
+  # shellcheck disable=SC2086 # the selection is several words
+  cargo nextest run --no-capture --no-tests=fail $sel --run-ignored all -E "test(=$1)"
 }
-gate the_counters_before_the_suite
-pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https) | binary(restore))'
-# --test-threads 1: the cases are one person, who may hold one file slot on
-# the server at a time (the upload endpoint's per-person limit).
-pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
-# --test-threads 1: the hook test and the compare test both commit to main of
-# SCARAB_TEST_FORGEJO_HOOK_REPO, and Forgejo rejects the second of two
-# concurrent commits ("incorrect old value provided").
-pass forgejo-adapter -p scarab-forge-forgejo --test live --test-threads 1
-pass forgejo-onboarding -p scarab-e2e --test forgejo_onboarding --run-ignored all --test-threads 1
-pass forgejo-https -p scarab-e2e --test forgejo_https --run-ignored all --test-threads 1
-pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ignored all
-case plugin-argocd in
-  *"$filter"*)
-    echo "==> pass: plugin-argocd"
-    clear_finished_pods
-    bash "$here/plugin-verify.sh" \
-      || pass_failed plugin-argocd $? ;;
-  *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
-esac
 # The UI's tests need its node_modules and a Chromium (the first run downloads
 # it, as `just test ui` does).
 web_ui() {
@@ -313,30 +318,58 @@ web_ui() {
   export SCARAB_E2E_UI_CONNECTION
   npm --prefix "$ui" run test:e2e-live -- runs.spec.ts
 }
-case web-ui in
-  *"$filter"*)
-    echo "==> pass: web-ui"
-    clear_finished_pods
-    web_ui || pass_failed web-ui $? ;;
-  *) echo "==> pass: web-ui skipped (the filter '$filter' is not part of its name)" ;;
-esac
-gate no_read_fell_outside_its_token
-case restore in
-  *"$filter"*)
-    echo "==> pass: restore"
-    clear_finished_pods
-    bash "$here/restore.sh" || pass_failed restore $? ;;
-  *) echo "==> pass: restore skipped (the filter '$filter' is not part of its name)" ;;
-esac
-# --success-output: the log cases print how long the Step still had to print when
-# the fault was over, which says how short that log may become.
-pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1 --success-output immediate
-gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
-case signed-in in
-  *"$filter"*)
-    echo "==> pass: signed-in"
-    clear_finished_pods
-    bash "$here/signed-in.sh" || pass_failed signed-in $? ;;
-  *) echo "==> pass: signed-in skipped (the filter '$filter' is not part of its name)" ;;
-esac
+# What each pass of the table runs.
+run_pass() { # $1 name, $2 its selection
+  local sel="$2"
+  case "$1" in
+    depot-authz-before) gate the_counters_before_the_suite ;;
+    depot-authz-reads) gate no_read_fell_outside_its_token ;;
+    depot-authz-control) gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted ;;
+    e2e) suite -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https) | binary(restore))' ;;
+    # --test-threads 1: the cases are one person, who may hold one file slot on
+    # the server at a time (the upload endpoint's per-person limit).
+    file-inputs) suite --test-threads 1 ;;
+    # --test-threads 1: the hook test and the compare test both commit to main of
+    # SCARAB_TEST_FORGEJO_HOOK_REPO, and Forgejo rejects the second of two
+    # concurrent commits ("incorrect old value provided").
+    forgejo-adapter) suite --test-threads 1 ;;
+    forgejo-onboarding|forgejo-https) suite --run-ignored all --test-threads 1 ;;
+    cluster) suite --run-ignored all ;;
+    plugin-argocd) bash "$here/plugin-verify.sh" ;;
+    web-ui) web_ui ;;
+    restore) bash "$here/restore.sh" ;;
+    # --success-output: the log cases print how long the Step still had to print
+    # when the fault was over, which says how short that log may become.
+    crash_resume) suite --test-threads 1 --success-output immediate ;;
+    signed-in) bash "$here/signed-in.sh" ;;
+    *) echo "error: e2e.sh does not know how to run the pass $1" >&2; return 1 ;;
+  esac
+}
+# run_recorded: run_pass, and with SCARAB_E2E_RECORD count the tests in its output.
+run_recorded() { # $1 name, $2 its selection
+  local log="$here/.state/e2e-pass.log" count
+  [ -n "$record" ] || { run_pass "$1" "$2"; return; }
+  run_pass "$1" "$2" 2>&1 | tee "$log" || return
+  count="$(python3 -I "$root/scripts/e2e_parts.py" count "$log")" || return 1
+  [ "$count" -gt 0 ] || { echo "error: the output of the pass $1 shows no test that ran" >&2; return 1; }
+  echo "$1=$count" >>"$record"
+}
+
+for row in "${e2e_passes[@]}"; do
+  read -r name parts selection <<<"$row"
+  case "$part:$parts" in all:*) ;; *) case "$parts" in *"$part"*) ;; *) continue ;; esac ;; esac
+  # A nextest pass hands the filter to nextest; the others are run or not.
+  case "$name" in
+    depot-authz-*) whole_name=depot-authz ;;
+    plugin-argocd|web-ui|restore|signed-in) whole_name="$name" ;;
+    *) whole_name="" ;;
+  esac
+  if [ -n "$whole_name" ] && [[ "$whole_name" != *"$filter"* ]]; then
+    echo "==> pass: $name skipped (the filter '$filter' is not part of '$whole_name')"
+    continue
+  fi
+  echo "==> pass: $name"
+  [ "$whole_name" = depot-authz ] || clear_finished_pods
+  run_recorded "$name" "$selection" || pass_failed "$name" $?
+done
 exit "$rc"
