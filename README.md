@@ -153,6 +153,7 @@ The docs site is **[thulasi-ram.github.io/scarab-ci](https://thulasi-ram.github.
 - [Run locally](https://thulasi-ram.github.io/scarab-ci/get-started/run-locally/) and [Installation](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/)
 - [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/): everything a `.scarab/*.yaml` file can say
 - [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/), [Environments](https://thulasi-ram.github.io/scarab-ci/usage/environments/) and [Secrets](https://thulasi-ram.github.io/scarab-ci/usage/secrets/)
+- [Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/): for a company audited for SOC 2 or ISO 27001
 
 In this repo:
 

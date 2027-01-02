@@ -136,6 +136,10 @@ body:has(.hero) .sl-markdown-content {
   line-height: 1.35;
 }
 
+/* Lucode keeps the previous and next links on one line, so two long titles made
+ * the page wider than a phone. */
+.pagination-links { flex-wrap: wrap; gap: 0.5rem; }
+
 /* Keep background doodles behind prose (Doodle.astro renders them). */
 .sl-markdown-content { position: relative; z-index: 1; }
 
