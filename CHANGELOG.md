@@ -102,6 +102,12 @@ release.yml uses that version's section as the GitHub Release text. See
   that an image came from our release workflow. Earlier releases have none of this.
   [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
+### Tests
+
+- **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
+  release. It checks that the Runs, secrets and settings are there and that the Runs go on, and that the checks of the guide fail with
+  another master key and with a missing file.
+
 ### Documentation
 
 - **How Scarab compares** with Jenkins, Tekton, Argo Workflows, Drone, Woodpecker and Hatchet, and when it is the wrong choice.
@@ -115,6 +121,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Security and audits**, a page for your SOC 2 or ISO 27001 auditor: what Scarab answers and with which evidence, what to set first, what is
   stored where and for how long, and what Scarab does not do.
   [Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/).
+- **Backup and restore**: what to back up and in which order, how to restore into an empty cluster, how to check it, what is lost, and how
+  to end the access that a restore brings back.
+  [Backup and restore](https://thulasi-ram.github.io/scarab-ci/get-started/backup-and-restore/).
 - **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
 
 ### Dependency

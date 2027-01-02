@@ -1,0 +1,174 @@
+---
+title: Backup and restore
+description: What to back up of a Scarab install and in which order, how to restore it into an empty cluster, how to check that it is complete, and what is lost and what comes back.
+---
+
+Scarab makes no backups. What it knows is in your Postgres database and your bucket, and you back both up with the tools you use for
+other databases and buckets.
+
+We tested this page with `pg_dump` and a copy of the bucket, restored beside the install they came from as a second Scarab of the same version. {/* TO PROVE: 1 */}
+`just test e2e` in our repository repeats that test. We have not tested point-in-time recovery, bucket versioning, replication or the
+backup services of a cloud.
+
+## What to back up
+
+| What | How | What is gone without it |
+|---|---|---|
+| Postgres, the whole database | `pg_dump -Fc`, or your provider's point-in-time recovery | everything: Runs, settings, people, security events |
+| The bucket | a copy, versioning or replication | logs, artifacts, the workspaces of Steps, files sent for a Run |
+| The master key, and each old one that a backup you keep was made with | a secret store, **apart from the database backup** | each secret stored in Scarab |
+| The other secrets in your Helm values or your `existingSecret` | the same store | see below |
+| Your Helm values, and the versions of the chart and the image | git | you write them again |
+
+The other secrets are the database and bucket logins, `resultsTokenSecret`, `workspaceTokenSecret`, `gateTokenSecret`, the client secret of your login
+provider, `oauthRefreshKey`, the webhook secrets, the GitHub App's key, and the signing key of cloud identities. You can make new ones, but for many of them
+somebody then has to enter the new one at the other end: in the forge, the login provider or the cloud.
+
+You do not need the volume of the Data Depot. It is a cache of what is in the bucket, and it fills again by itself. {/* TO PROVE: 7 */}
+
+### The order
+
+1. **The secrets**, when you change them.
+2. **Postgres.**
+3. **The bucket**, after the dump has ended.
+
+The database names the objects in the bucket, and an object is stored before the database names it. So a bucket copied after the dump has every
+object the dump names, also when Runs go on meanwhile. {/* TO PROVE: 2 */} In the other order, the dump names objects that the copy does not have.
+
+Scarab also deletes objects: logs, artifacts and workspaces past their retention. One that goes between the dump and the end of the copy is
+missing from the backup. Two ways to avoid that:
+
+- Turn on versioning of the bucket, and keep old versions for longer than the time between two backups.
+- Without versioning, set `retention.depotExpiry: report` while the backup runs. Workspaces then stay. Logs and artifacts past their retention can
+  still go.
+
+```sh
+pg_dump -Fc --file scarab.dump "$DATABASE_URL"
+# Then copy the bucket, with the tool of your object store. For example:
+aws s3 sync s3://scarab-artifacts s3://scarab-artifacts-backup
+```
+
+`aws s3 sync` keeps what an earlier copy has. Keep the output of [`scarab config export`](/scarab-ci/usage/config-export/) and an
+[access review](/scarab-ci/usage/access-reviews/#list-who-has-access) of each org beside the backup. You compare them after a restore.
+
+**What you can lose is the time between two dumps.** Choose it. How long a restore takes depends on your database, your bucket and your cluster, so
+measure it with your own, and do that before you need it.
+
+## Restore into an empty cluster
+
+**Never let two Scarabs write to one bucket.** The Data Depot deletes workspace files that its database does not know, after about two days. A second
+Scarab on an older database would delete what the first one stored since. Give the restored one a copy, also for a test.
+
+1. **Stop the old Scarab**, if it still runs, and delete its step Pods. Two Scarabs on the same Runs would both start their Steps.
+
+   ```sh
+   kubectl scale -n scarab deploy/scarab statefulset/scarab-workspace --replicas=0
+   kubectl delete pods -n scarab-steps -l scarab.io/run
+   ```
+
+2. **Restore the database into an empty one.** Restore all of it. Never restore single tables: they refer to each other.
+
+   ```sh
+   pg_restore --exit-on-error --no-owner -d "$NEW_DATABASE_URL" scarab.dump
+   ```
+
+3. **Restore the bucket**, as it was when the dump ended or later. Write it to a new bucket.
+
+4. **Create the secrets**, with the same master key, and your Helm values. Change the database URL and the bucket in them.
+
+5. **Install the version the backup was made with**, with these values over yours:
+
+   ```yaml
+   scarab:
+     role: api              # starts no Run and no Step
+   retention:
+     depotExpiry: report    # deletes no workspace
+   ```
+
+   A newer version can also start on this database, and migrates it first. {/* TO PROVE: 13 */} Prefer the same one, so that a problem is either from the
+   restore or from the upgrade.
+
+   In this role the server answers the API and the web UI, and starts no Step. {/* TO PROVE: 3 */} It fires no schedule, sends no events and deletes no
+   logs or artifacts. It does talk to your forges: it checks each hour that the repositories are still there.
+
+6. **[Check it](#check-that-it-is-complete).** Until your hostname points here, reach it with
+   `kubectl port-forward -n scarab svc/scarab 8080:80` and an API token.
+
+7. **Point the hostname here.** People can sign in from now on, and webhooks arrive. The Runs they start wait until step 9.
+
+8. **[End the access that came back](#end-access-that-came-back).**
+
+9. **Set `role` back** to what it was, `converged` unless you changed it. The Runs go on.
+
+10. **Send the missed webhooks again**, from the webhook's page on the forge. GitHub keeps deliveries for 3 days. See
+    [Webhook deliveries](/scarab-ci/get-started/deploy-helm/#webhook-deliveries).
+
+11. After a Run that succeeded, take `retention.depotExpiry` out again. Upgrade Scarab after that, not before.
+
+## Check that it is complete
+
+The commands that take a server use the port-forward of step 6.
+
+| Check | What it shows |
+|---|---|
+| `GET /readyz` of the server and of the Data Depot answers 200 | each reaches the database and the bucket |
+| `scarab_secrets_rows_under_nonactive_key` at `/metrics` is 0 | the master key opens the stored secrets |
+| [`depot verify`](/scarab-ci/get-started/deploy-helm/#before-you-set-on) ends with 0 | every workspace file a Run recorded is in the bucket, with the right content |
+| `scarab config export <org>` equals the one you kept | the org's settings. {/* TO PROVE: 14 */} |
+| `scarab access export` equals the one you kept | who has access |
+| [`scarab-server admin repair list`](/scarab-ci/usage/repairs/) | repositories that changed on the forge since |
+| Open the newest Run and an old one: log, artifacts, files | logs and artifacts, for those two Runs |
+
+**Look at the gauge.** With another master key the server starts all the same and only logs a warning. {/* TO PROVE: 6 */} The gauge is then above 0. It is
+counted at the start of a server, so restart it after you correct the key. It is also above 0 while you
+[replace the master key](/scarab-ci/get-started/deploy-helm/#master-keys-and-value-ledgers), with both keys set.
+
+**`depot verify`** ends with 1 when something is missing or damaged, 2 when it could not check, and 3 when it checked a part. {/* TO PROVE: 2 */} It does
+not look at logs, artifacts or Caches. Nothing checks all of those, so what you open is a sample.
+
+## What is lost
+
+- Everything after the dump: Runs, settings, secrets, people, and security events too. If you [send the events](/scarab-ci/usage/sending-events/) to
+  another system, that system has them.
+- The Steps that ran at the moment of the dump. Scarab looks for their Pods, does not find them, and takes the Step as lost. One with a
+  [`retry:`](/scarab-ci/usage/pipeline-syntax/) runs again; one without fails, and you can rerun it. {/* TO PROVE: 4 */}
+- Saved Caches, which are in the volume of the Data Depot. A missing Cache is a miss, and the Step is slower.
+
+What was waiting goes on:
+
+- A Gate that waited at the dump still waits, and can be approved. {/* TO PROVE: 5 */}
+- A Step you rerun gets its stored secrets, and the files of the Steps before it. {/* TO PROVE: 7 */}
+- A schedule that missed several times fires once. If the forge cannot be read within a minute, the Run page shows that time as missed.
+- [Events](/scarab-ci/usage/sending-events/) go on from where the dump was. The receiver gets some of them again, with the same id.
+
+## What comes back
+
+A restore also undoes what somebody ended or changed after the dump:
+
+- **Access.** A token that was revoked works again, as does a session that was ended. {/* TO PROVE: 8 */} A role that was taken away is back, and so is a person whose
+  access was removed.
+- **Secrets.** A secret that was replaced has its old value.
+- **Deployments.** Scarab does not know a Run that started after the dump. If it deployed something, the same deployment can be started, and
+  approved, a second time.
+- **Statuses.** A forge can get a commit status again.
+
+### End access that came back
+
+Do this before you set `role` back. Scarab has no command that ends every session and token at once.
+
+1. Find what changed. Compare `scarab access export` with the newest access review you have. If you send events to another system, look there for
+   what was revoked or removed after the time of the dump.
+2. [Remove the people](/scarab-ci/usage/access-reviews/#remove-a-person) who were removed since. That ends their sessions, tokens, connected apps and
+   roles in every org.
+3. Take away the roles that were taken away since, under Organization settings › Members.
+4. Revoke the tokens that were revoked since, under Organization settings › API tokens, in each org.
+5. End the sessions of anyone whose session was ended since: Organization settings › Members › **Manage** › **End sessions**. A session from before the dump ends by itself
+   at most `scarab.sessions.maxHours` after the sign-in, 24 hours by default.
+6. Enter each secret that was replaced since again.
+
+Steps 2, 3 and 5 are done in a browser and ask for a passkey; 2 and 5 need an owner of the server. When you cannot tell what changed, revoke every token and ask people to make new ones.
+
+## When the bucket is older than the dump
+
+The database then names objects that are not there. The Runs are still listed, and opening what is missing gives an error. {/* TO PROVE: 11 */} `depot verify` lists the
+workspaces this affects. Rerun the Steps whose files you need.

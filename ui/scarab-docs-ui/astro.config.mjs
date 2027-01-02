@@ -112,6 +112,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', slug: 'get-started/overview' },
             { label: 'Installation', slug: 'get-started/deploy-helm' },
+            { label: 'Backup and Restore', slug: 'get-started/backup-and-restore' },
             { label: 'Run locally', slug: 'get-started/run-locally' },
             { label: 'Local Development', slug: 'get-started/local-development' },
           ],
