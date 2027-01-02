@@ -605,3 +605,40 @@ async fn an_import_that_comes_after_the_last_connection_went_writes_nothing() {
     assert!(db.given_roles("acme").await.unwrap().given.is_empty());
     tdb.cleanup().await;
 }
+
+/// A connection that is assigned to no Org, as servers before migration 0076
+/// left them, holds acme/web. A re-sync reads the people of that repository
+/// through it.
+/// Kills: an import that counts only the connections assigned to the Org.
+#[tokio::test]
+async fn a_re_sync_works_through_a_connection_that_is_assigned_to_no_org() {
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    scarab_testkit::serve_org(&db, "acme").await;
+    sqlx::query("UPDATE forge_connections SET org = NULL")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let import = || async {
+        let web = scarab_identity::Scope::Project {
+            org: "acme".into(),
+            name: "web".into(),
+        };
+        let seeds = [("ada".to_string(), scarab_identity::Role::Member)];
+        scarab_identity::RbacStore::import_seeds(&db, &web, "github", &seeds, true).await
+    };
+    // It holds no repository of acme yet.
+    assert!(import().await.is_err());
+    let web = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    };
+    db.bind_repo("serves-acme", &web, "acme", "web")
+        .await
+        .unwrap();
+    import().await.unwrap();
+    assert_eq!(db.given_roles("acme").await.unwrap().given.len(), 1);
+    tdb.cleanup().await;
+}

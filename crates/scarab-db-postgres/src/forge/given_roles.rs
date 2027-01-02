@@ -46,6 +46,8 @@ pub(super) async fn end_with_last_connection(
     connection: &str,
     change: ConnectionChange<'_>,
 ) -> Result<(), RegistryError> {
+    // Only these check who is a member: the listing and the sign-in pass over a
+    // connection with no Org, also where it holds one of its repositories.
     let served: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM forge_connections WHERE org = $1)")
             .bind(org)
@@ -55,14 +57,14 @@ pub(super) async fn end_with_last_connection(
     if served {
         return Ok(());
     }
-    lock_org_roles(tx, org)
-        .await
-        .map_err(|e| RegistryError::Store(e.to_string()))?;
     // As every append to the log waits: not for long, with a connection held.
     sqlx::query("SET LOCAL lock_timeout = '2s'")
         .execute(&mut **tx)
         .await
         .map_err(reg_err)?;
+    lock_org_roles(tx, org)
+        .await
+        .map_err(|e| RegistryError::Store(e.to_string()))?;
     // One statement, as an Org can have thousands of these roles and its locks
     // are held meanwhile.
     sqlx::query(&format!(

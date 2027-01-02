@@ -649,16 +649,13 @@ impl ForgeConnectionStore for PostgresDb {
             )
         })
         .collect();
-        let servers = sqlx::query(
+        let servers = sqlx::query(&format!(
             "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login
              FROM forge_connections c
-             WHERE c.id <> $1
-               AND (c.org = $2
-                    OR (c.org IS NULL AND EXISTS (
-                        SELECT 1 FROM forge_repos r
-                         WHERE r.connection_id = c.id AND r.org = $2)))
+             WHERE c.id <> $1 AND {}
              ORDER BY id",
-        )
+            super::serves("c", "$2")
+        ))
         .bind(id)
         .bind(org)
         .fetch_all(&mut *tx)

@@ -445,12 +445,17 @@ impl scarab_identity::RbacStore for PostgresDb {
         // ends what imports gave. So either that comes after these rows and
         // takes them, or there is no connection to import through any more.
         lock_org(&mut tx, org).await.map_err(identity_err)?;
-        let served: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM forge_connections WHERE org = $1)")
-                .bind(org)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(identity_err)?;
+        // One with no Org counts too while it holds a repository of this one: it
+        // reads who may use that repository. It does not check who is a member,
+        // so it does not keep these roles when the Org's own connection goes.
+        let served: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM forge_connections c WHERE {})",
+            crate::forge::serves("c", "$1")
+        ))
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(identity_err)?;
         if !served {
             return Err(scarab_identity::IdentityError::Conflict(format!(
                 "no forge connection serves org `{org}` any more, so nothing was imported"
