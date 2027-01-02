@@ -83,6 +83,7 @@ export default defineConfig({
           // The Docs menu beside them is src/components/DocsMenu.astro; on a
           // phone the theme's drawer lists these links and the whole sidebar.
           navLinks: [
+            { label: 'Chronicle', link: '/articles/' },
             // The public demo. Absolute URLs are passed through untouched by
             // the theme (it only rewrites relative links), so no base here.
             {
