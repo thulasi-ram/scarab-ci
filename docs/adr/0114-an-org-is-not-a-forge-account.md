@@ -7,11 +7,12 @@
   0111 (how access ends), 0112 (the starter does not approve), 0113 (early deletion)
 - **Changes:** the rule that an Org's name is the forge owner of its repositories (CONTEXT.md, *Org*; git-bug 19b0a45)
 - **Confirmed by the owner:** a Run belongs to one Org; the first release enables a repository in one Org at a time; sharing a
-  repository comes later, with a pipeline directory for each Project
+  repository comes later, with a pipeline directory for each Project; Runs made before a split stay in the old Org (section 7; told to the
+  compliance session on 2027-01-02)
 - **Assumed, not yet confirmed by the owner:**
-  - Runs made before a split stay in the old Org (section 7);
   - the first use of an account needs an install-wide owner even when the account owns the Org's GitHub App (section 2);
   - `from_run` does not reach across Orgs (section 6)
+- **Open:** who ends the forge-given roles in the old Org after a move, and whether an approval can be taken back (sections 2 and 7)
 - **Built:** nothing. The code facts below were read at 3c28fd2a1.
 
 ## Context
