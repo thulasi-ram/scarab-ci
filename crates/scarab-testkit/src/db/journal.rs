@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
 use scarab_engine::{
-    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, StepId, REFUSAL_STATUS,
+    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, StepId, Timestamp,
+    REFUSAL_STATUS,
 };
 
 use super::{InMemoryDb, InMemoryState};
@@ -291,6 +292,7 @@ impl JournalStore for InMemoryDb {
         commit: ProjectCommit<'_>,
         context: &str,
     ) -> Result<Vec<OutboxMessage>, DbError> {
+        self.interleave_point("newest_refusal_statuses").await;
         Ok(self.state().newest_refusal_statuses(commit, context))
     }
 
@@ -338,5 +340,17 @@ impl JournalStore for InMemoryDb {
 
     async fn outbox_depth(&self) -> Result<u64, DbError> {
         self.state().outbox_depth()
+    }
+
+    async fn oldest_pending_outbox(&self, kinds: &[&str]) -> Result<Option<Timestamp>, DbError> {
+        let state = self.state();
+        // The outbox is in id order.
+        let first = |kind: &&str| {
+            let pending = |e: &&crate::db::OutboxEntry| {
+                e.msg.kind == **kind && !e.dispatched && !e.dead_lettered
+            };
+            state.outbox.iter().find(pending).map(|e| e.msg.at)
+        };
+        Ok(kinds.iter().filter_map(first).min_by_key(|at| at.0))
     }
 }

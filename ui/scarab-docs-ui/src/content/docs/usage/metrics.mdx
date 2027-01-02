@@ -127,8 +127,10 @@ Try it from outside: `curl -i https://ci.example.com/metrics`.
 | `scarab_sign_in_records_lost_total` | counter | | sign-ins, sign-outs and refused sign-ins that are not in the [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) |
 | `scarab_access_refused_unauthenticated_total` | counter | | sensitive reads refused because the request had no valid credential. They are not in the [access log](/scarab-ci/get-started/deploy-helm/#the-access-log), and are counted only while it is on |
 | `scarab_plugin_journal_lost_total` | counter | | records of a plugin's calls that were not written: one it made, one that was refused, or how one ended |
-| `scarab_forge_status_failures_total` | counter | | commit statuses the forge refused. Each is tried again |
+| `scarab_forge_status_failures_total` | counter | | commit statuses the forge refused or did not answer. Each is tried again, 10 times in all |
 | `scarab_forge_status_dead_lettered_total` | counter | | commit statuses given up after the last try. The commit never gets them |
+| `scarab_forge_status_oldest_seconds` | gauge | | seconds since the oldest commit status not posted yet was written, 0 when none waits. Every server gives the same number. While a forge does not answer, one status per connection is tried at a time and the others wait, so this rises at once and the count of those given up can come more than an hour later |
+| `scarab_driver_cut_off_total` | counter | `loop` | passes stopped because they made no progress for [`SCARAB_DRIVER_STALL_CUTOFF_SECS`](/scarab-ci/usage/environment-variables/): of the scheduler (`scheduler`), or of the task that posts commit statuses (`statuses`). The server's log names the part. Missing on a server that does not schedule |
 | `scarab_event_relay_leader` | gauge | | 1 on the server that [sends events](/scarab-ci/usage/sending-events/), 0 on the others. This and the next four are missing when no webhook is set |
 | `scarab_event_relay_behind_seconds` | gauge | `log` | seconds since everything in that log was sent. Only on the server that sends |
 | `scarab_event_relay_sent_total` | counter | | events the receiver took |

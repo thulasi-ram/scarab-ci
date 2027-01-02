@@ -522,6 +522,11 @@ impl ForgePort for RegistryForge {
             .await
     }
 
+    async fn connection_of(&self, repo: &RepoRef) -> Option<String> {
+        let resolved = self.connections.resolve(repo).await.ok().flatten()?;
+        Some(resolved.connection.id)
+    }
+
     async fn create_deployment(&self, repo: &RepoRef, environment: &str) -> Result<(), ForgeError> {
         self.adapter_for(repo)
             .await?

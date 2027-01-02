@@ -11,6 +11,7 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{RunId, RunStatus};
 use scarab_server::serve::metrics_listener::metrics_router;
 use scarab_server::{router, AppState, LogService};
@@ -75,6 +76,39 @@ async fn metrics_expose_run_and_outbox_gauges() {
     );
     assert!(
         body.contains("scarab_forge_status_dead_lettered_total 0"),
+        "{body}"
+    );
+}
+
+/// The age is that of a status, not of other work that waits.
+#[tokio::test]
+async fn metrics_give_the_age_of_the_oldest_status_not_posted() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    for (kind, at) in [
+        (scarab_engine::LAUNCH_STEP, 1_000),
+        (scarab_engine::CHECK_LANE_CHANGED, 11_000),
+        (scarab_engine::RUN_STATUS_CHANGED, 21_000),
+    ] {
+        let msg = scarab_engine::OutboxMessage {
+            id: scarab_engine::OutboxId(0),
+            run: RunId("r1".into()),
+            kind: kind.into(),
+            payload: serde_json::json!({}),
+            idempotency_key: kind.into(),
+            at: scarab_engine::Timestamp(at),
+        };
+        db.enqueue_outbox(&msg).await.unwrap();
+    }
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let app = router(AppState::new(db, Arc::new(FakeClock::new(41_000)), logs));
+    let req = Request::builder().uri("/metrics");
+    let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let body = text(resp).await;
+    assert!(
+        body.contains("scarab_forge_status_oldest_seconds 30\n"),
         "{body}"
     );
 }

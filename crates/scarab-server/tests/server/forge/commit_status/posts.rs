@@ -12,6 +12,8 @@ use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{drain_forge_statuses, trigger_run_from_event};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryIdentities};
 
+use super::World;
+
 const CI_YAML: &str = r#"
 on:
   push: {}
@@ -426,6 +428,82 @@ async fn a_redelivered_start_post_never_lands_after_the_runs_verdict() {
     assert_eq!(states, vec![StatusState::Success; 2]);
     drain_followups_once(healthy.as_ref(), &db, &clock).await;
     assert_eq!(db.outbox_depth().await.unwrap(), 0, "and never redelivered");
+}
+
+/// A Run of each of these repositories that succeeded, with its statuses not
+/// posted yet, oldest first.
+async fn succeeded_runs(w: &World, repos: &[(&str, &str)]) -> Vec<RunId> {
+    let mut runs = Vec::new();
+    for (owner, name) in repos {
+        let mut event = push();
+        if let Event::Push { repo, .. } = &mut event {
+            (repo.owner, repo.name) = (owner.to_string(), name.to_string());
+        }
+        let run = w.trigger(&event).await.pop().expect("push starts a run");
+        w.exec.script_outcome(ExecState::Succeeded);
+        drive(&w.db, &w.clock, &w.exec, &run).await;
+        runs.push(run);
+    }
+    runs
+}
+
+/// git-bug 31b826c: `acme` has a repository on a Forgejo that takes no packets
+/// and one on GitHub. The Forgejo's two statuses, of two owners, cost the batch
+/// one post, and GitHub's goes out in the same batch. Only the post that was
+/// tried counts as a failed delivery: the other status is posted once the
+/// forge answers, after more batches than a message has attempts.
+#[tokio::test(start_paused = true)]
+async fn a_forge_that_does_not_answer_costs_a_batch_one_post() {
+    let mut w = World::new(&[(".scarab/ci.yaml", CI_YAML)]);
+    w.forge = w
+        .forge
+        .with_connection("acme/infra", "forgejo")
+        .with_connection("beta/infra", "forgejo")
+        .with_connection("acme/app", "github");
+    let repos = [("acme", "infra"), ("beta", "infra"), ("acme", "app")];
+    let runs = succeeded_runs(&w, &repos).await;
+    let [tried, waits, other] = &runs[..] else {
+        panic!("three Runs, not {runs:?}");
+    };
+    let posted = |run: &RunId| {
+        let mut posted = w.forge.statuses();
+        posted.retain(|s| s.target_url.ends_with(&run.0));
+        posted.iter().map(|s| s.state).collect::<Vec<_>>()
+    };
+
+    w.forge.set_unanswered(Some("forgejo"));
+    let start = tokio::time::Instant::now();
+    w.drain_as("drainer").await;
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "the batch waited for more than one post: {took:?}"
+    );
+    assert_eq!(posted(other), vec![StatusState::Success]);
+
+    for _ in 1..scarab_engine::MAX_DELIVERY_ATTEMPTS {
+        w.drain_as("drainer").await;
+    }
+    w.forge.set_unanswered(None);
+    w.drain().await;
+    assert!(posted(tried).is_empty(), "given up after its last attempt");
+    assert_eq!(posted(waits), vec![StatusState::Success]);
+}
+
+/// A refusal is an answer: each status of the connection is tried and counted.
+/// Kills: a connection given up after any failed post.
+#[tokio::test]
+async fn a_forge_that_refuses_is_asked_for_each_status() {
+    let mut w = World::new(&[(".scarab/ci.yaml", CI_YAML)]);
+    w.forge = w
+        .forge
+        .with_connection("acme/app", "github")
+        .with_connection("acme/web", "github");
+    succeeded_runs(&w, &[("acme", "app"), ("acme", "web")]).await;
+    w.forge.set_failing_status(true);
+    let before = scarab_server::metrics::forge_status_failures();
+    w.drain_as("drainer").await;
+    assert_eq!(scarab_server::metrics::forge_status_failures() - before, 2);
 }
 
 const GATED_YAML: &str = r#"

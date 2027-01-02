@@ -159,6 +159,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A forge that does not answer no longer holds up Runs.** The scheduler posted commit statuses itself, one after the other. When
+  a firewall dropped the packets to the forge, each post waited 10 seconds for a connection, and no Step started meanwhile, also in
+  repositories on another forge. Statuses are now posted beside the scheduler. A forge connection that does not answer one post gets
+  no other in that round, so the statuses for another connection wait at most 20 seconds for each one that does not answer. The new metric
+  `scarab_forge_status_oldest_seconds` says how long the oldest status has waited.
+  [Metrics](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#the-server).
 - **A Rerun of a Run whose logs were deleted keeps its own log.** After the retention period deleted a Run's logs, a Rerun or Retry of that Run
   stored none: its log stayed empty. Now only the logs of the earlier attempts stay deleted. While servers of both versions run, a Run whose logs
   the older one deletes stores no new log until a new server has taken it over, which is a few minutes.

@@ -1,7 +1,7 @@
 //! Commit statuses on the forge: the outbox drain that posts a Run's status,
 //! its Check lanes' and a refusal's, and what each post says.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use scarab_engine::{
@@ -17,8 +17,15 @@ use crate::launch::origin::{origin_sha, run_id_for};
 /// How long one `set_status` may take, token mint included, before the drain
 /// counts it as failed. Shorter than the shortest stall cutoff an operator may
 /// give the driver (30 s), so a forge that does not answer costs its post and
-/// not the driver's cycle.
+/// not the pass.
 const POST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A post that fails after this long counts as one the forge did not answer:
+/// below the adapters' connect timeout (10 s), above what a forge needs to
+/// refuse. The time is that of the whole `set_status`, with the lookup of the
+/// connection, the token mint and the adapter's retries. So a rate limit that
+/// outlasts the retries counts too, and holds for the connection as well.
+const UNANSWERED_AFTER: Duration = Duration::from_secs(5);
 
 /// How long a message stays claimed from just before its post: longer than
 /// [`POST_TIMEOUT`] and the reads around it, so no other replica takes the
@@ -185,6 +192,20 @@ pub(crate) fn refusal_status_message(
 ///
 /// Of several messages for one status in a batch, only the newest is posted.
 ///
+/// **A connection that does not answer costs a batch one post**, not one for
+/// each status, so those of another connection wait one post behind it. Once a
+/// post fails after [`UNANSWERED_AFTER`], the batch sends nothing more through
+/// its connection. What was not sent did not fail: only posts the forge did
+/// not take dead-letter a message.
+///
+/// A message that is not sent is not overtaken for ever. A batch goes by id,
+/// so each time it is passed over, an older message of its connection was
+/// tried and failed, and that one is dead-lettered after
+/// [`MAX_DELIVERY_ATTEMPTS`]: with `k` older ones it is passed over at most
+/// `k * MAX_DELIVERY_ATTEMPTS` times. It is also claimable again after half the
+/// pause of the one that failed. So when a single repository times out on a
+/// connection that works, the next batch posts the others without it.
+///
 /// Cost, beyond what a post needs to say: one update by primary key per
 /// message for the claim, and before and after each post one read of the
 /// commit's refusals and one of its Runs, each by an index, of the trigger of each Run of the pipeline down
@@ -273,6 +294,8 @@ pub(crate) async fn drain_forge_statuses_telling(
                 .await?,
         );
     }
+    // Across the kinds too: what is passed over is behind older ones only.
+    msgs.sort_by_key(|msg| msg.id.0);
     let newest = newest_of_each(&msgs);
     let drain = Drain {
         forge,
@@ -282,6 +305,8 @@ pub(crate) async fn drain_forge_statuses_telling(
         progress,
     };
     let mut posted = 0;
+    // Connections that left a post of this batch without an answer.
+    let mut unanswered = HashSet::new();
     for msg in &msgs {
         // The claim was taken for the whole batch; the posts before this one
         // may have outlasted it.
@@ -293,7 +318,7 @@ pub(crate) async fn drain_forge_statuses_telling(
             db.mark_dispatched(msg.id).await?;
             continue;
         }
-        let delivery = match drain.deliver(msg, &subject, owner).await {
+        let delivery = match drain.deliver(msg, &subject, owner, &unanswered).await {
             Ok(delivery) => delivery,
             Err(e) => {
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
@@ -307,9 +332,17 @@ pub(crate) async fn drain_forge_statuses_telling(
             End::StillChanging => {
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
             }
-            End::Failed(repo, sha, e) => {
-                count_failed_post(db, msg, &repo, &sha, &e).await?;
+            // Before the one that failed, so the next batch tries this one.
+            End::NotSent => {
+                db.renew_outbox_claim(msg.id, owner, visibility_ms / 2)
+                    .await?;
+            }
+            End::Failed(failed) => {
+                count_failed_post(db, msg, &failed).await?;
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
+                if failed.after >= UNANSWERED_AFTER {
+                    unanswered.extend(forge.connection_of(&failed.repo).await);
+                }
             }
         }
     }
@@ -327,10 +360,11 @@ pub(crate) async fn drain_forge_statuses_telling(
 async fn count_failed_post(
     db: &dyn Db,
     msg: &OutboxMessage,
-    repo: &scarab_forge::RepoRef,
-    sha: &str,
-    e: &ForgeError,
+    failed: &FailedPost,
 ) -> Result<(), DbError> {
+    let FailedPost {
+        repo, sha, error, ..
+    } = failed;
     let failures = db.record_outbox_failure(msg.id).await?;
     crate::base::metrics::record_forge_status_failure();
     tracing::warn!(
@@ -339,7 +373,7 @@ async fn count_failed_post(
         repo = %format!("{}/{}", repo.owner, repo.name),
         sha = %sha,
         failures,
-        error = %e,
+        error = %error,
         "forge set_status failed; left on outbox for redelivery"
     );
     if failures >= MAX_DELIVERY_ATTEMPTS {
@@ -351,7 +385,7 @@ async fn count_failed_post(
             repo = %format!("{}/{}", repo.owner, repo.name),
             sha = %sha,
             failures,
-            error = %e,
+            error = %error,
             "forge set_status dead-lettered as poison — status will NOT be \
              posted; check the forge App's statuses:write permission"
         );
@@ -710,8 +744,18 @@ enum End {
     Retired,
     /// The status changed under every post.
     StillChanging,
-    /// The forge did not take the post to this repository and commit.
-    Failed(scarab_forge::RepoRef, String, ForgeError),
+    /// Not tried: its connection left a post of this batch without an answer.
+    NotSent,
+    Failed(FailedPost),
+}
+
+/// A post to this repository and commit the forge did not take.
+struct FailedPost {
+    repo: scarab_forge::RepoRef,
+    sha: String,
+    error: ForgeError,
+    /// How long it took to fail.
+    after: Duration,
 }
 
 struct Drain<'a> {
@@ -725,18 +769,27 @@ struct Drain<'a> {
 impl Drain<'_> {
     /// Bring each name `subject` may change up to date, until one post is not
     /// taken or never settles ([`drain_forge_statuses`]): the redelivery then
-    /// does them all again. The caller holds the claim.
+    /// does them all again. Nothing is sent through a connection in
+    /// `unanswered`. The caller holds the claim.
     async fn deliver(
         &self,
         msg: &OutboxMessage,
         subject: &Subject,
         owner: &str,
+        unanswered: &HashSet<String>,
     ) -> Result<Delivery, DbError> {
         let mut delivery = Delivery {
             posted: 0,
             end: End::Retired,
         };
         for name in self.names_of(msg, subject).await? {
+            if !unanswered.is_empty() {
+                let connection = self.forge.connection_of(&name.of.repo).await;
+                if connection.is_some_and(|c| unanswered.contains(&c)) {
+                    delivery.end = End::NotSent;
+                    break;
+                }
+            }
             delivery.end = self
                 .post_until_current(msg, &name, owner, &mut delivery.posted)
                 .await?;
@@ -772,6 +825,7 @@ impl Drain<'_> {
                     .await?;
             }
             (self.progress)();
+            let sent = tokio::time::Instant::now();
             let answer =
                 tokio::time::timeout(POST_TIMEOUT, self.forge.set_status(&repo, &commit, status))
                     .await
@@ -781,8 +835,13 @@ impl Drain<'_> {
                             POST_TIMEOUT.as_secs()
                         )))
                     });
-            if let Err(e) = answer {
-                return Ok(End::Failed(repo, commit.sha, e));
+            if let Err(error) = answer {
+                return Ok(End::Failed(FailedPost {
+                    repo,
+                    sha: commit.sha,
+                    error,
+                    after: sent.elapsed(),
+                }));
             }
             *posted += 1;
             standing = self.standing(name).await?;

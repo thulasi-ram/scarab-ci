@@ -89,6 +89,12 @@ pub struct FakeForge {
     /// When set, [`set_status`](ForgePort::set_status) fails — models a forge
     /// rejecting the post (e.g. an App missing `statuses:write` → HTTP 403).
     fail_status: Mutex<bool>,
+    /// What [`connection_of`](ForgePort::connection_of) answers, by
+    /// `owner/name` ([`with_connection`](Self::with_connection)).
+    connections: Mutex<HashMap<String, String>>,
+    /// A post through this connection gets no answer, ever
+    /// ([`set_unanswered`](Self::set_unanswered)).
+    unanswered: Mutex<Option<String>>,
     /// The next status posted under each of these contexts is held
     /// ([`hold_next_status`](FakeForge::hold_next_status)).
     held_statuses: Mutex<HashMap<String, HeldPost>>,
@@ -420,6 +426,22 @@ impl FakeForge {
     /// Make [`set_status`](ForgePort::set_status) fail (`true`) or work again.
     pub fn set_failing_status(&self, failing: bool) {
         *self.fail_status.lock().unwrap() = failing;
+    }
+
+    /// Reach the repository `slug` (`owner/name`) through `connection`.
+    pub fn with_connection(self, slug: &str, connection: &str) -> Self {
+        self.connections
+            .lock()
+            .unwrap()
+            .insert(slug.into(), connection.into());
+        self
+    }
+
+    /// Leave each [`set_status`](ForgePort::set_status) through `connection`
+    /// without an answer, or answer all of them again: one of several forges
+    /// whose packets are dropped.
+    pub fn set_unanswered(&self, connection: Option<&str>) {
+        *self.unanswered.lock().unwrap() = connection.map(str::to_string);
     }
 
     /// Hold the next status posted under `context` until the test lands it:
@@ -1194,10 +1216,14 @@ impl ForgePort for FakeForge {
 
     async fn set_status(
         &self,
-        _repo: &RepoRef,
+        repo: &RepoRef,
         commit: &Commit,
         status: Status,
     ) -> Result<(), ForgeError> {
+        let unanswered = self.unanswered.lock().unwrap().clone();
+        if unanswered.is_some() && self.connection_of(repo).await == unanswered {
+            std::future::pending::<()>().await;
+        }
         if *self.fail_status.lock().unwrap() {
             return Err(ForgeError::Api(
                 "resource not accessible by integration".into(),
@@ -1217,6 +1243,11 @@ impl ForgePort for FakeForge {
             return Err(ForgeError::Api("the answer was lost".into()));
         }
         Ok(())
+    }
+
+    async fn connection_of(&self, repo: &RepoRef) -> Option<String> {
+        let slug = format!("{}/{}", repo.owner, repo.name);
+        self.connections.lock().unwrap().get(&slug).cloned()
     }
 
     async fn create_deployment(
