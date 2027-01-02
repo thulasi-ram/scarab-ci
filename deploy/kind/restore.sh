@@ -32,6 +32,8 @@
 # The rows and objects of the Runs it made in the e2e release stay, as with every
 # other pass.
 #
+# SCARAB_RESTORE_TRIALS=<an older version> adds two trials (restore-trials.sh).
+#
 # It proves a dump and a copy. It does not prove point-in-time recovery, bucket
 # versioning or the tools of a cloud.
 set -euo pipefail
@@ -41,6 +43,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/lib.sh"
 # shellcheck source=deploy/kind/test-env.sh
 . "$here/test-env.sh"
+# shellcheck source=deploy/kind/restore-trials.sh
+. "$here/restore-trials.sh"
 state="$here/.state"
 chart="$repo_root/deploy/helm/scarab"
 copy=scarab-restore   # the second release, its namespace and its bucket
@@ -57,6 +61,9 @@ source_url="${SCARAB_E2E_URL:?run this through \`just test e2e restore\`}"
 cli="${SCARAB_E2E_CLI_BIN:?}"
 source_steps="${SCARAB_E2E_STEP_NAMESPACE:?}"
 unset SCARAB_TOKEN SCARAB_SERVER
+
+trials="${SCARAB_RESTORE_TRIALS:-}"
+[[ "$trials" =~ ^([0-9]+\.[0-9]+\.[0-9]+)?$ ]] || die "SCARAB_RESTORE_TRIALS is '$trials'; it takes a version such as 0.37.0"
 
 umask 077
 mkdir -p "$state"
@@ -260,6 +267,9 @@ PY
 # its parts. Sets copy_url.
 start() {
   values "$work/values.json"
+  install_values
+}
+install_values() {
   hc upgrade --install "$copy" "$chart" -n "$copy" -f "$work/values.json" --force-conflicts >/dev/null
   kc rollout status -n "$copy" deploy/"$copy" --timeout=180s
   kc rollout status -n "$copy" statefulset/"$copy-workspace" --timeout=180s
@@ -344,4 +354,5 @@ V_ROLE=converged V_LOGIN=0 V_VERIFY=49 start
 verified
 [ "$verify_code" = 1 ] || die "a pack is gone and \`depot verify\` ended with $verify_code, not 1"
 proved 2 "when a pack is missing from the bucket, \`depot verify\` ends with 1"
+if [ -n "$trials" ]; then trials; fi
 step "done"
