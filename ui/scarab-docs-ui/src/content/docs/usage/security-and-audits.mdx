@@ -1,0 +1,161 @@
+---
+title: Security and audits
+description: For a company that runs Scarab and is audited for SOC 2 or ISO 27001. What Scarab answers, which setting it needs, what to export as evidence, and what is yours to do.
+---
+
+You can hand this page to your auditor. It says which questions about your CI system Scarab helps you answer, and with what evidence.
+
+The criteria named here are those of SOC 2 (the 2017 Trust Services Criteria) and ISO/IEC 27001:2022, Annex A. **The mapping is ours, and your auditor decides** what
+counts. Using Scarab does not by itself meet any of them.
+
+Scarab runs in your Kubernetes cluster, on your database and your bucket. We host nothing for you and have no access to your install.
+
+## Who is responsible for what
+
+| | Scarab | You |
+|---|---|---|
+| **Access** | roles, sessions, tokens, and a passkey for sensitive changes | your login provider, its second factor, and who may have an account there; who gets which role; reviewing it |
+| **Network** | answers plain HTTP inside the cluster | the ingress, its TLS certificate, firewalls, and who can reach the address |
+| **Traffic inside the cluster** | uses plain HTTP between the server, the Data Depot and step Pods | encrypting it, if your policy asks for that |
+| **Database** | encrypts stored secrets before they reach Postgres | TLS to Postgres, encryption of its disk, backups, and who can log in to it |
+| **Bucket and volumes** | deletes files after their period; does not encrypt them | an `https` address for the bucket, encryption at rest, backups, and who can read them |
+| **Keys** | encrypts with the master key you give it | making, storing and replacing that key, and keeping a copy apart from the database backup |
+| **Cluster** | runs each Step in a Pod of its own | patching nodes, Kubernetes access, its audit log, and encryption of Kubernetes Secrets |
+| **Changes** | records approvals and the Runs they let through | code review and branch protection on the forge; the history of your Helm values |
+| **Logs** | writes records and can send them to you | the store that receives them, how long it keeps them, and who acts on an alert |
+| **Scarab itself** | signed releases and a changelog | upgrading, and testing a restore |
+
+## What an auditor asks
+
+An **owner** below is someone in `scarab.oauth.owners`, who administers every org. An **admin** has that role in one org.
+
+### Access
+
+| Question | What answers it | Evidence | Helps with |
+|---|---|---|---|
+| **Who has access, and why?** | People hold [roles](/scarab-ci/usage/api-tokens/#roles) in an org or a repository. Without one, a person who signs in [reads nothing](/scarab-ci/get-started/deploy-helm/#what-signing-in-lets-a-person-read) | The [access review](/scarab-ci/usage/access-reviews/#list-who-has-access): `scarab access export --org acme --format csv`. It has roles, tokens, approvers, last sign-in, and where a role came from. Who gave a role, and when, is in the security event log | SOC 2 CC6.1, CC6.3 (access by role). ISO A.5.15, A.5.18, A.8.2, A.8.3 (access rights, admin rights) |
+| **How does access start and end?** | A role is given by an admin or read from the forge. An owner [removes a person](/scarab-ci/usage/access-reviews/#remove-a-person) from every org in one step. On GitHub, through an App, [leaving the org](/scarab-ci/usage/access-reviews/#when-somebody-leaves-the-github-org) also ends what the forge gave | The `person.removed` event in the install-wide log, `left_org.` events in the org's log, and the access review after it | SOC 2 CC6.2, CC6.3 (granting and removing). ISO A.5.16, A.5.18, A.6.5 (identities, people who leave) |
+| **How do people sign in?** | Through your login provider, never with a password kept in Scarab. A session ends after `scarab.sessions.maxHours`. Changes of roles and secrets, and changes that loosen a rule, ask for a passkey with a PIN or fingerprint. One confirmation holds for 5 minutes; the most sensitive changes ask each time | [Sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records), refused ones too, at `/v1/sign-ins`. **Organization settings › Security** lists admins without a passkey | SOC 2 CC6.1 (authentication). ISO A.5.17, A.8.5 (credentials, sign-in) |
+| **What do machines sign in with?** | [API tokens](/scarab-ci/usage/api-tokens/) and [service accounts](/scarab-ci/usage/service-accounts/). Each token ends within `scarab.tokens.maxDays` and can be revoked. Scarab stores only a hash of it | The token rows of the access review: owner, last use, end | SOC 2 CC6.1. ISO A.5.17 (credentials) |
+
+### Changes
+
+| Question | What answers it | Evidence | Helps with |
+|---|---|---|---|
+| **Who approves a deploy, and can they approve their own?** | [Environments](/scarab-ci/usage/environments/) with approvers. `self_approval: refuse` makes sure that [somebody else approves](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs) | The Run page: commit, starter, approver, time. To sample deploys, list a repository's Runs by Environment. [Sent as events](/scarab-ci/usage/sending-events/), `scarab.gate.approved` has them all in one place | SOC 2 CC8.1, CC6.3 (approved changes, separate duties). ISO A.5.3, A.8.32 (separate duties, changes) |
+| **Who changed a setting?** | The [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log) of each org. The database refuses to change or delete a row of it | `GET /v1/orgs/{org}/security/events`, 200 at a time, or the same events in your log store. `scarab config export acme` prints the [settings of today](/scarab-ci/usage/config-export/) | SOC 2 CC7.1, CC8.1 (configuration changes). ISO A.8.9, A.8.15, A.8.32 (configuration, logging) |
+| **Do all repositories follow the org's rules?** | [Repository differences](/scarab-ci/usage/repository-differences/) lists what each one sets differently, the weakest first. [Policies](/scarab-ci/usage/policies/) refuse Runs that break a rule | `scarab config differences acme`, downloaded by an admin. A Policy's page lists its decisions | SOC 2 CC6.3, CC7.1. ISO A.8.9 (configuration), A.5.36 (following your own rules) |
+| **Can a stranger's code run?** | A Run of a fork's pull request gets no secrets and no cloud identity. [Fork Run approval](/scarab-ci/usage/fork-run-approval/) decides whether it first waits for somebody's approval | The setting, and its changes as `fork_run_approval.changed` | SOC 2 CC6.6, CC6.8 (outside threats, unwanted software). ISO A.8.25, A.8.31 (development, separate environments) |
+
+### Secrets
+
+| Question | What answers it | Evidence | Helps with |
+|---|---|---|---|
+| **How are secrets protected?** | They are [encrypted](/scarab-ci/usage/secrets/#encrypted-at-rest-write-only) with AES-256-GCM under your master key, and no page or API returns one. An Environment's secrets reach a Step only after its approval. The server replaces known values [in logs](/scarab-ci/usage/run-logs/#secret-values) | The names of the org's secrets in `scarab config export`; `secret.put` and `secret.delete` in the security event log | SOC 2 CC6.1, C1.1 (confidential data). ISO A.8.24, A.5.17, A.8.12 (encryption, credentials, leaks) |
+| **Do jobs hold long-lived cloud keys?** | They need not: a Step can ask for a [cloud identity](/scarab-ci/usage/cloud-identities/), a credential for that Step that runs out | The identities in `scarab config export`. `scarab.step.credentials_given` names the secrets and identities each Step got | SOC 2 CC6.1, CC6.3. ISO A.5.17, A.5.23 (credentials, cloud services) |
+| **How is the master key replaced?** | By adding a new one [beside the old](/scarab-ci/get-started/deploy-helm/#master-keys-and-value-ledgers) | `scarab_secrets_rows_under_nonactive_key` at 0, and your change record | SOC 2 CC6.1. ISO A.8.24 (encryption and keys) |
+
+### Logs and monitoring
+
+| Question | What answers it | Evidence | Helps with |
+|---|---|---|---|
+| **What is logged, and can it be altered?** | Runs, security events and sign-ins are kept in Postgres. Whoever holds the database login can still alter them, so [send events](/scarab-ci/usage/sending-events/) to a store where nobody can | The events in your store, signed by Scarab | SOC 2 CC7.2, CC7.3 (watching, looking into events). ISO A.8.15, A.5.28, A.5.33 (logging, evidence, records) |
+| **Who read a log or a file?** | The [access log](/scarab-ci/get-started/deploy-helm/#the-access-log), with `scarab.accessLog: sensitive` | Lines with the target `scarab_access` in your log store | SOC 2 CC6.1, CC7.2, C1.1. ISO A.8.3, A.8.15 (reading, logging) |
+| **Would you notice a failure?** | [Metrics and alerts](/scarab-ci/usage/metrics/). One alert says that a record was lost | The installed `PrometheusRule`, and the alerts that fired | SOC 2 CC7.2, A1.1 (monitoring, capacity). ISO A.8.16, A.8.6 (monitoring, capacity) |
+
+### Scarab as software you install
+
+| Question | What answers it | Evidence | Helps with |
+|---|---|---|---|
+| **Is this the software its makers built?** | [Verify a release](/scarab-ci/get-started/deploy-helm/#verify-a-release): signatures on images and chart, and for each image a build provenance and SBOMs | The output of `cosign verify` and `gh attestation verify`, and the digests in your values | SOC 2 CC6.8, CC9.2 (unwanted software, suppliers). ISO A.5.21, A.8.19 (supply chain, installing) |
+| **How are vulnerabilities handled?** | [SECURITY.md](https://github.com/thulasi-ram/scarab-ci/blob/main/SECURITY.md): private reports, and a fix in a new release only. The newest images are [scanned](https://github.com/thulasi-ram/scarab-ci/blob/main/docs/security-scanning.md) every week, and a critical finding that has a fix stops a release | The `### Security` entries of the [changelog](https://github.com/thulasi-ram/scarab-ci/blob/main/CHANGELOG.md), your version at `/v1/about`, and your upgrade record | SOC 2 CC7.1, CC7.4 (vulnerabilities, response). ISO A.8.8 (vulnerabilities) |
+
+## What to set before an audit
+
+An audit often looks back over months, so set these before that period starts. Nothing here is filled in afterwards.
+
+| Setting | Value | Default today |
+|---|---|---|
+| `scarab.oauth.signInReads` | `roles` | `roles`. An install that set `everyone` lets each person who signs in read every org |
+| `scarab.sessions.maxHours` | what your policy says, for example 12 | 24 |
+| `scarab.tokens.maxDays` | what your policy says, for example 90 | 365 |
+| `scarab.accessLog` | `sensitive` | off |
+| `events.webhook.url` and its key | your log store, or a service in front of it | none: nothing is sent |
+| `serviceMonitor.enabled`, `prometheusRule.enabled` | `true` | `false` |
+| `metrics.port` | `9090`, so that `/metrics` is not where the web UI is | none: `/metrics` is on the API's port and asks for no credential |
+| `SCARAB_RETENTION_LOG_DAYS`, `SCARAB_RETENTION_ARTIFACT_DAYS` in `scarab.extraEnv` | as long as your auditor may ask for a Step's log, for example 400 | 30 and 90 |
+| `retention.signInDays` | 400 or more | 400 |
+| `sslmode` in the Postgres URL | `verify-full`. With a CA of your own, add `sslrootcert` and mount the file in the server and the Depot | `prefer`: without TLS if the database does not offer it |
+| `scarab.devInsecure` | `false` | `false`. On, everybody is an owner and no passkey is asked for |
+
+And for each org, in the web UI or [from Helm](/scarab-ci/usage/org-settings-from-helm/) where it says so:
+
+| Setting | Value | Default today |
+|---|---|---|
+| Approvers of each Environment that matters (also Helm) | at least two people or a group | none: no approval is asked for |
+| **Whoever started a run may approve it** (`approval_gate.self_approval`, also Helm) | cleared (`refuse`) | on (`allow`) |
+| **Fork Run approval** (web UI) | `all` if strangers can open pull requests | `agent_started` |
+| A passkey for every admin (web UI) | none missing under **Security** | nobody has one until they add it |
+
+Then do these once, and keep what comes out: an access review, a list of repository differences, a test that an event reaches your store, and a restore of your backup.
+
+## What is stored where
+
+| What | Where | For how long |
+|---|---|---|
+| Runs, their Steps, events, approvals and Policy decisions | Postgres | for good |
+| Security events | Postgres | for good |
+| Sign-in records | Postgres | `retention.signInDays`, 400 days |
+| People: name, handle, linked accounts. With an OIDC provider, a handle can be an email address | Postgres | for good, also after their access was removed |
+| Stored secrets, encrypted | Postgres | until somebody deletes or replaces them |
+| Secrets typed for one Run, encrypted | Postgres | 14 days after the Run ended, like step outputs |
+| API tokens, as a hash | Postgres | 30 days after they ended |
+| Webhook deliveries | Postgres | `retention.webhookDeliveryDays`, 30 days |
+| The calls of a plugin | Postgres | 14 days |
+| Logs of Steps | bucket | 30 days after the Run ended |
+| Artifacts | bucket | 90 days after the Run ended |
+| Step outputs and the files of file inputs | bucket | 14 days after the Run ended, longer where a newer output needs them |
+| Copies of step outputs, and Caches | the Data Depot's volume | until it needs the space |
+| A running Step's secrets | a Kubernetes Secret | until its Pod is deleted, about an hour after the Run finished |
+| The server's own log, with the access log in it | the Pod's stdout | as long as your cluster or log store keeps it |
+
+[Retention profiles](/scarab-ci/get-started/deploy-helm/#retention-profiles) change the periods for logs, artifacts and step outputs. Scarab opens connections
+to what you configure: the database, the bucket, the login provider, the forge, libraries, plugins and the event address. It sends us nothing.
+
+## What Scarab does not do
+
+**About Scarab**
+
+- It holds no SOC 2 report and no ISO 27001 certificate, and we have published no penetration test. Every release before 1.0.0 is a beta.
+- We patch no older release, and promise no time for an answer or a fix.
+- It makes no backups, and the docs have no restore procedure that we tested. Cover Postgres, the bucket, the master key and your Helm values.
+
+**About records**
+
+- It keeps no client address, in any record. Your ingress or login provider may have it.
+- The log of sensitive reads is off until you set it. With it on, settings, Runs and their results can still be read without a line.
+- Run events, approvals among them, have no guard in the database against changes. Security events have one, and the owner of the tables can remove it. Scarab's own code changes or deletes neither.
+- A change that asks for no passkey, such as revoking a token, goes ahead also when it cannot be recorded. The server counts most of these, and [an alert](/scarab-ci/usage/metrics/#lost-records) can tell you.
+- A change of `scarab.oauth.owners`, or of another Helm value of the server, is not in the security event log. The history of your values has it.
+- A debug shell in a Step's Pod leaves a record of who opened it, not of what they typed.
+- What people do with `kubectl`, `psql` or in the bucket is not recorded in Scarab.
+- There is no file download of the security event log or the sign-in records. Page through the API, or send events.
+
+**About deleting**
+
+- The files of one Run cannot be deleted early. If a Step printed a password, replace the password.
+- No Run is deleted, however old. The server only reports how many there are.
+- Removing a person ends their access. It does not erase their name from the database.
+
+**About access**
+
+- There is no SCIM. Blocking a person at the login provider stops new sign-ins, and their open session and tokens go on until they end or an owner removes the person.
+- No session ends because nobody used it.
+- Anybody with a role can make an API token up to that role. You limit how long it lasts, and not who makes one.
+- One admin can change a rule alone, with a passkey: remove an approver, for example, or allow self-approval again. No second person is asked. The change is recorded.
+- Where an Environment has no approvers, a Step gets its secrets without an approval.
+- Scarab does not check that somebody reviewed the commit it builds. Require that on the forge.
+- It is made for the teams of one company, not for customers who must be kept apart from each other.
+- Masking in logs works on values that Scarab knows. A Step that changes a secret before it prints it, or prints a short part of one, can still show it.
+
+The criteria numbers are from public lists of both standards. The texts are at the [AICPA](https://www.aicpa-cima.com/) and [ISO](https://www.iso.org/standard/27001).

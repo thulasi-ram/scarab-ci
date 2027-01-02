@@ -112,6 +112,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.
+- **Security and audits**, a page for your SOC 2 or ISO 27001 auditor: what Scarab answers and with which evidence, what to set first, what is
+  stored where and for how long, and what Scarab does not do.
+  [Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/).
 - **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
 
 ### Dependency
