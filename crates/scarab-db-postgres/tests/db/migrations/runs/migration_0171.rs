@@ -2,16 +2,10 @@
 //! (`runs_origin_sha_idx`) and their reverts. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::RunStore;
 use scarab_engine::{ProjectCommit, RunId};
-
-/// In the order a rollback runs them.
-const REVERTS: [&str; 2] = [
-    include_str!("../../../../rollback/0172_revert.sql"),
-    include_str!("../../../../rollback/0171_revert.sql"),
-];
 
 /// The Runs an older server left on one commit: one never rerun, two rerun
 /// (one under the request's old name) and cancelled later, and one cancelled
@@ -30,9 +24,7 @@ async fn runs_from_before_0171_claim_at_their_last_rerun_and_the_reverts_run_twi
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
     for _ in 0..2 {
-        for revert in REVERTS {
-            sqlx::raw_sql(revert).execute(&pool).await.unwrap();
-        }
+        revert_down_to(&pool, 171).await;
     }
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (171, 172)")

@@ -2,7 +2,7 @@
 //! §7) against real Postgres. Skips cleanly when `SCARAB_TEST_DATABASE_URL`
 //! is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme, PluginStore,
@@ -11,55 +11,6 @@ use scarab_plugin::{
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0150_revert.sql");
-/// The migrations after 0150, newest first: their reverts run first.
-const REVERT_LATER: [&str; 45] = [
-    include_str!("../../../../rollback/0195_revert.sql"),
-    include_str!("../../../../rollback/0194_revert.sql"),
-    include_str!("../../../../rollback/0193_revert.sql"),
-    include_str!("../../../../rollback/0192_revert.sql"),
-    include_str!("../../../../rollback/0191_revert.sql"),
-    include_str!("../../../../rollback/0190_revert.sql"),
-    include_str!("../../../../rollback/0189_revert.sql"),
-    include_str!("../../../../rollback/0188_revert.sql"),
-    include_str!("../../../../rollback/0187_revert.sql"),
-    include_str!("../../../../rollback/0186_revert.sql"),
-    include_str!("../../../../rollback/0185_revert.sql"),
-    include_str!("../../../../rollback/0184_revert.sql"),
-    include_str!("../../../../rollback/0183_revert.sql"),
-    include_str!("../../../../rollback/0182_revert.sql"),
-    include_str!("../../../../rollback/0181_revert.sql"),
-    include_str!("../../../../rollback/0180_revert.sql"),
-    include_str!("../../../../rollback/0179_revert.sql"),
-    include_str!("../../../../rollback/0178_revert.sql"),
-    include_str!("../../../../rollback/0177_revert.sql"),
-    include_str!("../../../../rollback/0176_revert.sql"),
-    include_str!("../../../../rollback/0175_revert.sql"),
-    include_str!("../../../../rollback/0174_revert.sql"),
-    include_str!("../../../../rollback/0173_revert.sql"),
-    include_str!("../../../../rollback/0172_revert.sql"),
-    include_str!("../../../../rollback/0171_revert.sql"),
-    include_str!("../../../../rollback/0170_revert.sql"),
-    include_str!("../../../../rollback/0169_revert.sql"),
-    include_str!("../../../../rollback/0168_revert.sql"),
-    include_str!("../../../../rollback/0167_revert.sql"),
-    include_str!("../../../../rollback/0166_revert.sql"),
-    include_str!("../../../../rollback/0165_revert.sql"),
-    include_str!("../../../../rollback/0164_revert.sql"),
-    include_str!("../../../../rollback/0163_revert.sql"),
-    include_str!("../../../../rollback/0162_revert.sql"),
-    include_str!("../../../../rollback/0161_revert.sql"),
-    include_str!("../../../../rollback/0160_revert.sql"),
-    include_str!("../../../../rollback/0159_revert.sql"),
-    include_str!("../../../../rollback/0158_revert.sql"),
-    include_str!("../../../../rollback/0157_revert.sql"),
-    include_str!("../../../../rollback/0156_revert.sql"),
-    include_str!("../../../../rollback/0155_revert.sql"),
-    include_str!("../../../../rollback/0154_revert.sql"),
-    include_str!("../../../../rollback/0153_revert.sql"),
-    include_str!("../../../../rollback/0152_revert.sql"),
-    include_str!("../../../../rollback/0151_revert.sql"),
-];
-
 async fn has_column(pool: &PgPool, column: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM information_schema.columns
@@ -132,9 +83,7 @@ async fn the_0150_revert_refuses_while_a_connection_is_suspended() {
     .await
     .unwrap()
     .unwrap();
-    for revert in REVERT_LATER {
-        sqlx::raw_sql(revert).execute(&pool).await.unwrap();
-    }
+    revert_down_to(&pool, 151).await;
 
     // The refusal raises inside the script's transaction: run it on one
     // connection and roll that back, so the pool gets no aborted one.

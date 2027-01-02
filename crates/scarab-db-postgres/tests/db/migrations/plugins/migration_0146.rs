@@ -6,7 +6,7 @@
 //! through its own code. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.
 
-use crate::common::{fresh_db, wait_until_blocked};
+use crate::common::{fresh_db, revert_down_to, wait_until_blocked};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_plugin::{
     ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme, PluginStore,
@@ -18,57 +18,8 @@ const VERSION: i64 = 146;
 
 const REVERT: &str = include_str!("../../../../rollback/0146_revert.sql");
 const REVERT_JOURNAL_COLUMN: &str = include_str!("../../../../rollback/0147_revert.sql");
+const REVERT_SUSPEND: &str = include_str!("../../../../rollback/0150_revert.sql");
 const REVERT_JOURNAL_INDEX: &str = include_str!("../../../../rollback/0148_revert.sql");
-/// The migrations after 0146's own, newest first: their reverts run first.
-const REVERT_LATER: [&str; 46] = [
-    include_str!("../../../../rollback/0195_revert.sql"),
-    include_str!("../../../../rollback/0194_revert.sql"),
-    include_str!("../../../../rollback/0193_revert.sql"),
-    include_str!("../../../../rollback/0192_revert.sql"),
-    include_str!("../../../../rollback/0191_revert.sql"),
-    include_str!("../../../../rollback/0190_revert.sql"),
-    include_str!("../../../../rollback/0189_revert.sql"),
-    include_str!("../../../../rollback/0188_revert.sql"),
-    include_str!("../../../../rollback/0187_revert.sql"),
-    include_str!("../../../../rollback/0186_revert.sql"),
-    include_str!("../../../../rollback/0185_revert.sql"),
-    include_str!("../../../../rollback/0184_revert.sql"),
-    include_str!("../../../../rollback/0183_revert.sql"),
-    include_str!("../../../../rollback/0182_revert.sql"),
-    include_str!("../../../../rollback/0181_revert.sql"),
-    include_str!("../../../../rollback/0180_revert.sql"),
-    include_str!("../../../../rollback/0179_revert.sql"),
-    include_str!("../../../../rollback/0178_revert.sql"),
-    include_str!("../../../../rollback/0177_revert.sql"),
-    include_str!("../../../../rollback/0176_revert.sql"),
-    include_str!("../../../../rollback/0175_revert.sql"),
-    include_str!("../../../../rollback/0174_revert.sql"),
-    include_str!("../../../../rollback/0173_revert.sql"),
-    include_str!("../../../../rollback/0172_revert.sql"),
-    include_str!("../../../../rollback/0171_revert.sql"),
-    include_str!("../../../../rollback/0170_revert.sql"),
-    include_str!("../../../../rollback/0169_revert.sql"),
-    include_str!("../../../../rollback/0168_revert.sql"),
-    include_str!("../../../../rollback/0167_revert.sql"),
-    include_str!("../../../../rollback/0166_revert.sql"),
-    include_str!("../../../../rollback/0165_revert.sql"),
-    include_str!("../../../../rollback/0164_revert.sql"),
-    include_str!("../../../../rollback/0163_revert.sql"),
-    include_str!("../../../../rollback/0162_revert.sql"),
-    include_str!("../../../../rollback/0161_revert.sql"),
-    include_str!("../../../../rollback/0160_revert.sql"),
-    include_str!("../../../../rollback/0159_revert.sql"),
-    include_str!("../../../../rollback/0158_revert.sql"),
-    include_str!("../../../../rollback/0157_revert.sql"),
-    include_str!("../../../../rollback/0156_revert.sql"),
-    include_str!("../../../../rollback/0155_revert.sql"),
-    include_str!("../../../../rollback/0154_revert.sql"),
-    include_str!("../../../../rollback/0153_revert.sql"),
-    include_str!("../../../../rollback/0152_revert.sql"),
-    include_str!("../../../../rollback/0151_revert.sql"),
-    include_str!("../../../../rollback/0150_revert.sql"),
-];
-
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
         sqlx::raw_sql(&m.sql)
@@ -331,9 +282,7 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
         assert!(refused.is_err(), "name {bad:?} was stored");
     }
 
-    for revert in REVERT_LATER {
-        sqlx::raw_sql(revert).execute(&pool).await.unwrap();
-    }
+    revert_down_to(&pool, 150).await;
     sqlx::raw_sql(REVERT_JOURNAL_INDEX)
         .execute(&pool)
         .await
@@ -478,10 +427,7 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
     .await
     .unwrap()
     .unwrap();
-    let [newer @ .., revert_0150] = REVERT_LATER;
-    for revert in newer {
-        sqlx::raw_sql(revert).execute(&pool).await.unwrap();
-    }
+    revert_down_to(&pool, 151).await;
 
     // The refusals raise inside the script's transaction: run each on one
     // connection and roll that back, so the pool gets no aborted one.
@@ -512,7 +458,7 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
         .unwrap()
         .expect("the connection is kept");
     assert!(kept.suspended.is_some(), "still suspended");
-    let message = refused(revert_0150).await;
+    let message = refused(REVERT_SUSPEND).await;
     assert!(message.contains("suspended"), "{message}");
 
     db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None, None)
@@ -520,7 +466,7 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
         .unwrap()
         .unwrap();
     for revert in [
-        revert_0150,
+        REVERT_SUSPEND,
         REVERT_JOURNAL_INDEX,
         REVERT_JOURNAL_COLUMN,
         REVERT,

@@ -1,7 +1,7 @@
 //! Migrations 0178 (the log of sign-ins) and 0179 (the event relay's places)
 //! and their reverts. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::PostgresDb;
 
 /// Newest first, as a rollback runs them, each with a table it drops.
@@ -34,14 +34,8 @@ async fn the_0178_and_0179_reverts_run_twice_and_the_migrations_run_again() {
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
-    // 0183 and 0193 add a column to `sign_ins`, so they have to run again as
-    // well.
-    for later in [
-        include_str!("../../../../rollback/0193_revert.sql"),
-        include_str!("../../../../rollback/0183_revert.sql"),
-    ] {
-        sqlx::raw_sql(later).execute(&tdb.pool).await.unwrap();
-    }
+    // Later ones add columns to `sign_ins`, so they have to run again as well.
+    revert_down_to(&tdb.pool, 180).await;
     for (version, table, revert) in REVERTS {
         for _ in 0..2 {
             sqlx::raw_sql(revert).execute(&tdb.pool).await.unwrap();

@@ -4,61 +4,14 @@
 //! by that key after it, and `rollback/0130_revert.sql` back again. Skips
 //! cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_policy::library::{trust_match_key, LibraryStore, TrustGrant, TrustedSource};
 use sqlx::PgPool;
 
-/// 0157's index and 0158's revert use the function 0130 made, so their
-/// reverts come first, as in a rollback, which goes newest first.
-const REVERT_LATER: [&str; 39] = [
-    include_str!("../../../../rollback/0195_revert.sql"),
-    include_str!("../../../../rollback/0194_revert.sql"),
-    include_str!("../../../../rollback/0193_revert.sql"),
-    include_str!("../../../../rollback/0192_revert.sql"),
-    include_str!("../../../../rollback/0191_revert.sql"),
-    include_str!("../../../../rollback/0190_revert.sql"),
-    include_str!("../../../../rollback/0189_revert.sql"),
-    include_str!("../../../../rollback/0188_revert.sql"),
-    include_str!("../../../../rollback/0187_revert.sql"),
-    include_str!("../../../../rollback/0186_revert.sql"),
-    include_str!("../../../../rollback/0185_revert.sql"),
-    include_str!("../../../../rollback/0184_revert.sql"),
-    include_str!("../../../../rollback/0183_revert.sql"),
-    include_str!("../../../../rollback/0182_revert.sql"),
-    include_str!("../../../../rollback/0181_revert.sql"),
-    include_str!("../../../../rollback/0180_revert.sql"),
-    include_str!("../../../../rollback/0179_revert.sql"),
-    include_str!("../../../../rollback/0178_revert.sql"),
-    include_str!("../../../../rollback/0177_revert.sql"),
-    include_str!("../../../../rollback/0176_revert.sql"),
-    include_str!("../../../../rollback/0175_revert.sql"),
-    include_str!("../../../../rollback/0174_revert.sql"),
-    include_str!("../../../../rollback/0173_revert.sql"),
-    include_str!("../../../../rollback/0172_revert.sql"),
-    include_str!("../../../../rollback/0171_revert.sql"),
-    include_str!("../../../../rollback/0170_revert.sql"),
-    include_str!("../../../../rollback/0169_revert.sql"),
-    include_str!("../../../../rollback/0168_revert.sql"),
-    include_str!("../../../../rollback/0167_revert.sql"),
-    include_str!("../../../../rollback/0166_revert.sql"),
-    include_str!("../../../../rollback/0165_revert.sql"),
-    include_str!("../../../../rollback/0164_revert.sql"),
-    include_str!("../../../../rollback/0163_revert.sql"),
-    include_str!("../../../../rollback/0162_revert.sql"),
-    include_str!("../../../../rollback/0161_revert.sql"),
-    include_str!("../../../../rollback/0160_revert.sql"),
-    include_str!("../../../../rollback/0159_revert.sql"),
-    include_str!("../../../../rollback/0158_revert.sql"),
-    include_str!("../../../../rollback/0157_revert.sql"),
-];
+/// 0157's index and 0158's revert use the function 0130 made, so a test goes
+/// down to 0157 before it runs this.
 const REVERT: &str = include_str!("../../../../rollback/0130_revert.sql");
-
-async fn revert_later(pool: &PgPool) {
-    for script in REVERT_LATER {
-        sqlx::raw_sql(script).execute(pool).await.unwrap();
-    }
-}
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -197,7 +150,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    revert_later(&pool).await;
+    revert_down_to(&pool, 157).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -208,7 +161,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
         .unwrap()
         .contains(&("library_trust_case_duplicates", 2)));
 
-    revert_later(&pool).await;
+    revert_down_to(&pool, 157).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)
@@ -267,7 +220,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    revert_later(&pool).await;
+    revert_down_to(&pool, 157).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -282,7 +235,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
         .unwrap();
     assert_eq!(gone.len(), 1);
 
-    revert_later(&pool).await;
+    revert_down_to(&pool, 157).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     assert_eq!(
         rows(&pool).await,
