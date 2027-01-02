@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::common::{fresh_db, wait_until_blocked, TestDb};
 use scarab_db_postgres::{
-    AccessChange, AccessEnded, AccessKind, AccessRemoval, EndEveryonesAccess, EveryonesAccessEnded,
+    AccessChange, AccessEnded, AccessRemoval, EndEveryonesAccess, EveryonesAccessEnded,
     OrgAccessEnded, PostgresDb,
 };
 use scarab_identity::{
@@ -196,27 +196,35 @@ async fn a_removal_ends_everything_once_and_leaves_everyone_else_alone() {
     tdb.cleanup().await;
 }
 
-/// Everybody's access ends at once, as after a restore: one kind, all of it
-/// without changing anything, and all of it.
-/// Kills: a kind left working; an option that ends another kind, or the tokens
-/// of an app counted as API tokens; a dry run that changes something; a role, a
-/// passkey or a service account that ends too; a count that includes what had
-/// expired; a session with no record of its end.
+/// Everybody's access ends at once, as after a restore.
+/// Kills: a kind left working, or the tokens of an app counted as API tokens; a
+/// dry run that changes something; a role, a passkey or a service account that
+/// ends too; a count that includes what had expired by the database's clock, or
+/// an expired one left for a server whose clock is behind; a session with no
+/// record of its end.
 #[tokio::test]
 async fn everybodys_sessions_and_tokens_end_and_nothing_else_does() {
     let Some((tdb, db)) = world().await else {
         return;
     };
-    let end = |only, dry_run, at| {
+    // The command goes by the database's clock: these are live, the rest is not.
+    sqlx::raw_sql(
+        "UPDATE sessions SET expires_at = 9e15 WHERE expires_at = 9000;
+         UPDATE api_tokens SET expires_at = 9e15 WHERE expires_at = 9000;
+         UPDATE oauth_grants SET expires_at = 9e15 WHERE expires_at = 9000;",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let end = |dry_run| {
         let db = db.clone();
         async move {
-            let event = |_: &EveryonesAccessEnded| {
-                event("access.operator_ended", None, at, serde_json::json!({}))
+            let event = |_: &EveryonesAccessEnded, at: i64| {
+                let detail = serde_json::json!({});
+                Some(event("access.operator_ended", None, at, detail))
             };
             let end = EndEveryonesAccess {
-                only,
                 by: "operator:end-access",
-                at,
                 dry_run,
                 event: &event,
             };
@@ -230,29 +238,18 @@ async fn everybodys_sessions_and_tokens_end_and_nothing_else_does() {
         }
     };
     let before = text(&tdb.pool, LEFT).await;
-    assert_eq!(end(None, true, 100).await, [3, 3, 1, 1]);
+    assert_eq!(end(true).await, [3, 3, 1, 1]);
     assert_eq!(text(&tdb.pool, LEFT).await, before);
     assert_eq!(text(&tdb.pool, EVENTS).await, "");
 
-    let tokens = Some(AccessKind::ApiTokens);
-    assert_eq!(end(tokens, false, 100).await, [0, 3, 0, 0]);
-    let mut others = before;
-    for token in ["token:agent ", "token:bobs ", "token:hers "] {
-        others = others.replace(token, "");
-    }
-    assert_eq!(text(&tdb.pool, LEFT).await, others);
-    assert_eq!(end(None, false, 200).await, [3, 0, 1, 1]);
-    // `token:ended` and the session at 10 had expired.
+    assert_eq!(end(false).await, [3, 3, 1, 1]);
     let left = "all-orgs:ada bot-role:bot passkey:ada passkey:bob revoked:ada@closed \
-                role:ada@acme role:ada@globex role:bob@acme role:github:ada@acme session:ada \
-                token:ended window:ada window:bob";
+                role:ada@acme role:ada@globex role:bob@acme role:github:ada@acme \
+                window:ada window:bob";
     assert_eq!(text(&tdb.pool, LEFT).await, left);
-    assert_eq!(
-        text(&tdb.pool, EVENTS).await,
-        "access.operator_ended@- access.operator_ended@-"
-    );
+    assert_eq!(text(&tdb.pool, EVENTS).await, "access.operator_ended@-");
     let logged = "SELECT string_agg(principal_id || ' by ' || ended_by, ', ' ORDER BY seq)
-                    FROM sign_ins WHERE kind = 'ended' AND at = 200";
+                    FROM sign_ins WHERE kind = 'ended'";
     let by = "operator:end-access";
     assert_eq!(
         text(&tdb.pool, logged).await,

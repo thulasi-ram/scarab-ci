@@ -339,10 +339,8 @@ pub enum AdminCommand {
     /// passkey or service account, and removes no person: people can sign in
     /// again.
     EndAccess {
-        /// End only this kind. Without it, all four.
-        #[arg(long, value_enum)]
-        only: Option<EndAccessOnly>,
-        /// Why — recorded with what ended.
+        /// Why, and who runs this: recorded with what ended. The host and the
+        /// OS user are those of the Pod, the same for everybody.
         #[arg(long)]
         reason: String,
         /// Print how many would end, and change nothing.
@@ -364,19 +362,6 @@ pub enum AdminCommand {
         #[arg(long)]
         reason: Option<String>,
     },
-}
-
-/// One kind of access `scarab-server admin end-access` can end on its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum EndAccessOnly {
-    /// Sessions, in a browser or on the command line.
-    Sessions,
-    /// People's API tokens, those made for an agent included.
-    ApiTokens,
-    /// The tokens of service accounts.
-    ServiceAccountTokens,
-    /// Connected apps, with their tokens.
-    ConnectedApps,
 }
 
 /// `scarab-server admin repair <command>`.

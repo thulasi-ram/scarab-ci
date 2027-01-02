@@ -160,16 +160,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // End every session and token after a restore. Same shape as above.
     if let Some(scarab_server::config::ServerCommand::Admin {
-        command:
-            scarab_server::config::AdminCommand::EndAccess {
-                only,
-                reason,
-                dry_run,
-            },
+        command: scarab_server::config::AdminCommand::EndAccess { reason, dry_run },
     }) = &cli.command
     {
         std::process::exit(
-            scarab_server::step_up::admin::end_access::run(&cli, *only, reason, *dry_run).await,
+            scarab_server::step_up::admin::end_access::run(&cli, reason, *dry_run).await,
         );
     }
 

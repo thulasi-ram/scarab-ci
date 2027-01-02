@@ -2,11 +2,11 @@
 //! after a database was restored from a backup. What somebody ended since the
 //! backup came back with it.
 
-use scarab_db_postgres::{AccessKind, EndEveryonesAccess, EveryonesAccessEnded, PostgresDb};
-use scarab_identity::security_event_kind as kind;
+use scarab_db_postgres::{EndEveryonesAccess, EveryonesAccessEnded, PostgresDb};
+use scarab_identity::{security_event_kind as kind, IdentityError};
 
 use super::{require_schema, OperatorInfo};
-use crate::config::{Cli, EndAccessOnly};
+use crate::config::Cli;
 use crate::step_up::event;
 
 /// The migration that added the last column this writes
@@ -16,43 +16,37 @@ const MIN_SCHEMA: i64 = 193;
 /// The `caller` of its event, and who the sign-in log says ended each session.
 pub const END_ACCESS_CALLER: &str = "operator:end-access";
 
-fn kind_of(only: EndAccessOnly) -> AccessKind {
-    match only {
-        EndAccessOnly::Sessions => AccessKind::Sessions,
-        EndAccessOnly::ApiTokens => AccessKind::ApiTokens,
-        EndAccessOnly::ServiceAccountTokens => AccessKind::ServiceAccountTokens,
-        EndAccessOnly::ConnectedApps => AccessKind::ConnectedApps,
-    }
+/// What [`end_access`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessEndedTwice {
+    pub first: EveryonesAccessEnded,
+    /// What a server stored while the first ran.
+    pub late: EveryonesAccessEnded,
 }
 
-/// End everything people and machines sign in with, or `only` one kind of it,
-/// and record `access.operator_ended` (Org-less) with the counts, the host, the
-/// OS user and the reason. With `dry_run`, only count.
+/// End everything people and machines sign in with, and record
+/// `access.operator_ended` (Org-less) with the counts, the host, the OS user
+/// and the reason. With `dry_run`, only count.
+///
+/// It looks twice. A server that runs may have checked a caller before the
+/// first look and store the token it makes for them after it. The second look
+/// waits for such a write and ends it too, with an event of its own if there
+/// was one.
 pub async fn end_access(
     db: &PostgresDb,
-    only: Option<EndAccessOnly>,
     reason: &str,
     dry_run: bool,
     operator: &OperatorInfo,
-    now_ms: i64,
-) -> Result<EveryonesAccessEnded, String> {
+) -> Result<AccessEndedTwice, String> {
     if reason.trim().is_empty() {
-        return Err("--reason must say why".into());
+        return Err("--reason must say why, and who runs this".into());
     }
     require_schema(db, MIN_SCHEMA, "the columns of the sign-in log").await?;
-    let only = only.map(kind_of);
-    let recorded = |ended: &EveryonesAccessEnded| {
+    let recorded = |ended: &EveryonesAccessEnded, at: i64| {
         let by = END_ACCESS_CALLER;
-        let mut ev = event(
-            kind::ACCESS_OPERATOR_ENDED,
-            by,
-            by.to_string(),
-            None,
-            now_ms,
-        );
+        let mut ev = event(kind::ACCESS_OPERATOR_ENDED, by, by.to_string(), None, at);
         ev.op = Some("access.operator_ended".into());
         ev.detail = serde_json::json!({
-            "only": only.map(AccessKind::as_str),
             "sessions": ended.sessions,
             "api_tokens": ended.api_tokens,
             "service_account_tokens": ended.service_account_tokens,
@@ -61,46 +55,56 @@ pub async fn end_access(
             "host": operator.host,
             "os_user": operator.os_user,
         });
-        ev
+        Some(ev)
     };
-    let end = EndEveryonesAccess {
-        only,
-        by: END_ACCESS_CALLER,
-        at: now_ms,
-        dry_run,
-        event: &recorded,
-    };
-    db.end_everyones_access(&end)
+    let none = EveryonesAccessEnded::default();
+    let first = db
+        .end_everyones_access(&EndEveryonesAccess {
+            by: END_ACCESS_CALLER,
+            dry_run,
+            event: &recorded,
+        })
         .await
-        .map_err(|e| format!("nothing was ended: {e}"))
+        .map_err(|e| format!("nothing was ended: {}", said(e)))?;
+    if dry_run {
+        return Ok(AccessEndedTwice { first, late: none });
+    }
+    let late = db
+        .end_everyones_access(&EndEveryonesAccess {
+            by: END_ACCESS_CALLER,
+            dry_run,
+            event: &|ended, at| (*ended != none).then(|| recorded(ended, at)).flatten(),
+        })
+        .await
+        .map_err(|e| {
+            format!(
+                "ended {}, and could not look for what was made meanwhile: {}",
+                counts(&first),
+                said(e)
+            )
+        })?;
+    Ok(AccessEndedTwice { first, late })
 }
 
-/// `12 sessions, 3 API tokens, …`, one count for each kind that was asked for.
-fn counts(ended: &EveryonesAccessEnded, only: Option<EndAccessOnly>) -> String {
-    let all = [
-        (EndAccessOnly::Sessions, ended.sessions, "session(s)"),
-        (EndAccessOnly::ApiTokens, ended.api_tokens, "API token(s)"),
-        (
-            EndAccessOnly::ServiceAccountTokens,
-            ended.service_account_tokens,
-            "service account token(s)",
-        ),
-        (
-            EndAccessOnly::ConnectedApps,
-            ended.connected_apps,
-            "connected app(s)",
-        ),
-    ];
-    all.into_iter()
-        .filter(|(kind, ..)| only.is_none_or(|o| o == *kind))
-        .map(|(_, n, what)| format!("{n} {what}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn said(e: IdentityError) -> String {
+    match e {
+        IdentityError::Busy => "a server, or a vacuum, held the sessions or tokens for longer \
+                                than 2 seconds. Run it again"
+            .into(),
+        e => format!("{e}. Run it again"),
+    }
+}
+
+fn counts(ended: &EveryonesAccessEnded) -> String {
+    format!(
+        "{} session(s), {} API token(s), {} service account token(s), {} connected app(s)",
+        ended.sessions, ended.api_tokens, ended.service_account_tokens, ended.connected_apps
+    )
 }
 
 /// The command against the database `cli` names; the process's exit code: 0
 /// done, 1 an error, 2 a usage error.
-pub async fn run(cli: &Cli, only: Option<EndAccessOnly>, reason: &str, dry_run: bool) -> i32 {
+pub async fn run(cli: &Cli, reason: &str, dry_run: bool) -> i32 {
     let Some(url) = cli.database_url.as_deref() else {
         eprintln!("scarab-server admin end-access: set --database-url or SCARAB_DATABASE_URL");
         return 2;
@@ -113,26 +117,25 @@ pub async fn run(cli: &Cli, only: Option<EndAccessOnly>, reason: &str, dry_run: 
         }
     };
     let operator = OperatorInfo::current();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default();
-    match end_access(&pg, only, reason, dry_run, &operator, now).await {
+    match end_access(&pg, reason, dry_run, &operator).await {
         Ok(ended) if dry_run => {
             println!(
                 "dry run: would end {}. Nothing was changed or recorded.",
-                counts(&ended, only)
+                counts(&ended.first)
             );
             0
         }
         Ok(ended) => {
+            println!("ended {}", counts(&ended.first));
+            if ended.late != EveryonesAccessEnded::default() {
+                println!("and, made while it ran, {}", counts(&ended.late));
+            }
             println!(
-                "ended {}; recorded as access.operator_ended (host {}, user {}).\n\
-                 Not changed: roles, passkeys, secrets, service accounts themselves, and who was \
-                 removed. People can sign in again and make new tokens.",
-                counts(&ended, only),
-                operator.host,
-                operator.os_user
+                "Recorded as access.operator_ended (host {}, user {}).\n\
+                 Not changed, and back as the backup had them: roles, passkeys, secrets, service \
+                 accounts themselves, and people who were removed since. People can sign in again \
+                 and make new tokens.",
+                operator.host, operator.os_user
             );
             0
         }
