@@ -20,8 +20,11 @@ use crate::launch::origin::{origin_sha, run_id_for};
 /// not the pass.
 const POST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A post that fails after this long was not answered: below the adapters'
-/// connect timeout (10 s), above what a forge needs to refuse.
+/// A post that fails after this long counts as one the forge did not answer:
+/// below the adapters' connect timeout (10 s), above what a forge needs to
+/// refuse. The time is that of the whole `set_status`, with the lookup of the
+/// connection, the token mint and the adapter's retries. So a rate limit that
+/// outlasts the retries counts too, and holds for the connection as well.
 const UNANSWERED_AFTER: Duration = Duration::from_secs(5);
 
 /// How long a message stays claimed from just before its post: longer than
@@ -189,14 +192,19 @@ pub(crate) fn refusal_status_message(
 ///
 /// Of several messages for one status in a batch, only the newest is posted.
 ///
-/// **A forge that does not answer costs a batch one post for each owner it
-/// has there**, not one for each status, so the statuses for another forge
-/// wait seconds behind it. Once a post fails after [`UNANSWERED_AFTER`], the
-/// batch posts nothing more to repositories of that owner. Those messages wait
-/// for their next delivery. It does not count as a failed one, since nothing
-/// was sent: only posts the forge did not take dead-letter a message. An owner
-/// stands for a connection, which the drain does not see; taking two
-/// connections for one only makes a status wait for the next delivery.
+/// **A connection that does not answer costs a batch one post**, not one for
+/// each status, so those of another connection wait one post behind it. Once a
+/// post fails after [`UNANSWERED_AFTER`], the batch sends nothing more through
+/// its connection. What was not sent did not fail: only posts the forge did
+/// not take dead-letter a message.
+///
+/// A message that is not sent is not overtaken for ever. A batch goes by id,
+/// so each time it is passed over, an older message of its connection was
+/// tried and failed, and that one is dead-lettered after
+/// [`MAX_DELIVERY_ATTEMPTS`]: with `k` older ones it is passed over at most
+/// `k * MAX_DELIVERY_ATTEMPTS` times. It is also claimable again after half the
+/// pause of the one that failed. So when a single repository times out on a
+/// connection that works, the next batch posts the others without it.
 ///
 /// Cost, beyond what a post needs to say: one update by primary key per
 /// message for the claim, and before and after each post one read of the
@@ -286,6 +294,8 @@ pub(crate) async fn drain_forge_statuses_telling(
                 .await?,
         );
     }
+    // Across the kinds too: what is passed over is behind older ones only.
+    msgs.sort_by_key(|msg| msg.id.0);
     let newest = newest_of_each(&msgs);
     let drain = Drain {
         forge,
@@ -295,7 +305,7 @@ pub(crate) async fn drain_forge_statuses_telling(
         progress,
     };
     let mut posted = 0;
-    // Owners whose forge left a post of this batch without an answer.
+    // Connections that left a post of this batch without an answer.
     let mut unanswered = HashSet::new();
     for msg in &msgs {
         // The claim was taken for the whole batch; the posts before this one
@@ -319,14 +329,19 @@ pub(crate) async fn drain_forge_statuses_telling(
         match delivery.end {
             End::Retired => db.mark_dispatched(msg.id).await?,
             // Back to the pause every redelivery has.
-            End::StillChanging | End::NotSent => {
+            End::StillChanging => {
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
+            }
+            // Before the one that failed, so the next batch tries this one.
+            End::NotSent => {
+                db.renew_outbox_claim(msg.id, owner, visibility_ms / 2)
+                    .await?;
             }
             End::Failed(failed) => {
                 count_failed_post(db, msg, &failed).await?;
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
                 if failed.after >= UNANSWERED_AFTER {
-                    unanswered.insert(failed.repo.owner);
+                    unanswered.extend(forge.connection_of(&failed.repo).await);
                 }
             }
         }
@@ -729,7 +744,7 @@ enum End {
     Retired,
     /// The status changed under every post.
     StillChanging,
-    /// Not tried: the forge answered no post to this owner in this batch.
+    /// Not tried: its connection left a post of this batch without an answer.
     NotSent,
     Failed(FailedPost),
 }
@@ -754,8 +769,8 @@ struct Drain<'a> {
 impl Drain<'_> {
     /// Bring each name `subject` may change up to date, until one post is not
     /// taken or never settles ([`drain_forge_statuses`]): the redelivery then
-    /// does them all again. Nothing is sent to an owner in `unanswered`. The
-    /// caller holds the claim.
+    /// does them all again. Nothing is sent through a connection in
+    /// `unanswered`. The caller holds the claim.
     async fn deliver(
         &self,
         msg: &OutboxMessage,
@@ -768,9 +783,12 @@ impl Drain<'_> {
             end: End::Retired,
         };
         for name in self.names_of(msg, subject).await? {
-            if unanswered.contains(&name.of.repo.owner) {
-                delivery.end = End::NotSent;
-                break;
+            if !unanswered.is_empty() {
+                let connection = self.forge.connection_of(&name.of.repo).await;
+                if connection.is_some_and(|c| unanswered.contains(&c)) {
+                    delivery.end = End::NotSent;
+                    break;
+                }
             }
             delivery.end = self
                 .post_until_current(msg, &name, owner, &mut delivery.posted)

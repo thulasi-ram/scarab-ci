@@ -558,7 +558,8 @@ drain tells a cancelled Run's lanes, since `advance` does not visit an ended
 Run. A post is three moves: a server claims the message and reads the verdict
 (`Check`), the forge takes the post (`Land`), and the server reads the verdict
 again (`Recheck`) and retires the message, or posts again. `GiveUp` leaves the
-message open: a refused post, a server that stopped, or a verdict that changed
+message open: a refused post, a post not sent because its connection did not
+answer the one before, a server that stopped, or a verdict that changed
 under each post of the delivery. `Coalesce` retires an older message when the
 same server holds a later one of the lane.
 
