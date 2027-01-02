@@ -13,7 +13,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
@@ -148,7 +148,7 @@ pub(crate) async fn check_org_policy(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<PolicyCheckRequest>,
+    StrictJson(body): StrictJson<PolicyCheckRequest>,
 ) -> Result<Json<PolicyCheckResponse>, ApiError> {
     authorize_scoped(
         &st,

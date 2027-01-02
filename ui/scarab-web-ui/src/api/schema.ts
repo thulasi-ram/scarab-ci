@@ -4846,6 +4846,18 @@ export interface components {
             project: string;
             role: string;
         };
+        /**
+         * @description `PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =
+         *     org-scoped (inherits down to every project of the org). A key it does
+         *     not name is 400: a misspelt `project` must not grant org-wide.
+         */
+        BindingRequest: {
+            project?: string | null;
+            /** @description `viewer` | `member` | `admin` | `owner`. */
+            role: string;
+            /** @description The person: a handle (`github:alice`) or a Principal id (ADR-0080). */
+            subject: string;
+        };
         /** @description One input in the scope of a Step's invocation. */
         BoundInputDto: {
             /**
@@ -6972,6 +6984,18 @@ export interface components {
             /** @description May run as a privileged container. */
             privileged?: boolean;
         };
+        /**
+         * @description `POST /v1/repos/{org}/{repo}/bindings/import` body: the forge users whose
+         *     repo permissions to import as seed bindings. A key it does not name is
+         *     400: a misspelt `subjects` must not re-sync everyone.
+         */
+        ImportBindingsRequest: {
+            /**
+             * @description Forge logins to import, as a filter over the collaborator list. Empty
+             *     or absent = everyone, which is a re-sync (ADR-0069 §5).
+             */
+            subjects?: string[];
+        };
         /** @description A library another one invokes. */
         InnerLibraryDto: {
             declared: boolean;
@@ -7396,6 +7420,28 @@ export interface components {
              *     offers as the value. Nothing is bound from it.
              */
             prefill_from_connection?: string | null;
+        };
+        /** @description `POST /v1/auth/login` body: an OAuth/OIDC credential (e.g. a GitHub code). */
+        LoginRequest: {
+            /**
+             * @description PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN
+             *     authorize redirect and therefore holds one (ADR-0049 amendment). Absent
+             *     = the pre-PKCE API shape, still accepted: this path never had a
+             *     server-side browser flow to carry a verifier through.
+             */
+            code_verifier?: string | null;
+            credential: string;
+            /**
+             * @description Which login provider issued `credential` (ADR-0069) — a provider id
+             *     from `GET /v1/auth/providers`. Absent = the default provider.
+             */
+            provider?: string | null;
+            /**
+             * @description The `redirect_uri` the client's own authorize request used, replayed
+             *     at the token endpoint (RFC 6749 §4.1.3 — strict providers such as
+             *     Authentik refuse the exchange without it).
+             */
+            redirect_uri?: string | null;
         };
         LoginResponse: {
             /**
@@ -7929,6 +7975,48 @@ export interface components {
             place: string;
             /** @description The repository whose own approver list it is. */
             repository?: string | null;
+        };
+        /**
+         * @description The authorization request's parameters, as the consent page passes them
+         *     on from `/oauth/authorize`'s query.
+         */
+        OAuthAuthorizationParams: {
+            client_id: string;
+            code_challenge: string;
+            code_challenge_method: string;
+            redirect_uri: string;
+            /** @description The endpoint URL the token is for (RFC 8707). */
+            resource: string;
+            response_type: string;
+            /**
+             * @description Space-separated operations the client asks for; absent = every
+             *     grantable one.
+             */
+            scope?: string | null;
+            state?: string | null;
+        };
+        /**
+         * @description `POST /v1/oauth/consent`: the authorization request and the operations
+         *     the person chose.
+         */
+        OAuthConsentRequest: components["schemas"]["OAuthAuthorizationParams"] & {
+            endpoint_path?: string | null;
+            /**
+             * @description The installation and the endpoint the consent page showed. Required
+             *     for a readable address, which may point elsewhere by now.
+             */
+            installation_id?: string | null;
+            operations: string[];
+        };
+        /** @description `POST /oauth/token` (form-encoded). */
+        OAuthTokenRequest: {
+            client_id?: string | null;
+            code?: string | null;
+            code_verifier?: string | null;
+            grant_type?: string | null;
+            redirect_uri?: string | null;
+            refresh_token?: string | null;
+            resource?: string | null;
         };
         /**
          * @description What a human is asked to confirm: the server-rendered, redacted
@@ -11860,6 +11948,16 @@ export interface components {
                 "application/json": components["schemas"]["CodedError"];
             };
         };
+        /** @description what the path names is not here, or this server has the feature turned off */
+        NotHere: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "text/plain": string;
+                "application/json": components["schemas"]["CodedError"];
+            };
+        };
         /** @description the body is not sent as `application/json` */
         NotJson: {
             headers: {
@@ -12075,7 +12173,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["OAuthTokenRequest"];
+            };
+        };
         responses: {
             /** @description an access token, its lifetime and the next refresh secret */
             200: {
@@ -12093,6 +12195,21 @@ export interface operations {
             };
             /** @description the OAuth authorization server is off */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            413: components["responses"]["TooLarge"];
+            /** @description the body is not sent as a form */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a field of the form is given twice, or the form cannot be read */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12462,7 +12579,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -12472,6 +12593,7 @@ export interface operations {
                     "application/json": components["schemas"]["LoginResponse"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description bad credential */
             401: {
                 headers: {
@@ -12493,6 +12615,18 @@ export interface operations {
             };
             /** @description login not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13716,6 +13850,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description the sign-in or the merged account changed since the merge was started */
             409: {
                 headers: {
@@ -13728,6 +13863,16 @@ export interface operations {
             };
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     unlink_identity: {
@@ -13757,6 +13902,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description not linked, or the only way to sign in */
             409: {
                 headers: {
@@ -13834,6 +13980,16 @@ export interface operations {
             };
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     passkey_registration_options: {
@@ -13892,6 +14048,16 @@ export interface operations {
             };
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -14161,6 +14327,16 @@ export interface operations {
             };
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     step_up_options: {
@@ -14391,7 +14567,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthAuthorizationParams"];
+            };
+        };
         responses: {
             /** @description what the consent page shows */
             200: {
@@ -14431,6 +14611,18 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
             /** @description the plugin installation is killed, held or its publisher delisted */
             503: {
                 headers: {
@@ -14450,7 +14642,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConsentRequest"];
+            };
+        };
         responses: {
             /** @description where to send the browser: the client's redirect URI with the code */
             200: {
@@ -14492,6 +14688,18 @@ export interface operations {
             };
             /** @description the address does not lead to the plugin the consent page showed: show the request again */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14550,6 +14758,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     put_binding: {
@@ -14559,7 +14768,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingRequest"];
+            };
+        };
         responses: {
             /** @description granted */
             204: {
@@ -14589,6 +14802,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description the org has no such project, or the change would leave the org without an owner */
             409: {
                 headers: {
@@ -14599,6 +14813,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -14638,6 +14854,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description they are the org's only owner */
             409: {
                 headers: {
@@ -14832,6 +15049,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     get_cloud_identity: {
@@ -18535,6 +18753,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     list_members: {
@@ -19274,7 +19493,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description one JSON value, in the form the plugin's endpoint takes */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description the plugin's answer, passed on as data */
             200: {
@@ -21039,6 +21263,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
         };
@@ -21621,6 +21846,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     list_org_project_policies: {
@@ -22452,6 +22678,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     get_fork_run_approval: {
@@ -22503,6 +22730,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     put_fork_run_approval: {
@@ -22633,6 +22861,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     put_leak_check_limits: {
@@ -22754,6 +22983,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
         };
     };
     list_service_accounts: {
@@ -23669,6 +23899,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     addressed_plugin_endpoint: {
@@ -23683,7 +23914,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description one JSON value, in the form the plugin's endpoint takes */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description the plugin's answer, passed on as data */
             200: {
@@ -24212,7 +24448,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportBindingsRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -24222,6 +24462,7 @@ export interface operations {
                     "application/json": components["schemas"]["BindingDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
             403: {
@@ -24233,6 +24474,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description no login provider is associated with this repo's forge */
             409: {
                 headers: {
@@ -24243,6 +24485,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -24325,6 +24569,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: "upload_not_claimed", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: "idempotency_key_reused", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: "idempotency_key_in_progress", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes) */
             409: {
                 headers: {
@@ -24384,6 +24629,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     get_environment: {
@@ -24444,6 +24690,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
             /** @description gone; the body says where it went */
             410: {
                 headers: {
@@ -24475,6 +24722,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
             /** @description gone; the body says where it went */
             410: {
                 headers: {
@@ -24516,6 +24764,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     recent_runs: {
@@ -24546,6 +24795,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     pipeline_interface: {
@@ -24629,6 +24879,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     list_refused_runs: {
@@ -24659,6 +24910,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     list_repo_runs: {
@@ -24702,6 +24954,7 @@ export interface operations {
             };
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     list_schedules: {
@@ -24729,6 +24982,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     secret_matrix: {
@@ -24750,6 +25004,7 @@ export interface operations {
             };
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     silence_secret_cell: {
@@ -25259,6 +25514,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     approve_gate: {
@@ -25566,6 +25822,7 @@ export interface operations {
             400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            404: components["responses"]["NotHere"];
         };
     };
     get_run_manifest: {
@@ -25660,16 +25917,6 @@ export interface operations {
             };
             /** @description the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After` */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/plain": string;
-                    "application/json": components["schemas"]["CodedError"];
-                };
-            };
-            /** @description the stored file does not match the SHA-256 or size the Run recorded */
-            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26494,7 +26741,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description the Step's results: `{ name: value, … }` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description results recorded */
             202: {
@@ -26543,6 +26795,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
         };
     };
     retry_step: {
@@ -27144,6 +27398,16 @@ export interface operations {
             };
             413: components["responses"]["TooLarge"];
             415: components["responses"]["NotJson"];
+            /** @description a field of the body is missing, or has the wrong type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
             /** @description `request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known */
             504: {
                 headers: {
@@ -27237,7 +27501,12 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description the forge's delivery: a JSON object, signed as it was sent */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description delivery accepted */
             202: {
@@ -27285,6 +27554,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {
                 headers: {
@@ -27317,7 +27588,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description the forge's delivery: a JSON object, signed as it was sent */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description delivery accepted */
             202: {
@@ -27345,6 +27621,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            404: components["responses"]["NotHere"];
             /** @description another try is processing this delivery; redeliver later */
             409: {
                 headers: {
@@ -27355,6 +27632,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {
                 headers: {
@@ -27384,7 +27663,12 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description the forge's delivery: a JSON object, signed as it was sent */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             /** @description delivery accepted */
             202: {
@@ -27422,6 +27706,8 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {
                 headers: {

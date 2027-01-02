@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
@@ -821,7 +821,7 @@ pub(crate) async fn policy_test(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<PolicyTestRequest>,
+    StrictJson(body): StrictJson<PolicyTestRequest>,
 ) -> Result<Json<PolicyTestResponse>, ApiError> {
     // A draft runs rules the caller wrote: org Administer, as saving one.
     let action = if body.policy.is_some() {

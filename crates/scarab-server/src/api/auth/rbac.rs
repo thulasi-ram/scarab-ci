@@ -295,7 +295,7 @@ pub(super) async fn administered_org(
 /// project named ignoring ASCII case, 409 when the org has none of the name),
 /// replacing the one they hold there. [`change_role`] says who may.
 /// Native bindings are authoritative — no import ever overwrites them.
-#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project, or the change would leave the org without an owner")))]
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", request_body = BindingRequest, responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project, or the change would leave the org without an owner")))]
 pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -509,7 +509,7 @@ pub(crate) async fn delete_binding(
 /// it, so it cannot give anyone more than the caller has. Native grants
 /// and native revokes are never touched, and authorization keeps reading only
 /// native storage: the forge is consulted here, not on the authz hot path.
-#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", summary = "Seed (and re-sync) bindings from forge collaborators", responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
+#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", summary = "Seed (and re-sync) bindings from forge collaborators", request_body = ImportBindingsRequest, responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
 pub(crate) async fn import_bindings(
     State(st): State<AppState>,
     headers: HeaderMap,

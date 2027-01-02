@@ -222,6 +222,16 @@
         ],
         "summary": "OAuth token endpoint for plugin endpoints",
         "operationId": "token",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "an access token, its lifetime and the next refresh secret"
@@ -231,6 +241,15 @@
           },
           "404": {
             "description": "the OAuth authorization server is off"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "description": "the body is not sent as a form"
+          },
+          "422": {
+            "description": "a field of the form is given twice, or the form cannot be read"
           },
           "503": {
             "description": "`temporarily_unavailable`: the plugin endpoint is not running, or the store could not be read; the grant stays"
@@ -755,6 +774,16 @@
         ],
         "summary": "Exchange an OAuth credential for a session (API/CLI)",
         "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "",
@@ -765,6 +794,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Unreadable"
           },
           "401": {
             "description": "bad credential",
@@ -793,6 +825,27 @@
           },
           "404": {
             "description": "login not configured",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
             "content": {
               "text/plain": {
                 "schema": {
@@ -2890,6 +2943,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "409": {
             "description": "the sign-in or the merged account changed since the merge was started",
             "content": {
@@ -2910,6 +2966,21 @@
           },
           "415": {
             "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2957,6 +3028,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           },
           "409": {
             "description": "not linked, or the only way to sign in",
@@ -3083,6 +3157,21 @@
           },
           "415": {
             "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3186,6 +3275,21 @@
           },
           "415": {
             "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting",
@@ -3650,6 +3754,21 @@
           },
           "415": {
             "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4027,6 +4146,16 @@
         ],
         "summary": "Check an OAuth authorization request and describe it for consent",
         "operationId": "describe_authorization_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthAuthorizationParams"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "what the consent page shows"
@@ -4079,6 +4208,27 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "the plugin installation is killed, held or its publisher delisted",
             "content": {
@@ -4112,6 +4262,16 @@
         ],
         "summary": "Consent to an OAuth authorization request (passkey every time)",
         "operationId": "consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "where to send the browser: the client's redirect URI with the code"
@@ -4173,6 +4333,27 @@
           },
           "409": {
             "description": "the address does not lead to the plugin the consent page showed: show the request again",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
             "content": {
               "text/plain": {
                 "schema": {
@@ -4265,6 +4446,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -4282,6 +4466,16 @@
         ],
         "summary": "Natively grant a role",
         "operationId": "put_binding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
             "description": "granted"
@@ -4326,6 +4520,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "409": {
             "description": "the org has no such project, or the change would leave the org without an owner",
             "content": {
@@ -4340,6 +4537,12 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting",
@@ -4400,6 +4603,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           },
           "409": {
             "description": "they are the org's only owner",
@@ -4758,6 +4964,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -11517,6 +11726,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -12861,6 +13073,17 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "one JSON value, in the form the plugin's endpoint takes",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "the plugin's answer, passed on as data"
@@ -16113,6 +16336,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "413": {
             "$ref": "#/components/responses/TooLarge"
           },
@@ -17189,6 +17415,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -18796,6 +19025,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -18876,6 +19108,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -19095,6 +19330,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -19302,6 +19540,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -20915,6 +21156,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -20954,6 +21198,17 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "one JSON value, in the form the plugin's endpoint takes",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "the plugin's answer, passed on as data"
@@ -21772,6 +22027,16 @@
         "summary": "Seed (and re-sync) bindings from forge collaborators",
         "description": "Each collaborator is resolved by the forge's **immutable** user id through\nthe login provider that IS this forge (`forge_url` = the connection's\n`base_url`). Someone nobody has signed in as yet becomes an unclaimed\nPrincipal holding exactly that identity — so whoever later signs in with\nthat forge account claims these roles, and a stranger who takes over the\nlogin does not.\n\nWith no `subjects` filter this is a **re-sync**: an import row at this\nProject for someone the forge no longer lists is deleted. Only on a complete\nlisting — any failed page fails the call and writes nothing. The highest\nrole it writes is Admin at the Project, which the caller must hold to call\nit, so it cannot give anyone more than the caller has. Native grants\nand native revokes are never touched, and authorization keeps reading only\nnative storage: the forge is consulted here, not on the authz hot path.",
         "operationId": "import_bindings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportBindingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "",
@@ -21785,6 +22050,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Unreadable"
           },
           "401": {
             "$ref": "#/components/responses/NotSignedIn"
@@ -21811,6 +22079,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "409": {
             "description": "no login provider is associated with this repo's forge",
             "content": {
@@ -21825,6 +22096,12 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting",
@@ -21970,6 +22247,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "409": {
             "description": "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)",
             "content": {
@@ -22081,6 +22361,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22219,6 +22502,9 @@
           "403": {
             "$ref": "#/components/responses/NotAllowed"
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "410": {
             "description": "gone; the body says where it went",
             "content": {
@@ -22288,6 +22574,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           },
           "410": {
             "description": "gone; the body says where it went",
@@ -22370,6 +22659,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22437,6 +22729,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22607,6 +22902,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22676,6 +22974,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22775,6 +23076,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22833,6 +23137,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -22869,6 +23176,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -23757,6 +24067,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -24305,6 +24618,9 @@
           },
           "403": {
             "$ref": "#/components/responses/NotAllowed"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
           }
         },
         "security": [
@@ -24468,21 +24784,6 @@
           },
           "429": {
             "description": "the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After`",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CodedError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "the stored file does not match the SHA-256 or size the Run recorded",
             "content": {
               "text/plain": {
                 "schema": {
@@ -26042,6 +26343,17 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "the Step's results: `{ name: value, … }`",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "description": "results recorded"
@@ -26103,6 +26415,12 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
           }
         },
         "security": [
@@ -27232,6 +27550,21 @@
           "415": {
             "$ref": "#/components/responses/NotJson"
           },
+          "422": {
+            "description": "a field of the body is missing, or has the wrong type",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
           "504": {
             "description": "`request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known",
             "content": {
@@ -27383,6 +27716,17 @@
         ],
         "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified); closes seven days after the upgrade",
         "operationId": "forgejo_webhook",
+        "requestBody": {
+          "description": "the forge's delivery: a JSON object, signed as it was sent",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "description": "delivery accepted"
@@ -27442,6 +27786,12 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
           "502": {
             "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver",
             "content": {
@@ -27494,6 +27844,17 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "the forge's delivery: a JSON object, signed as it was sent",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "description": "delivery accepted"
@@ -27523,6 +27884,9 @@
               }
             }
           },
+          "404": {
+            "$ref": "#/components/responses/NotHere"
+          },
           "409": {
             "description": "another try is processing this delivery; redeliver later",
             "content": {
@@ -27537,6 +27901,12 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
           },
           "502": {
             "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver",
@@ -27579,6 +27949,17 @@
         ],
         "summary": "GitHub webhook ingest (HMAC-verified with the secret of the App it names)",
         "operationId": "github_webhook",
+        "requestBody": {
+          "description": "the forge's delivery: a JSON object, signed as it was sent",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "description": "delivery accepted"
@@ -27622,6 +28003,12 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
           },
           "502": {
             "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver",
@@ -28539,6 +28926,31 @@
             "type": "string"
           }
         }
+      },
+      "BindingRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =\norg-scoped (inherits down to every project of the org). A key it does\nnot name is 400: a misspelt `project` must not grant org-wide.",
+        "required": [
+          "subject",
+          "role"
+        ],
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "description": "`viewer` | `member` | `admin` | `owner`."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The person: a handle (`github:alice`) or a Principal id (ADR-0080)."
+          }
+        },
+        "additionalProperties": false
       },
       "BoundInputDto": {
         "type": "object",
@@ -32425,6 +32837,20 @@
         },
         "additionalProperties": false
       },
+      "ImportBindingsRequest": {
+        "type": "object",
+        "description": "`POST /v1/repos/{org}/{repo}/bindings/import` body: the forge users whose\nrepo permissions to import as seed bindings. A key it does not name is\n400: a misspelt `subjects` must not re-sync everyone.",
+        "properties": {
+          "subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Forge logins to import, as a filter over the collaborator list. Empty\nor absent = everyone, which is a re-sync (ADR-0069 §5)."
+          }
+        },
+        "additionalProperties": false
+      },
       "InnerLibraryDto": {
         "type": "object",
         "description": "A library another one invokes.",
@@ -33150,7 +33576,8 @@
             "type": "string",
             "description": "The login provider to link an account from (`GET /v1/auth/providers`)."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LinkIdentityResponse": {
         "type": "object",
@@ -33242,6 +33669,39 @@
               "null"
             ],
             "description": "A connection slot of the same manifest whose base URL the bind form\noffers as the value. Nothing is bound from it."
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "`POST /v1/auth/login` body: an OAuth/OIDC credential (e.g. a GitHub code).",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "code_verifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN\nauthorize redirect and therefore holds one (ADR-0049 amendment). Absent\n= the pre-PKCE API shape, still accepted: this path never had a\nserver-side browser flow to carry a verifier through."
+          },
+          "credential": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which login provider issued `credential` (ADR-0069) — a provider id\nfrom `GET /v1/auth/providers`. Absent = the default provider."
+          },
+          "redirect_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `redirect_uri` the client's own authorize request used, replayed\nat the token endpoint (RFC 6749 §4.1.3 — strict providers such as\nAuthentik refuse the exchange without it)."
           }
         }
       },
@@ -34140,6 +34600,135 @@
               "null"
             ],
             "description": "The repository whose own approver list it is."
+          }
+        }
+      },
+      "OAuthAuthorizationParams": {
+        "type": "object",
+        "description": "The authorization request's parameters, as the consent page passes them\non from `/oauth/authorize`'s query.",
+        "required": [
+          "response_type",
+          "client_id",
+          "redirect_uri",
+          "code_challenge",
+          "code_challenge_method",
+          "resource"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "code_challenge": {
+            "type": "string"
+          },
+          "code_challenge_method": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "description": "The endpoint URL the token is for (RFC 8707)."
+          },
+          "response_type": {
+            "type": "string"
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Space-separated operations the client asks for; absent = every\ngrantable one."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OAuthConsentRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/OAuthAuthorizationParams"
+          },
+          {
+            "type": "object",
+            "required": [
+              "operations"
+            ],
+            "properties": {
+              "endpoint_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "installation_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The installation and the endpoint the consent page showed. Required\nfor a readable address, which may point elsewhere by now."
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "description": "`POST /v1/oauth/consent`: the authorization request and the operations\nthe person chose."
+      },
+      "OAuthTokenRequest": {
+        "type": "object",
+        "description": "`POST /oauth/token` (form-encoded).",
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_verifier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -41461,6 +42050,21 @@
     "responses": {
       "NotAllowed": {
         "description": "the caller's role or token does not allow this",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CodedError"
+            }
+          }
+        }
+      },
+      "NotHere": {
+        "description": "what the path names is not here, or this server has the feature turned off",
         "content": {
           "text/plain": {
             "schema": {

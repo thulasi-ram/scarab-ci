@@ -63,7 +63,7 @@ use utoipa::ToSchema;
 
 use crate::auth::caller::Caller;
 use crate::auth::{authorize_caller, authorize_scoped};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
 use crate::base::write_headers::etag::{etag_header_of, write_precondition};
@@ -663,7 +663,7 @@ pub(crate) async fn put_org_environment(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
-    Json(body): Json<PutOrgEnvironmentRequest>,
+    StrictJson(body): StrictJson<PutOrgEnvironmentRequest>,
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;

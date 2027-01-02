@@ -224,6 +224,53 @@ fn openapi_document_has_the_plugin_admin_api_but_not_the_broker() {
     );
 }
 
+/// Every handler that reads a body names it in the document, and one that
+/// answers 422 says so. Read from the source, as neither can be seen in the
+/// document: `axum::Json` and `axum::Form` answer 422 to a body that does not
+/// fit its type, and `StrictJson` answers 400.
+/// Kills: an operation whose generated client has no type for its body; and
+/// one that answers a status it does not document.
+#[test]
+fn every_body_a_handler_reads_is_documented() {
+    fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src/api");
+    sources(std::path::Path::new(src), &mut files);
+    let (mut wrong, mut reading) = (Vec::new(), 0);
+    for file in &files {
+        for handler in file.split("#[utoipa::path(").skip(1) {
+            let (document, rest) = handler.split_once("async fn ").unwrap();
+            let (name, rest) = rest.split_once('(').unwrap();
+            let arguments = rest.split(") -> ").next().unwrap();
+            let reads = |kind: &str| arguments.contains(&format!(": {kind}"));
+            let or_422 = reads("Json<") || reads("Option<Json<") || reads("Form<");
+            let bytes = reads("Bytes") || reads("axum::body::Bytes") || reads("Body");
+            if !(or_422 || bytes || reads("StrictJson<")) {
+                continue;
+            }
+            reading += 1;
+            let takes_none = document.contains("the route takes none");
+            if !document.contains("request_body") && !takes_none {
+                wrong.push(format!("{name} reads a body and has no `request_body`"));
+            }
+            if or_422 != document.contains("status = 422") {
+                wrong.push(format!("{name}: 422 is documented, or answered, alone"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(reading > 70, "only {reading} handlers read a body");
+}
+
 /// Every error names what its body is, and every operation that needs a
 /// credential says how it refuses one.
 /// Kills: an operation a generated client cannot tell a sign-in or a role
@@ -250,6 +297,12 @@ fn every_operation_documents_its_refusals_and_their_bodies() {
             let json_body = &op["requestBody"]["content"]["application/json"];
             if json_body.is_object() && !(has("400") && has("413") && has("415")) {
                 miss("reads JSON and lacks 400, 413 or 415");
+            }
+            if path.contains('{') && !has("404") {
+                miss("names something in its path and lacks 404");
+            }
+            if has("500") {
+                miss("documents 500, which is always a bug");
             }
             if path.starts_with("/oauth/") {
                 continue;

@@ -17,7 +17,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
@@ -153,7 +153,7 @@ pub(crate) async fn plan_org_policy_import(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<PolicyImportPlanRequest>,
+    StrictJson(body): StrictJson<PolicyImportPlanRequest>,
 ) -> Result<Json<PolicyImportPlanDto>, ApiError> {
     authorize_scoped(
         &st,

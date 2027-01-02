@@ -47,6 +47,11 @@ release.yml uses that version's section as the GitHub Release text. See
     admin.
 
   [Who sets a value in place of the org's](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#who-sets-a-value-in-place-of-the-orgs).
+- **A JSON body with a missing or mistyped field gets 400, and no longer 422,** from every call for Environments, Policies, libraries, GitHub Apps,
+  plugin frames, loopback redirects and linking an identity. Other calls already did this. The text still names the field. A script that looks for 422 from
+  these has to look for 400.
+  - Linking an identity now refuses a field it does not know. The other calls did that before.
+  - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
 - **To roll back to 0.37**, scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
@@ -106,8 +111,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **`openapi.json` says how each operation refuses a call.** Every operation that needs a credential lists 401 and 403, and one that
   reads a path, a query or a body lists 400, 413 and 415 where they apply. Each error names its body: plain text, or JSON with a `code`
-  and a `message`. What the server answers is the same. A client generated from the document gets types for its errors, so it can need
+  and a `message`. Apart from the 422 above, the server answers as before. A client generated from the document gets types for its errors, so it can need
   a change where it treated them as unknown.
+  - The 403 of an operation that can ask for a passkey is now one of two types: `StepUpRefusal` or `CodedError`. Code that reads `mode` or `challenge` from it checks
+    `code` first.
+  - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
 
 ### Documentation
 

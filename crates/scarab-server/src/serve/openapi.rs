@@ -456,6 +456,7 @@ impl utoipa::Modify for StepUpResponses {
 /// - 401 and 403 where a credential is needed;
 /// - 400 where there is a path, a query or a body to read, 413 where there is
 ///   a body, and 415 where that body is JSON;
+/// - 404 where the path names something;
 /// - an error's body is text, or JSON with a `code` ([`CodedError`]). Both are
 ///   listed: a client that reads only one of them misses some refusals.
 ///
@@ -466,7 +467,7 @@ struct ErrorResponses;
 impl ErrorResponses {
     /// The refusals written once, under `components.responses`: each one's
     /// status, name there, text, and whether it can have a `code`.
-    const SHARED: [(&str, &str, &str, bool); 5] = [
+    const SHARED: [(&str, &str, &str, bool); 6] = [
         (
             "401",
             "NotSignedIn",
@@ -483,6 +484,12 @@ impl ErrorResponses {
             "400",
             "Unreadable",
             "the path, the query or the body cannot be read",
+            true,
+        ),
+        (
+            "404",
+            "NotHere",
+            "what the path names is not here, or this server has the feature turned off",
             true,
         ),
         (
@@ -554,6 +561,7 @@ impl utoipa::Modify for ErrorResponses {
                     let applies = match status {
                         "401" | "403" => !public,
                         "400" => takes_input,
+                        "404" => path.contains('{'),
                         "413" => takes_body,
                         _ => takes_json,
                     };
