@@ -40,7 +40,7 @@ use scarab_plugin::{
 
 use crate::api::plugin::endpoint::refused;
 use crate::auth::{authenticate, login_session_may};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::run_facts::run_scope;
 use crate::plugin::frame::{
     frame_context, frame_shows, passable_content_type, FrameCaching, FrameContextError,
@@ -246,7 +246,7 @@ pub(crate) async fn mint_plugin_frame(
     State(st): State<PluginState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(body): Json<MintPluginFrameRequest>,
+    StrictJson(body): StrictJson<MintPluginFrameRequest>,
 ) -> Result<Json<MintPluginFrameResponse>, ApiError> {
     // A mutation for CSRF's sake: the cookie must come with its token.
     let caller = authenticate(&st, &headers, Action::Write).await?;

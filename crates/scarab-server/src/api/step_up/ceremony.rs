@@ -255,7 +255,8 @@ pub(crate) async fn me_security(
     responses(
         (status = 200, body = WebauthnChallengeDto, description = "PublicKeyCredentialCreationOptionsJSON under `public_key`"),
         (status = 403, description = "`fresh_login_required` (a first passkey needs a browser login from the last 5 minutes), `step_up_required` (a later passkey is always-ask), or not a browser session"),
-        (status = 404, description = "step-up is off")
+        (status = 404, description = "step-up is off"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn passkey_registration_options(
@@ -347,7 +348,8 @@ pub(crate) async fn passkey_registration_options(
         (status = 201, body = PasskeyDto),
         (status = 400, description = "challenge unknown/used/expired, or the credential failed verification (`code` names the check)"),
         (status = 409, description = "this credential is already registered"),
-        (status = 404, description = "step-up is off")
+        (status = 404, description = "step-up is off"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn passkey_registration(
@@ -466,7 +468,8 @@ pub(crate) async fn step_up_options(
         (status = 200, body = StepUpConfirmResponse),
         (status = 400, description = "challenge unknown/used/expired/another session's, unknown credential, or the assertion failed verification (`code` names the check)"),
         (status = 403, description = "`clone_suspected`: the passkey's counter went backwards and it is now refused for good; or not a browser session"),
-        (status = 404, description = "step-up is off")
+        (status = 404, description = "step-up is off"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn step_up_confirm(

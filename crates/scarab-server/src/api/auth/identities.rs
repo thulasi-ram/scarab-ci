@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 use crate::api::auth::session::oauth_callback_url;
 use crate::auth::session::{session_hash, session_id};
 use crate::auth::{authenticate, AuthVia};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::oauth;
 use crate::state::AppState;
 use crate::step_up::{self, GuardCtx};
@@ -38,6 +38,7 @@ async fn link_session(
 
 /// `POST /v1/me/identities/link` body.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LinkIdentityRequest {
     /// The login provider to link an account from (`GET /v1/auth/providers`).
     pub provider: String,
@@ -62,7 +63,7 @@ pub struct LinkIdentityResponse {
 pub(crate) async fn begin_link_identity(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<LinkIdentityRequest>,
+    StrictJson(req): StrictJson<LinkIdentityRequest>,
 ) -> Result<Response, ApiError> {
     let (sid, _) = link_session(&st, &headers, Action::Write).await?;
     let st = &st;
@@ -448,7 +449,8 @@ pub struct IdentityMergedDto {
         (status = 200, body = IdentityMergedDto),
         (status = 400, description = "the merge is unknown, used, expired or another session's, or the passkey is not one of the merged account's (`code` names the check)"),
         (status = 403, description = "not a browser session"),
-        (status = 409, description = "the sign-in or the merged account changed since the merge was started")
+        (status = 409, description = "the sign-in or the merged account changed since the merge was started"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn confirm_identity_merge(

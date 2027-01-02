@@ -136,6 +136,7 @@ impl Drop for HandleCleanup {
         ("endpoint_path" = String, Path, description = "a path the installation's manifest registers")
     ),
     summary = "Call a plugin's endpoint as yourself, with an OAuth token granted for it",
+    request_body(content = Object, description = "one JSON value, in the form the plugin's endpoint takes"),
     responses(
         (status = 200, description = "the plugin's answer, passed on as data"),
         (status = 400, description = "a body that is not JSON, repeats a key, or matches no operation or more than one"),
@@ -174,6 +175,7 @@ pub(crate) async fn plugin_endpoint(
         ("label" = String, Path, description = "a label an org admin pointed at a plugin's endpoint")
     ),
     summary = "Call a plugin's endpoint at its readable address, with an OAuth token granted for it",
+    request_body(content = Object, description = "one JSON value, in the form the plugin's endpoint takes"),
     responses(
         (status = 200, description = "the plugin's answer, passed on as data"),
         (status = 400, description = "a body that is not JSON, repeats a key, or matches no operation or more than one"),

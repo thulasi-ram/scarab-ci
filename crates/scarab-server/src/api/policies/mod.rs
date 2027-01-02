@@ -105,7 +105,7 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -960,7 +960,7 @@ pub(crate) async fn create_org_policy(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<CreatePolicyRequest>,
+    StrictJson(body): StrictJson<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
     create_at(&st, &guard, &headers, At::org(&org), body).await
 }
@@ -1014,7 +1014,7 @@ pub(crate) async fn update_org_policy(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
-    Json(body): Json<UpdatePolicyRequest>,
+    StrictJson(body): StrictJson<UpdatePolicyRequest>,
 ) -> Result<Json<PolicyDto>, ApiError> {
     update_at(&st, &guard, &headers, At::org(&org), &id, body).await
 }
@@ -1167,7 +1167,7 @@ pub(crate) async fn create_project_policy(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, project)): Path<(String, String)>,
-    Json(body): Json<CreatePolicyRequest>,
+    StrictJson(body): StrictJson<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
     create_at(
         &st,
@@ -1228,7 +1228,7 @@ pub(crate) async fn update_project_policy(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, project, id)): Path<(String, String, String)>,
-    Json(body): Json<UpdatePolicyRequest>,
+    StrictJson(body): StrictJson<UpdatePolicyRequest>,
 ) -> Result<Json<PolicyDto>, ApiError> {
     update_at(
         &st,

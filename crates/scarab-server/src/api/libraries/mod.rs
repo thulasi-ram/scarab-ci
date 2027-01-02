@@ -1072,7 +1072,7 @@ pub(crate) async fn fetch_library(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<FetchLibraryRequest>,
+    StrictJson(body): StrictJson<FetchLibraryRequest>,
 ) -> Result<Json<FetchedLibraryDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
     crate::base::orgs::refuse_reserved_org(&org, "install a library")?;
@@ -1337,7 +1337,7 @@ pub(crate) async fn install_library(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<InstallLibraryRequest>,
+    StrictJson(body): StrictJson<InstallLibraryRequest>,
 ) -> Result<Json<LibraryInstallationDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
     crate::base::orgs::refuse_reserved_org(&org, "install a library")?;

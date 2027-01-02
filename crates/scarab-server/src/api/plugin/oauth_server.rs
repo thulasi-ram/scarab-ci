@@ -22,7 +22,7 @@ use scarab_identity::{
 use scarab_plugin::{InstallationState, PluginInstallation, StoredInstallation};
 
 use crate::auth::roles::holds_role_in;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::plugin::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, target_of, EndpointResource,
 };
@@ -275,7 +275,7 @@ pub(crate) async fn address_protected_resource_metadata(
 
 /// The authorization request's parameters, as the consent page passes them
 /// on from `/oauth/authorize`'s query.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub struct OAuthAuthorizationParams {
     pub response_type: String,
     pub client_id: String,
@@ -436,12 +436,14 @@ const SELECTED_BY_DEFAULT: [&str; 2] = ["run.read", "step.logs.read"];
     post,
     path = "/v1/oauth/authorization-requests",
     summary = "Check an OAuth authorization request and describe it for consent",
+    request_body = OAuthAuthorizationParams,
     responses(
         (status = 200, description = "what the consent page shows"),
         (status = 400, description = "a request that is not one this server takes"),
         (status = 403, description = "not a person in a browser, or a client host the org does not allow"),
         (status = 404, description = "no role in the org, no such endpoint, or the OAuth authorization server is off"),
-        (status = 503, description = "the plugin installation is killed, held or its publisher delisted")
+        (status = 503, description = "the plugin installation is killed, held or its publisher delisted"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn describe_authorization_request(
@@ -478,7 +480,7 @@ pub(crate) async fn describe_authorization_request(
 
 /// `POST /v1/oauth/consent`: the authorization request and the operations
 /// the person chose.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct OAuthConsentRequest {
     #[serde(flatten)]
     pub authorization: OAuthAuthorizationParams,
@@ -504,13 +506,15 @@ pub struct OAuthConsentDto {
     post,
     path = "/v1/oauth/consent",
     summary = "Consent to an OAuth authorization request (passkey every time)",
+    request_body = OAuthConsentRequest,
     responses(
         (status = 200, description = "where to send the browser: the client's redirect URI with the code"),
         (status = 400, description = "an operation the request does not offer, or a request this server does not take"),
         (status = 403, description = "not a person in a browser, or no confirmation"),
         (status = 404, description = "no role in the org, no such endpoint, or the OAuth authorization server is off"),
         (status = 409, description = "the address does not lead to the plugin the consent page showed: show the request again"),
-        (status = 503, description = "the plugin installation is killed, held or its publisher delisted")
+        (status = 503, description = "the plugin installation is killed, held or its publisher delisted"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn consent(
@@ -591,7 +595,7 @@ pub(crate) async fn consent(
 // ---------------------------------------------------------------------------
 
 /// `POST /oauth/token` (form-encoded).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct OAuthTokenRequest {
     pub grant_type: Option<String>,
     pub code: Option<String>,
@@ -763,10 +767,13 @@ fn token_response(access: &str, token: &PrincipalToken, refresh: &str, now: i64)
     post,
     path = "/oauth/token",
     summary = "OAuth token endpoint for plugin endpoints",
+    request_body(content = OAuthTokenRequest, content_type = "application/x-www-form-urlencoded"),
     responses(
         (status = 200, description = "an access token, its lifetime and the next refresh secret"),
         (status = 400, description = "an OAuth error (RFC 6749 §5.2)"),
         (status = 404, description = "the OAuth authorization server is off"),
+        (status = 415, description = "the body is not sent as a form"),
+        (status = 422, description = "a field of the form is given twice, or the form cannot be read"),
         (status = 503, description = "`temporarily_unavailable`: the plugin endpoint is not running, or the store could not be read; the grant stays")
     )
 )]
@@ -1486,7 +1493,7 @@ pub(crate) async fn put_loopback_redirects(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(update): Json<LoopbackRedirectsDto>,
+    StrictJson(update): StrictJson<LoopbackRedirectsDto>,
 ) -> Result<Json<LoopbackRedirectsDto>, ApiError> {
     let (store, _) = enabled(&st)?;
     let (org, caller) = switch_org(&st, &headers, &org).await?;
