@@ -10,10 +10,20 @@ macro_rules! approved_gate {
 
 /// The Caches whose content Run `$1` saved: those it was the last to save, and those
 /// that a later Run restored and saved again unchanged.
+///
+/// A Run that began over an hour after the request restored none of them, as each pass
+/// forgets what was saved since. It made the same content itself, in files of its own,
+/// and its Cache stays: an output can be kept for months, and each pass until then
+/// would take that Cache again.
 macro_rules! caches_of_the_run {
     () => {
         "project = (SELECT project FROM runs WHERE id = $1)
-         AND (run_id = $1 OR tree_root IN (
+         AND (run_id = $1 OR NOT EXISTS (
+             SELECT 1 FROM runs saver
+             JOIN run_file_deletions asked ON asked.run_id = $1 AND asked.finished_at IS NULL
+             WHERE saver.id = cache_entries.run_id
+               AND saver.created_at > asked.requested_at + 3600000)
+           AND tree_root IN (
              SELECT saved.value FROM depot_drain_records dr
              CROSS JOIN LATERAL jsonb_each_text(
                  CASE jsonb_typeof(dr.record->'cache_roots')

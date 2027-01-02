@@ -1046,7 +1046,8 @@ async fn outputs_are_finished_when_nobody_needs_them_and_a_listing_finds_none() 
 /// file the Run never took. Afterwards a Rerun is refused: its file is gone.
 /// Kills: a secret value left in the row; a staged file that another Run can claim
 /// deleted; a Cache of another Run forgotten, or one with the content of this Run
-/// restored later; a Rerun that starts with the file from the Depot's disk.
+/// restored later; one that a Run made anew long after the request forgotten in every
+/// pass; a Rerun that starts with the file from the Depot's disk.
 #[tokio::test]
 async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
     let Some(mut w) = world(true).await else {
@@ -1096,6 +1097,22 @@ async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
 
     w.pass().await;
     assert_eq!(w.count(mine).await, 0, "one saved after the request");
+    let again = "INSERT INTO cache_entries
+             (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
+         VALUES ('acme/web', 'deps-3', '/d', 'saved', 0, 'r2', 'build', 'a1')";
+    w.run(again).await;
+    w.pass().await;
+    assert_eq!(w.count(caches).await, 1, "by a Run that had restored it");
+    w.run(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at,
+                           updated_at, tenant_org, tenant_project, run_number)
+         SELECT 'r2', 'succeeded', 1, 1, requested_at + 3600001, 0, 'acme', 'web', 2
+         FROM run_file_deletions",
+    )
+    .await;
+    w.run(again).await;
+    w.pass().await;
+    assert_eq!(w.count(caches).await, 2, "by a Run that made it anew");
     let sealed = "SELECT count(*) FROM run_secret_inputs WHERE sealed IS NOT NULL";
     assert_eq!(w.count(sealed).await, 0);
     let (_, k) = w.shown("secret_inputs").await;
