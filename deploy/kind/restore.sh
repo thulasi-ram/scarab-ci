@@ -12,7 +12,8 @@
 #      page tells the reader to do it;
 #   3. pg_restore into an empty database, and the Helm release `scarab-restore`:
 #      a. another master key: the server must report unreadable secrets;
-#      b. the right key, `role: api` and login on: the checks of the page;
+#      b. on the same database, so that it shows a. harmed nothing stored: the
+#         right key, `role: api` and login on: the checks of the page;
 #      c. `role: converged`: the Runs go on;
 #      d. a pack taken out of the copy: `depot verify` must find it.
 #
@@ -315,8 +316,9 @@ proved 6 "with another master key the server starts all the same, and scarab_sec
 step "b. role api, login on, the right master key"
 V_VERIFY=50 start
 count="$(unreadable)"
-[ "$count" = 0 ] || die "with the right master key scarab_secrets_rows_under_nonactive_key is '${count:-missing}'"
-proved 6 "with the right master key and a restart the gauge is 0"
+[ "$count" = 0 ] || die "with the right master key scarab_secrets_rows_under_nonactive_key is '${count:-missing}'.
+  Either the server of a. stored something under its key, or the key is not the right one."
+proved 6 "with the right master key and a restart the gauge is 0, so the start with the other key left every stored secret readable"
 ns="$copy" forward_http "$copy-workspace" 80 /readyz
 verified
 [ "$verify_code" = 0 ] || die "\`depot verify\` ended with $verify_code on the copy.

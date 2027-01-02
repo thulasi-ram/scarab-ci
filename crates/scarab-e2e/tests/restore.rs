@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode};
 use scarab_db_postgres::PostgresDb;
+use scarab_forge::{ForgeConnectionStore as _, ForgeKind};
 use scarab_identity::{
     ApiTokenStore, IdentityStore, LoginKind, Placeholder, Principal, ProviderIdentity, RbacStore,
     Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope, Session, SessionStore,
@@ -226,6 +227,22 @@ async fn repository(http: &reqwest::Client, prefix: &str) -> (String, String, St
     (org, repo, sha(value.as_bytes()))
 }
 
+/// A webhook secret for each Forgejo connection that has none. The API makes
+/// one with the connection; the cases of this crate write theirs straight into
+/// the database. A server makes a missing one at its start, so the copy would
+/// store it under the wrong master key, where the right one cannot read it.
+async fn webhook_secrets(http: &reqwest::Client, db: &PostgresDb) {
+    let stored = call(http, Method::GET, "/v1/secrets?org=_forge", None).await;
+    let stored = stored["names"].as_array().expect("the names of `_forge`");
+    for connection in db.list_connections().await.expect("the connections") {
+        let name = format!("{}-webhook-secret", connection.id);
+        if connection.kind == ForgeKind::Forgejo && !stored.iter().any(|n| *n == name) {
+            let secret = json!({ "org": "_forge", "name": name, "value": random_hex() });
+            call(http, Method::POST, "/v1/secrets", Some(secret)).await;
+        }
+    }
+}
+
 async fn dispatch(http: &reqwest::Client, org: &str, repo: &str, pipeline: &str) -> String {
     let path = format!("/v1/repos/{org}/{repo}/dispatch");
     let body = json!({ "ref": "main", "pipeline": pipeline });
@@ -260,6 +277,7 @@ async fn change_role(db: &PostgresDb, person: &str, org: &str, to: Option<Role>)
 async fn before_the_dump() {
     let (http, base) = (client(), base_url());
     let (org, repo, secret_digest) = repository(&http, "restore").await;
+    webhook_secrets(&http, &db().await).await;
 
     let finished = dispatch(&http, &org, &repo, "finishes").await;
     let gated = dispatch(&http, &org, &repo, "waits").await;
