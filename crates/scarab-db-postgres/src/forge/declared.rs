@@ -10,7 +10,7 @@ use scarab_forge::{
 };
 use sqlx::Row;
 
-use super::connections::{bind_repo, connection_from_row, lock_org, put_connection};
+use super::connections::{bind_repo, connection_from_row, put_connection};
 use crate::{reg_err, PostgresDb};
 
 type Tx<'t> = sqlx::Transaction<'t, sqlx::Postgres>;
@@ -103,7 +103,9 @@ impl DeclaredConnectionStore for PostgresDb {
         // write; readers do not wait for it.
         let orgs: BTreeSet<&str> = declared.iter().map(|d| d.org.as_str()).collect();
         for org in orgs {
-            lock_org(&mut tx, org).await?;
+            crate::identity::lock_org(&mut tx, org)
+                .await
+                .map_err(reg_err)?;
             sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
                 .bind(org)
                 .execute(&mut *tx)

@@ -512,7 +512,7 @@ pub(crate) async fn delete_binding(
 /// it, so it cannot give anyone more than the caller has. Native grants
 /// and native revokes are never touched, and authorization keeps reading only
 /// native storage: the forge is consulted here, not on the authz hot path.
-#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "Seed (and re-sync) bindings from forge collaborators", request_body = ImportBindingsRequest, responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
+#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "Seed (and re-sync) bindings from forge collaborators", request_body = ImportBindingsRequest, responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge, or the org's last connection was removed meanwhile"), (status = 501, description = "the forge adapter cannot list collaborators")))]
 pub(crate) async fn import_bindings(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -624,7 +624,10 @@ pub(crate) async fn import_bindings(
     let prune = !filtered && !listed.is_empty();
     rbac.import_seeds(&scope, provider.provider_id(), &seeds, prune)
         .await
-        .map_err(ApiError::from)?;
+        .map_err(|e| match e {
+            scarab_identity::IdentityError::Conflict(why) => ApiError::Conflict(why),
+            e => ApiError::from(e),
+        })?;
     let people = st.people(seeds.iter().map(|(s, _)| s.as_str())).await;
     Ok(Json(
         seeds

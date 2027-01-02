@@ -563,3 +563,45 @@ async fn two_connections_deleted_at_once_still_end_the_roles() {
     assert!(db.given_roles("acme").await.unwrap().given.is_empty());
     tdb.cleanup().await;
 }
+
+/// A re-sync read the forge, and acme's only connection is being deleted when
+/// it comes to write.
+/// Kills: an import that writes after the connection's roles ended: nothing
+/// would end these again.
+#[tokio::test]
+async fn an_import_that_comes_after_the_last_connection_went_writes_nothing() {
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    scarab_testkit::serve_org(&db, "acme").await;
+    let mut delete = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('scarab:org:acme', 0))")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM forge_connections")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    let import = tokio::spawn({
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        async move {
+            let web = scarab_identity::Scope::Project {
+                org: "acme".into(),
+                name: "web".into(),
+            };
+            let seeds = [("ada".to_string(), scarab_identity::Role::Member)];
+            scarab_identity::RbacStore::import_seeds(&db, &web, "github", &seeds, true).await
+        }
+    });
+    wait_until_blocked(&tdb.pool, "%pg_advisory_xact_lock%").await;
+    delete.commit().await.unwrap();
+    let refused = import.await.unwrap();
+    assert!(
+        matches!(refused, Err(scarab_identity::IdentityError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert!(db.given_roles("acme").await.unwrap().given.is_empty());
+    tdb.cleanup().await;
+}

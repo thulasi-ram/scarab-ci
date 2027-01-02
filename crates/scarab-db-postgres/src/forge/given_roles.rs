@@ -2,23 +2,29 @@
 //! (git-bug 22a5941, ADR-0111 §7).
 
 use scarab_forge::{ConnectionChange, GivenRoles, OrgGivenRoles, RegistryError};
-use scarab_identity::{security_event_kind as kind, SecurityEvent};
+use scarab_identity::security_event_kind as kind;
 use sqlx::Row;
 
+use crate::identity::{lock_org_roles, nobody_can_act_as};
 use crate::reg_err;
-use crate::security_events::insert_security_event;
 
 /// The `caller` of every event this writes.
 const CALLER: &str = "server:forge_connection";
 
-/// Of the roles `b` the forge gave in an Org: one that administers it while
-/// nobody was made an admin by hand. An import writes repository roles only,
-/// so these are rows of older servers; ending them could leave the Org with
-/// nobody to administer it.
-const STAYS: &str = "(b.project = '' AND b.role IN ('admin', 'owner')
-     AND NOT EXISTS (SELECT 1 FROM rbac_bindings n
-                      WHERE n.org = b.org AND n.project = '' AND n.origin = 'native'
-                        AND n.role IN ('admin', 'owner')))";
+/// SQL: of the roles `b` the forge gave in an Org, one that stays. It
+/// administers the Org, and nobody who was made an admin by hand can: the same
+/// rule about placeholders as for an Org's last Owner. An import writes
+/// repository roles only, so these are rows of older servers.
+fn stays() -> String {
+    format!(
+        "(b.project = '' AND b.role IN ('admin', 'owner')
+          AND NOT EXISTS (SELECT 1 FROM rbac_bindings n
+                           WHERE n.org = b.org AND n.project = '' AND n.origin = 'native'
+                             AND n.role IN ('admin', 'owner')
+                             AND NOT {}))",
+        nobody_can_act_as("n.subject")
+    )
+}
 
 /// End the roles the forge gave in `org`, each with an event, when no
 /// connection serves it any more. `connection` is the one that went.
@@ -49,73 +55,54 @@ pub(super) async fn end_with_last_connection(
     if served {
         return Ok(());
     }
-    // No admin is made or unmade between the two statements.
-    crate::identity::lock_org_roles(tx, org)
+    lock_org_roles(tx, org)
         .await
         .map_err(|e| RegistryError::Store(e.to_string()))?;
-    let columns = "b.subject, b.project, b.role, b.imported_via,
-         replace(gen_random_uuid()::text, '-', '') AS event_id";
-    let ended = sqlx::query(&format!(
-        "DELETE FROM rbac_bindings b
-         WHERE b.org = $1 AND b.origin = 'import' AND b.role IS NOT NULL AND NOT {STAYS}
-         RETURNING {columns}"
+    // As every append to the log waits: not for long, with a connection held.
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut **tx)
+        .await
+        .map_err(reg_err)?;
+    // One statement, as an Org can have thousands of these roles and its locks
+    // are held meanwhile.
+    sqlx::query(&format!(
+        "WITH ended AS (
+             DELETE FROM rbac_bindings b
+              WHERE b.org = $1 AND b.origin = 'import' AND b.role IS NOT NULL AND NOT {stays}
+             RETURNING b.subject, b.project, b.role, b.imported_via, $2::text AS kind),
+         kept AS (
+             SELECT b.subject, b.project, b.role, b.imported_via, $3::text AS kind
+               FROM rbac_bindings b
+              WHERE b.org = $1 AND b.origin = 'import' AND b.role IS NOT NULL AND {stays})
+         INSERT INTO org_security_events (id, org, at, kind, subject, caller, target, detail)
+         SELECT replace(gen_random_uuid()::text, '-', ''), $1, $4, kind, subject, $5,
+                $1 || CASE project WHEN '' THEN '' ELSE '/' || project END,
+                jsonb_build_object('role', role, 'provider', imported_via,
+                                   'connection', $6::text, 'removed_by', $7::text)
+           FROM (SELECT * FROM ended UNION ALL SELECT * FROM kept) r
+          ORDER BY subject, project",
+        stays = stays()
     ))
     .bind(org)
-    .fetch_all(&mut **tx)
+    .bind(kind::FORGE_ROLE_ENDED)
+    .bind(kind::FORGE_ROLE_KEPT)
+    .bind(change.at)
+    .bind(CALLER)
+    .bind(connection)
+    .bind(change.by)
+    .execute(&mut **tx)
     .await
     .map_err(reg_err)?;
-    let kept = sqlx::query(&format!(
-        "SELECT {columns} FROM rbac_bindings b
-         WHERE b.org = $1 AND b.origin = 'import' AND b.role IS NOT NULL"
-    ))
-    .bind(org)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(reg_err)?;
-    let event = |kind: &str, r: &sqlx::postgres::PgRow| {
-        let project: String = r.get("project");
-        SecurityEvent {
-            seq: 0,
-            id: r.get("event_id"),
-            org: Some(org.to_string()),
-            at: change.at,
-            kind: kind.to_string(),
-            subject: r.get("subject"),
-            caller: CALLER.to_string(),
-            op: None,
-            target: Some(if project.is_empty() {
-                org.to_string()
-            } else {
-                format!("{org}/{project}")
-            }),
-            confirmation_id: None,
-            request_id: None,
-            passkey_id: None,
-            session_hash: None,
-            detail: serde_json::json!({
-                "role": r.get::<String, _>("role"),
-                "provider": r.get::<Option<String>, _>("imported_via"),
-                "connection": connection,
-                "removed_by": change.by,
-            }),
-        }
-    };
-    let events = (ended.iter().map(|r| event(kind::FORGE_ROLE_ENDED, r)))
-        .chain(kept.iter().map(|r| event(kind::FORGE_ROLE_KEPT, r)));
-    for event in events {
-        insert_security_event(&mut **tx, &event)
-            .await
-            .map_err(reg_err)?;
-    }
     note_checked(&mut **tx, org, Some(change.at)).await
 }
 
 /// [`ForgeConnectionStore::given_roles`](scarab_forge::ForgeConnectionStore::given_roles).
 pub(super) async fn of_org(pool: &sqlx::PgPool, org: &str) -> Result<OrgGivenRoles, RegistryError> {
     let given = sqlx::query(&format!(
-        "SELECT DISTINCT b.subject, b.imported_via, {STAYS} AS stays FROM rbac_bindings b
+        "SELECT DISTINCT b.subject, b.imported_via, {} AS stays FROM rbac_bindings b
          WHERE b.org = $1 AND b.origin = 'import' AND b.role IS NOT NULL
-         ORDER BY 1, 2, 3"
+         ORDER BY 1, 2, 3",
+        stays()
     ))
     .bind(org)
     .fetch_all(pool)

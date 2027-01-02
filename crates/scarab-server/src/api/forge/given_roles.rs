@@ -49,6 +49,8 @@ pub struct OrgForgeRolesDto {
     /// How many people would lose a role if the org's last connection were
     /// removed or given to another org.
     pub people: usize,
+    /// Whether the caller is one of them.
+    pub including_you: bool,
     /// How many admins would keep the role the forge gave them, because nobody
     /// was made an admin of the org by hand.
     pub admins_kept: usize,
@@ -79,7 +81,7 @@ pub(crate) async fn org_forge_roles(
 ) -> Result<Json<OrgForgeRolesDto>, ApiError> {
     let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
-    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
     let roles = connections
         .given_roles(&org)
@@ -104,6 +106,7 @@ pub(crate) async fn org_forge_roles(
         .collect();
     Ok(Json(OrgForgeRolesDto {
         people: people(roles.given.iter().filter(|g| !g.stays)),
+        including_you: (roles.given.iter()).any(|g| !g.stays && g.person == caller.subject),
         admins_kept: people(roles.given.iter().filter(|g| g.stays)),
         only_connection: match serving.as_slice() {
             [only] => Some(only.id.clone()),

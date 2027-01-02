@@ -284,13 +284,17 @@ its person's role, an approval counts only from somebody with Writer or more, an
 means that a new connection and a re-sync put everything back. Revoking a token cannot be undone.
 
 **An org never loses its last Admin by this.** If no Admin or Owner of the org was made by hand, the org-wide Admin and Owner roles the forge gave stay, each with a
-`forge_role.kept` event, and the dialog counts them.
+`forge_role.kept` event, and the dialog counts them. Somebody made an Admin by hand as whom nobody can sign in does not count, as for the last Owner.
 
-**Since when** is one time for each org, `orgs.members_unchecked_since`: the first failed check in a row. A full listing clears it, and so does a sign-in that could have
-said that the person left. A rate limit of the listing does not set it.
+**Since when** is one time for each org, `orgs.members_unchecked_since`: the first failed check in a row. Only the connection or the forge sets it: no working
+credential, an error of the forge, no answer. A person's own token or login that the forge refuses says nothing about the org, and neither does a rate limit. A
+full listing clears it, and so does a sign-in at which the forge answered and could have said that the person left.
 
-**Not covered.** A re-sync that read the forge before the delete can write its roles after it; the Members page then shows them as unchecked. The API does not
-ask for a confirmation: the number is in `GET /v1/orgs/{org}/forge-roles`.
+**A re-sync under way.** It reads the forge, and writes later. It takes the same lock on the org as the removal, and writes nothing once no connection serves the
+org.
+
+**Not covered.** The API does not ask for a confirmation: the number is in `GET /v1/orgs/{org}/forge-roles`. The server's own GitHub App does not come back to an
+org that no connection serves, because nothing shows that the account of that name is still the same one. The way back there is an App the org registers.
 
 ## Consequences
 

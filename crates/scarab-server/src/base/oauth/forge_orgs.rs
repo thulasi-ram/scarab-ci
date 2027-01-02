@@ -56,8 +56,9 @@
 //!
 //! Of an org only a sign-in checks (Forgejo, a connection in token mode, an
 //! App connection with no installation recorded) the sign-in also notes
-//! whether it could ([`ForgeConnectionStore::note_members_checked`]), which
-//! the org's Members page shows.
+//! whether the check works ([`ForgeConnectionStore::note_members_checked`]),
+//! which the org's Members page shows. Only the connection or the forge
+//! decides that, never the person's own token or login ([`Check`]).
 //!
 //! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org
 //! connections is listed in the background instead (git-bug 14e1dd0, see
@@ -81,7 +82,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
+use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
 use super::forge_account::{record_forgejo_account, AccountProof};
@@ -119,9 +120,32 @@ enum Said {
     Unchecked,
 }
 
-/// One org's answer: the org, and what the forge said (`Err`: the forge
-/// did not say, and why).
-type Answer = (String, Result<Said, String>);
+/// What a sign-in shows about the check of one connection's org, whoever
+/// signs in. Of an org's connections the greatest counts: while one of them
+/// does not answer, nobody is taken as having left the org.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    /// Nothing: no call was made, or what failed is the person's own token or
+    /// login, a rate limit, or the time all checks share.
+    Silent,
+    /// Nothing can check the org through it ([`members_unchecked`]).
+    Impossible,
+    /// The forge answered.
+    Answered,
+    /// The connection has no working credential, or the forge failed.
+    Failed,
+}
+
+/// What one connection answered.
+struct Answer {
+    org: String,
+    /// `Err`: the forge did not say, and why.
+    said: Result<Said, String>,
+    check: Check,
+}
+
+/// Why the forge did not say, and what that shows about the check.
+type Unsaid = (Check, String);
 
 /// One GitHub org's check.
 type GithubCheck<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Answer> + Send + 'a>>;
@@ -242,14 +266,17 @@ impl ForgeOrgMemberships {
             self.forgejo(&forgejo, forge_url, account, token, deadline, now_ms),
         );
         let mut verdicts = Verdicts::default();
-        for (org, answer) in github.into_iter().chain(forgejo) {
-            verdicts.add(org, answer);
+        let mut checks: BTreeMap<String, Check> = BTreeMap::new();
+        for a in github.into_iter().chain(forgejo) {
+            let check = checks.entry(a.org.clone()).or_insert(Check::Silent);
+            *check = a.check.max(*check);
+            verdicts.add(a.org, a.said);
         }
         verdicts.settle();
         for (org, why) in &verdicts.unknown {
             tracing::warn!(provider = %account.provider, org = %org, error = %why, "sign-in: the forge did not say whether the person is a member of the org; its membership row left as it was");
         }
-        self.note_checks(&of_org, &verdicts, now_ms).await;
+        self.note_checks(&of_org, checks, now_ms).await;
         let mut kept: Vec<String> = verdicts.unknown.into_keys().collect();
         kept.extend(listed);
         if let Some(left_org) = left_org {
@@ -276,32 +303,25 @@ impl ForgeOrgMemberships {
         }
     }
 
-    /// Note, of each org in `of_org` the background listing does not serve,
-    /// whether this sign-in could check it. A "member" from a Forgejo
-    /// connection that has not recorded its account's id is no proof: it could
-    /// not have said that somebody left.
+    /// Note what this sign-in showed about the check of each org in `of_org`
+    /// the background listing does not serve.
     async fn note_checks(
         &self,
         of_org: &BTreeMap<String, Vec<ForgeConnection>>,
-        verdicts: &Verdicts,
+        checks: BTreeMap<String, Check>,
         now_ms: i64,
     ) {
-        for (org, connections) in of_org {
-            let answered = verdicts.members.contains(org) || verdicts.not_members.contains(org);
-            let failed = verdicts.unknown.contains_key(org) || verdicts.unchecked.contains(org);
-            if !(answered || failed) || listing_serves(self.adapters.as_ref(), connections).await {
+        for (org, check) in checks {
+            let failed_at = match check {
+                Check::Silent => continue,
+                Check::Answered => None,
+                Check::Impossible | Check::Failed => Some(now_ms),
+            };
+            let connections = of_org.get(&org).map(Vec::as_slice).unwrap_or_default();
+            if listing_serves(self.adapters.as_ref(), connections).await {
                 continue;
             }
-            let proves =
-                |c: &ForgeConnection| c.kind == ForgeKind::GitHub || c.account_id.is_some();
-            let failed_at = if failed {
-                Some(now_ms)
-            } else if connections.iter().all(proves) {
-                None
-            } else {
-                continue;
-            };
-            if let Err(e) = self.connections.note_members_checked(org, failed_at).await {
+            if let Err(e) = self.connections.note_members_checked(&org, failed_at).await {
                 tracing::warn!(org = %org, error = %e, "sign-in: could not note whether the org's members are checked");
             }
         }
@@ -402,21 +422,29 @@ impl ForgeOrgMemberships {
             };
             checks.push(Box::pin(async move {
                 let answer = if serves_own_account(c, account) {
-                    Ok(Said::Member)
+                    Ok((Said::Member, Check::Silent))
                 } else if members_unchecked(self.adapters.as_ref(), c).await {
                     // Fails closed: no installation, no answer ever.
-                    Ok(Said::Unchecked)
+                    Ok((Said::Unchecked, Check::Impossible))
                 } else if let Some(login) = login {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     match tokio::time::timeout_at(deadline, self.github_member(c, &org, login))
                         .await
                     {
-                        Ok(answer) => answer.map(said),
-                        Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                        Ok(answer) => answer.map(|member| (said(member), Check::Answered)),
+                        // One that began late may only have waited for others.
+                        Err(_) if left < DEADLINE / 2 => Err((Check::Silent, no_answer())),
+                        Err(_) => Err((Check::Failed, no_answer())),
                     }
                 } else {
-                    Err("the sign-in carried no GitHub login".to_string())
+                    let why = "the sign-in carried no GitHub login".to_string();
+                    Err((Check::Silent, why))
                 };
-                (org, answer)
+                let (said, check) = match answer {
+                    Ok((said, check)) => (Ok(said), check),
+                    Err((check, why)) => (Err(why), check),
+                };
+                Answer { org, said, check }
             }));
         }
         futures::stream::iter(checks)
@@ -445,10 +473,11 @@ impl ForgeOrgMemberships {
         }
         let listing = async {
             match token {
-                None => Err(
+                None => Err((
+                    Check::Silent,
                     "the provider issued no access token to list the person's Forgejo orgs"
                         .to_string(),
-                ),
+                )),
                 Some(token) => {
                     match tokio::time::timeout_at(
                         deadline,
@@ -457,7 +486,7 @@ impl ForgeOrgMemberships {
                     .await
                     {
                         Ok(listed) => listed,
-                        Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                        Err(_) => Err((Check::Failed, no_answer())),
                     }
                 }
             }
@@ -468,12 +497,20 @@ impl ForgeOrgMemberships {
             .into_iter()
             .filter_map(|(c, unread)| {
                 let org = c.org.clone()?;
-                let answer = match &listed {
-                    _ if serves_own_account(&c, account) => Ok(Said::Member),
+                let own = serves_own_account(&c, account);
+                let said = match &listed {
+                    _ if own => Ok(Said::Member),
                     Ok(orgs) => in_listed_org(&c, &org, orgs, unread.as_deref()),
-                    Err(why) => Err(why.clone()),
+                    Err((_, why)) => Err(why.clone()),
                 };
-                Some((org, answer))
+                let check = match &listed {
+                    _ if own => Check::Silent,
+                    // Without its account's id nobody is taken as having left.
+                    _ if unread.is_some() => Check::Failed,
+                    Ok(_) => Check::Answered,
+                    Err((check, _)) => *check,
+                };
+                Some(Answer { org, said, check })
             })
             .collect()
     }
@@ -521,7 +558,7 @@ impl ForgeOrgMemberships {
             };
             let read = match tokio::time::timeout_at(deadline, read).await {
                 Ok(read) => read,
-                Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                Err(_) => Err(no_answer()),
             };
             {
                 let mut unproven = self.unproven.lock().unwrap();
@@ -556,12 +593,12 @@ impl ForgeOrgMemberships {
         c: &ForgeConnection,
         org: &str,
         login: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Unsaid> {
         let adapter = self
             .adapters
             .adapter_for_connection(c)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| (Check::Failed, e.to_string()))?;
         // The account's login as the last installation delivery recorded
         // it, else the org's name; the adapter asks under the login the
         // installation has now, and confirms a 404 is about the member.
@@ -569,7 +606,13 @@ impl ForgeOrgMemberships {
         adapter
             .is_org_member(account, login, c.account_id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                let check = match e {
+                    ForgeError::RateLimited { .. } => Check::Silent,
+                    _ => Check::Failed,
+                };
+                (check, e.to_string())
+            })
     }
 
     /// Every Forgejo org the token's owner is a member of, page by page to
@@ -581,7 +624,7 @@ impl ForgeOrgMemberships {
         &self,
         forge_url: &str,
         token: &str,
-    ) -> Result<Vec<ForgeOrg>, String> {
+    ) -> Result<Vec<ForgeOrg>, Unsaid> {
         let base = forge_url.trim_end_matches('/');
         let mut out = Vec::new();
         for page in 1..=MAX_PAGES {
@@ -595,26 +638,38 @@ impl ForgeOrgMemberships {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|e| format!("request: {}", e.without_url()))?;
+                .map_err(|e| (Check::Failed, format!("request: {}", e.without_url())))?;
             let status = resp.status();
             if !status.is_success() {
-                return Err(format!("the forge answered {status}"));
+                // A refusal is about the person's token.
+                let check = if status.is_client_error() {
+                    Check::Silent
+                } else {
+                    Check::Failed
+                };
+                return Err((check, format!("the forge answered {status}")));
             }
             let body = super::read_json(resp)
                 .await
-                .map_err(|e| format!("body: {e}"))?;
+                .map_err(|e| (Check::Failed, format!("body: {e}")))?;
             let body = body
                 .as_array()
-                .ok_or_else(|| "body: not a list".to_string())?;
+                .ok_or_else(|| (Check::Failed, "body: not a list".to_string()))?;
             if body.is_empty() {
                 return Ok(out);
             }
             out.extend(body.iter().filter_map(forge_org));
         }
-        Err(format!(
-            "the person's orgs did not end within {MAX_PAGES} pages"
+        Err((
+            Check::Silent,
+            format!("the person's orgs did not end within {MAX_PAGES} pages"),
         ))
     }
+}
+
+/// Why a call cut off at [`DEADLINE`] says nothing.
+fn no_answer() -> String {
+    format!("no answer within {}s", DEADLINE.as_secs())
 }
 
 /// A membership check's answer as [`Said`].
@@ -634,8 +689,6 @@ struct Verdicts {
     members: Vec<String>,
     not_members: BTreeSet<String>,
     unknown: BTreeMap<String, String>,
-    /// The orgs no connection could be asked about ([`Said::Unchecked`]).
-    unchecked: BTreeSet<String>,
 }
 
 impl Verdicts {
@@ -651,9 +704,7 @@ impl Verdicts {
             Ok(Said::NotMember) => {
                 self.not_members.insert(org);
             }
-            Ok(Said::Unchecked) => {
-                self.unchecked.insert(org);
-            }
+            Ok(Said::Unchecked) => {}
             Err(why) => {
                 self.unknown.entry(org).or_insert(why);
             }
@@ -669,9 +720,6 @@ impl Verdicts {
         let unknown = &self.unknown;
         self.not_members
             .retain(|org| !members.contains(org) && !unknown.contains_key(org));
-        let not_members = &self.not_members;
-        self.unchecked
-            .retain(|org| !members.contains(org) && !not_members.contains(org));
     }
 }
 

@@ -439,5 +439,5 @@ export function forgeRoles(org: string): components["schemas"]["OrgForgeRolesDto
   const serving = connections.filter((c) => c.org === org);
   const only = serving.length === 1 ? serving[0]!.id : null;
   const unchecked = serving.length > 0 ? null : { people: 2, reason: "no_connection" as const, since: null };
-  return { people: 2, admins_kept: 0, only_connection: only, unchecked };
+  return { people: 2, including_you: false, admins_kept: 0, only_connection: only, unchecked };
 }

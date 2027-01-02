@@ -3,6 +3,7 @@
 
 use super::given_roles;
 use crate::delivery;
+use crate::identity::lock_org;
 use crate::{reg_err, PostgresDb};
 use async_trait::async_trait;
 use scarab_forge::{
@@ -34,7 +35,7 @@ impl PostgresDb {
             let orgs: std::collections::BTreeSet<&str> =
                 seen.org.as_deref().into_iter().chain(also).collect();
             for org in orgs {
-                lock_org(&mut tx, org).await?;
+                lock_org(&mut tx, org).await.map_err(reg_err)?;
             }
             let held = sqlx::query(
                 "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login
@@ -848,7 +849,7 @@ pub(super) async fn bind_repo(
     // connection's Org is read under the row lock, so a bind cannot land
     // a repo of another owner on a connection being assigned
     // (git-bug 19b0a45).
-    lock_org(tx, org).await?;
+    lock_org(tx, org).await.map_err(reg_err)?;
     let conn_org: Option<Option<String>> =
         sqlx::query_scalar("SELECT org FROM forge_connections WHERE id = $1 FOR SHARE")
             .bind(connection_id)
@@ -950,21 +951,5 @@ pub(super) async fn bind_repo(
             connection: holder,
         });
     }
-    Ok(())
-}
-
-/// The transaction-scoped advisory lock every change to who serves `org`
-/// takes (git-bug 19b0a45): an assign of a connection to it and a bind of a
-/// repo into it. They then run one after the other, so a check one of them
-/// makes cannot be undone by the other before it writes.
-pub(super) async fn lock_org(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    org: &str,
-) -> Result<(), RegistryError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("scarab:org:{org}"))
-        .execute(&mut **tx)
-        .await
-        .map_err(reg_err)?;
     Ok(())
 }

@@ -1096,6 +1096,40 @@ async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed(
     assert_eq!(w.ada_holds().await, (false, false, false, false));
 }
 
+/// Whether acme's members are checked is about its connection and the forge, not
+/// about who signs in: Ada's refused token says nothing, and neither does her
+/// own account, which needs no call.
+/// Kills: one person's bad token that puts a warning on every org of the host,
+/// or moves "since"; and a warning that goes without an answer from the forge.
+#[tokio::test]
+async fn one_persons_sign_in_does_not_say_that_nobody_checks_an_org() {
+    let Some(w) = SignInWorld::new(true).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let orgs = || serde_json::json!([{ "id": 500, "name": "acme" }]);
+    w.forge.forgejo_org("acme", 500, "acme");
+    w.ada_signs_in(orgs()).await;
+    w.ada_signs_in(serde_json::json!(403)).await;
+    assert_eq!(unchecked_since(&w.pg).await, None, "her token");
+
+    w.ada_signs_in(serde_json::json!(502)).await;
+    assert!(unchecked_since(&w.pg).await.is_some(), "the forge");
+    w.ada_signs_in(orgs()).await;
+    assert_eq!(unchecked_since(&w.pg).await, None);
+
+    w.pg.note_members_checked("acme", Some(5)).await.unwrap();
+    w.ada_signs_in(serde_json::json!(403)).await;
+    w.ada_signs_in(serde_json::json!(502)).await;
+    assert_eq!(unchecked_since(&w.pg).await, Some(5), "the first in a row");
+
+    w.pg.set_connection_account("forgejo-acme", Some(ADA), "ada")
+        .await
+        .unwrap();
+    w.ada_signs_in(orgs()).await;
+    assert_eq!(unchecked_since(&w.pg).await, Some(5), "no call was made");
+}
+
 /// Before the connection recorded acme's id, acme (org 500) was renamed
 /// `acme-inc` and someone made a new org `acme` (900). A read of acme by
 /// name now finds org 900, which owns no repository enabled through the

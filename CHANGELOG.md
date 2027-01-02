@@ -82,7 +82,7 @@ release.yml uses that version's section as the GitHub Release text. See
   - An org that lost its last connection before the upgrade keeps its roles, and its Members page says so: revoke those of people who left.
 
   [When nobody checks who left](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#when-nobody-checks-who-left).
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0199_revert.sql`, `0197_revert.sql`, `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run each script from `0199_revert.sql` down to `0189_revert.sql`, the highest number first, in
   `crates/scarab-db-postgres/rollback/`. `0197_revert.sql` stops while files of a Run are still being deleted early, and says what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An

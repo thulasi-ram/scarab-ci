@@ -90,7 +90,8 @@ async fn two_orgs() -> Option<World> {
 /// while another connection still does, or in another org, or that an admin
 /// gave; an end the log cannot record; a token, an approver or a group member
 /// gone for good with a role a re-sync gives back; a token that works without
-/// the role; and a count other than what happens.
+/// the role; a count other than what happens; and one statement for each role,
+/// with the org's locks held.
 #[tokio::test]
 async fn the_last_connection_takes_what_the_forge_gave_with_it() {
     let Some(mut w) = two_orgs().await else {
@@ -104,7 +105,7 @@ async fn the_last_connection_takes_what_the_forge_gave_with_it() {
     assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
     assert_eq!(w.roles("acme").await, all, "`two` still checks them");
     let counted = json!({
-        "people": 2, "admins_kept": 0, "only_connection": "two", "unchecked": null,
+        "people": 2, "including_you": false, "admins_kept": 0, "only_connection": "two", "unchecked": null,
     });
     assert_eq!(w.forge_roles().await, counted);
     let web_runs = "/v1/repos/acme/web/refused-runs";
@@ -125,8 +126,21 @@ async fn the_last_connection_takes_what_the_forge_gave_with_it() {
     w.run("ALTER TABLE org_security_events DROP CONSTRAINT unwritable")
         .await;
 
+    w.run(
+        "CREATE TABLE role_statements (n bigint);
+         CREATE FUNCTION count_role_statement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             INSERT INTO role_statements
+                 SELECT count(*) FROM written WHERE kind LIKE 'forge_role.%' HAVING count(*) > 0;
+             RETURN NULL; END $$;
+         CREATE TRIGGER count_role_statement AFTER INSERT ON org_security_events
+             REFERENCING NEW TABLE AS written
+             FOR EACH STATEMENT EXECUTE FUNCTION count_role_statement()",
+    )
+    .await;
     let (st, b) = w.root("DELETE", "/v1/connections/two", None).await;
     assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let statements = w.strings("SELECT n::text FROM role_statements").await;
+    assert_eq!(statements, ["3"], "one statement for the three roles");
     assert_eq!(w.roles("acme").await, ["ada@docs:viewer", "bob@:admin"]);
     assert_eq!(w.roles("globex").await, ["ada@web:member"]);
     let ended = w
@@ -186,8 +200,9 @@ async fn a_connection_given_to_another_org_ends_the_first_ones_roles() {
     }
 }
 
-/// Acme's only admin is one an older server imported.
-/// Kills: a removal that leaves acme with nobody to administer it; and one that
+/// The only admin of acme who can do anything is one an older server imported:
+/// dora was made an admin by hand, and nobody ever signed in as her.
+/// Kills: a placeholder that counts as an admin, so that nobody is left; a removal that leaves acme with nobody to administer it; and one that
 /// keeps such an admin without a word, or keeps their repository roles too.
 #[tokio::test]
 async fn an_orgs_only_admin_stays_and_the_members_page_says_so() {
@@ -196,7 +211,10 @@ async fn an_orgs_only_admin_stays_and_the_members_page_says_so() {
     };
     w.run(
         "UPDATE rbac_bindings SET origin = 'import', imported_via = 'default'
-          WHERE subject = 'bob'",
+          WHERE subject = 'bob';
+         INSERT INTO principals (id, handle, created_at) VALUES ('dora', 'dora', 0);
+         INSERT INTO rbac_bindings (subject, org, project, role, origin)
+         VALUES ('dora', 'acme', '', 'admin', 'native')",
     )
     .await;
     for id in ["one", "two"] {
@@ -205,12 +223,15 @@ async fn an_orgs_only_admin_stays_and_the_members_page_says_so() {
             .await;
         assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
     }
-    assert_eq!(w.roles("acme").await, ["ada@docs:viewer", "bob@:admin"]);
+    assert_eq!(
+        w.roles("acme").await,
+        ["ada@docs:viewer", "bob@:admin", "dora@:admin"]
+    );
     let kept = "SELECT subject FROM org_security_events WHERE kind = 'forge_role.kept'";
     assert_eq!(w.strings(kept).await, ["bob"]);
     let now = w.h.now().await;
     let counted = json!({
-        "people": 0, "admins_kept": 1, "only_connection": null,
+        "people": 0, "including_you": false, "admins_kept": 1, "only_connection": null,
         "unchecked": { "people": 1, "reason": "no_connection", "since": now },
     });
     assert_eq!(w.forge_roles().await, counted);
@@ -237,4 +258,10 @@ async fn a_connection_that_does_not_work_takes_nothing_and_says_since_when() {
         .await;
     let elsewhere = json!({ "people": 1, "reason": "other_forge", "since": null });
     assert_eq!(unchecked(w.forge_roles().await), elsewhere);
+    w.run(
+        "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
+         VALUES ('root', 'acme', 'web', 'viewer', 'import', 'default')",
+    )
+    .await;
+    assert_eq!(w.forge_roles().await["including_you"], json!(true));
 }

@@ -1433,3 +1433,19 @@ impl ForgePort for FakeForge {
         })
     }
 }
+
+/// Store a Forgejo connection that serves `org`, without which a store imports
+/// no roles into it.
+pub async fn serve_org(store: &dyn scarab_forge::ForgeConnectionStore, org: &str) {
+    let connection = scarab_forge::ForgeConnection {
+        id: format!("serves-{org}"),
+        kind: scarab_forge::ForgeKind::Forgejo,
+        base_url: "https://forge.example.com".into(),
+        credential_ref: format!("serves-{org}"),
+        org: Some(org.into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    };
+    store.put_connection(&connection).await.unwrap();
+}

@@ -58,7 +58,8 @@ pub(super) struct Forge {
     members: Arc<Mutex<HashMap<(String, String), StatusCode>>>,
     /// The login now of an account id (`/user/{id}`); 404 when unset.
     renamed: Arc<Mutex<HashMap<u64, String>>>,
-    /// Forgejo's answer to `/api/v1/user/orgs`, served in pages.
+    /// Forgejo's answer to `/api/v1/user/orgs`, served in pages; a number is
+    /// the status it fails with.
     user_orgs: Arc<Mutex<serde_json::Value>>,
     /// The most orgs Forgejo puts on one page, whatever `limit` asks for
     /// (its `[api] MAX_RESPONSE_ITEMS`).
@@ -412,6 +413,9 @@ pub(super) async fn forge() -> Forge {
                             != Some("Bearer at")
                         {
                             return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        if let Some(status) = user_orgs.lock().unwrap().as_u64() {
+                            return StatusCode::from_u16(status as u16).unwrap().into_response();
                         }
                         let num = |k: &str, d: usize| {
                             q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d)

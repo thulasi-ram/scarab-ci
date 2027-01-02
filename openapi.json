@@ -9309,7 +9309,7 @@
     "/v1/orgs/{org}/forge-roles": {
       "get": {
         "tags": [
-          "api::forge::given_roles"
+          "Auth & Identity"
         ],
         "summary": "Count the roles the forge gave in an org",
         "operationId": "org_forge_roles",
@@ -23036,7 +23036,7 @@
             "$ref": "#/components/responses/NotHere"
           },
           "409": {
-            "description": "no login provider is associated with this repo's forge",
+            "description": "no login provider is associated with this repo's forge, or the org's last connection was removed meanwhile",
             "content": {
               "text/plain": {
                 "schema": {
@@ -36738,6 +36738,7 @@
         "description": "`GET /v1/orgs/{org}/forge-roles` body.",
         "required": [
           "people",
+          "including_you",
           "admins_kept"
         ],
         "properties": {
@@ -36745,6 +36746,10 @@
             "type": "integer",
             "description": "How many admins would keep the role the forge gave them, because nobody\nwas made an admin of the org by hand.",
             "minimum": 0
+          },
+          "including_you": {
+            "type": "boolean",
+            "description": "Whether the caller is one of them."
           },
           "only_connection": {
             "type": [

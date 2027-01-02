@@ -94,6 +94,14 @@ struct LeaverChecks {
     rate_limited: bool,
 }
 
+/// Why nobody of an org could be said to have left.
+enum Undecided {
+    /// The listing named nobody, and GitHub lists at least an owner.
+    EmptyListing,
+    /// Scarab could not read its own rows.
+    Unread,
+}
+
 /// A person the listing left out.
 #[derive(Default)]
 struct LeftOut {
@@ -282,8 +290,10 @@ impl OrgMemberListing {
                         );
                         match leavers.await {
                             Ok(kept) => ids.extend(kept),
-                            Err(()) => {
-                                self.note(&org, Some(seen)).await;
+                            Err(why) => {
+                                if matches!(why, Undecided::EmptyListing) {
+                                    self.note(&org, Some(seen)).await;
+                                }
                                 out.failed += 1;
                                 continue;
                             }
@@ -346,7 +356,7 @@ impl OrgMemberListing {
         ids: &[String],
         (started, seen): (i64, i64),
         checks: &mut LeaverChecks,
-    ) -> Result<Vec<String>, ()> {
+    ) -> Result<Vec<String>, Undecided> {
         let Some(left_org) = self.left_org.as_deref() else {
             return Ok(Vec::new());
         };
@@ -355,13 +365,15 @@ impl OrgMemberListing {
             .identities
             .forge_org_memberships(org)
             .await
-            .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read the org's rows; they are kept until the next listing"))?;
+            .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read the org's rows; they are kept until the next listing"))
+            .map_err(|()| Undecided::Unread)?;
         let people: Vec<String> = rows.iter().map(|r| r.principal.clone()).collect();
         let identities = self
             .identities
             .identities_of_many(&people)
             .await
-            .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read the members' accounts; the org's rows are kept until the next listing"))?;
+            .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read the members' accounts; the org's rows are kept until the next listing"))
+            .map_err(|()| Undecided::Unread)?;
         let mut dropped: BTreeMap<String, LeftOut> = BTreeMap::new();
         let mut stays: BTreeSet<&str> = BTreeSet::new();
         let mut kept = Vec::new();
@@ -397,7 +409,7 @@ impl OrgMemberListing {
         }
         if ids.is_empty() {
             tracing::warn!(org = %org, "org listing: GitHub listed no members; the org's rows are kept until the next listing");
-            return Err(());
+            return Err(Undecided::EmptyListing);
         }
         for (principal, who) in dropped {
             let gone = self.is_gone(org, connections, &who.accounts, checks).await

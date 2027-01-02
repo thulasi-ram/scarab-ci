@@ -21,7 +21,7 @@ export default function RemoveConnection(props: {
   const notes = () => {
     const org = props.conn.org;
     const r = roles.error ? undefined : roles();
-    return org && r ? lastConnectionNotes(org, props.conn.id, r) : [];
+    return org && r ? lastConnectionNotes(org, props.conn, r) : [];
   };
   return (
     <ConfirmDestructive

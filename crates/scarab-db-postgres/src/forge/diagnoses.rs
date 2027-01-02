@@ -379,7 +379,7 @@ async fn lock_move(
 ) -> Result<MoveLocked, RepairError> {
     // Every binding's Org is its owner (the mapping every bind uses), and a
     // bind or an assign of a connection to that Org holds this lock.
-    super::connections::lock_org(tx, &f.owner)
+    crate::identity::lock_org(tx, &f.owner)
         .await
         .map_err(|e| RepairError(e.to_string()))?;
     let rows = sqlx::query(

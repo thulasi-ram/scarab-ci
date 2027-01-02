@@ -280,7 +280,7 @@ in the values; it has no effect on an item the chart owns.
 
 ### To 0.37
 
-Scale the servers to zero, back up the database and run `0199_revert.sql`, `0197_revert.sql`, `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in this order. They are in
+Scale the servers to zero, back up the database and run each script from `0199_revert.sql` down to `0189_revert.sql`, the highest number first. They are in
 `crates/scarab-db-postgres/rollback/`. With one of them left out, 0.37 does not start.
 
 On 0.37 an admin of a repository can again replace the org's secret for an Environment.

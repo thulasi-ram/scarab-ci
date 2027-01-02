@@ -8309,6 +8309,8 @@ export interface components {
              *     was made an admin of the org by hand.
              */
             admins_kept: number;
+            /** @description Whether the caller is one of them. */
+            including_you: boolean;
             /**
              * @description The org's connection when it has exactly one: the one whose removal
              *     ends these roles.
@@ -25139,7 +25141,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
-            /** @description no login provider is associated with this repo's forge */
+            /** @description no login provider is associated with this repo's forge, or the org's last connection was removed meanwhile */
             409: {
                 headers: {
                     [name: string]: unknown;

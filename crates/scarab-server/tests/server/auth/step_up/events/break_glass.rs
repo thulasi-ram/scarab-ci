@@ -461,6 +461,7 @@ async fn a_grant_over_an_imported_role_makes_it_native() {
     };
     let op = operator();
     let dave = signed_in(&pg, "dave", "10").await;
+    scarab_testkit::serve_org(pg.as_ref(), "acme").await;
     SeedRoles::grant(
         pg.as_ref(),
         &Binding {

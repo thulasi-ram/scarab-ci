@@ -14,7 +14,8 @@
 -- "Re-sync collaborators" gives them again. Until the next upgrade, removing an
 -- org's last connection leaves the roles its forge gave, and nobody checks them.
 --
--- To go back further, run 0198_revert.sql next, then the scripts it names.
+-- To go back further, run the script with the next lower number, then the scripts
+-- it names.
 
 BEGIN;
 

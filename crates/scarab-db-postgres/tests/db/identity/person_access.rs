@@ -84,6 +84,9 @@ async fn world() -> Option<(TestDb, Arc<PostgresDb>)> {
     };
     let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     db.migrate().await.unwrap();
+    for org in ["globex", "initech"] {
+        scarab_testkit::serve_org(&*db, org).await;
+    }
     sqlx::raw_sql(EVERYTHING).execute(&tdb.pool).await.unwrap();
     Some((tdb, db))
 }
