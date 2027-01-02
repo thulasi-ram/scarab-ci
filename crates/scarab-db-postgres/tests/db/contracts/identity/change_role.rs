@@ -9,7 +9,7 @@
 //! keeps its last Owner; a Project is named ignoring case; and a refused
 //! change writes nothing.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     Binding, BindingOrigin, RbacStore, Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope,
@@ -24,7 +24,7 @@ async fn in_memory() {
 
 #[tokio::test]
 async fn postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

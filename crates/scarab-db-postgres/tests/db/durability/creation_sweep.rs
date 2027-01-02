@@ -4,7 +4,7 @@
 //! ccbf7fe). Runs against the in-memory fake and, when
 //! `SCARAB_TEST_DATABASE_URL` is set, Postgres.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{Db, EventPayload, RunId, RunStatus, Scheduler, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
@@ -76,7 +76,7 @@ async fn sweeps_unfinished_creations_in_memory() {
 
 #[tokio::test]
 async fn sweeps_unfinished_creations_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -2,14 +2,14 @@
 //! view returns the most recent runs newest-first, honoring the `limit`. Skips
 //! cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, RunStatus, Timestamp};
 
 #[tokio::test]
 async fn list_runs_orders_newest_first_and_honors_limit() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -42,7 +42,7 @@ async fn list_runs_orders_newest_first_and_honors_limit() {
 /// repo restarts at `#1`, and the number rides the summary row.
 #[tokio::test]
 async fn run_number_is_allocated_per_repo_over_real_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -100,7 +100,7 @@ async fn run_number_is_allocated_per_repo_over_real_postgres() {
 /// returns it before the counter upsert runs.
 #[tokio::test]
 async fn a_repeat_allocation_does_not_bump_the_repo_counter() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -141,7 +141,7 @@ async fn a_repeat_allocation_does_not_bump_the_repo_counter() {
 /// `runs_repo_number_idx`, and the counter bump rolls back with it.
 #[tokio::test]
 async fn a_failed_number_write_leaves_the_counter_unmoved() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -181,7 +181,7 @@ async fn a_failed_number_write_leaves_the_counter_unmoved() {
 /// `(org, project)`, and an unstamped or unknown run is simply absent.
 #[tokio::test]
 async fn run_tenants_maps_only_stamped_runs() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -223,7 +223,7 @@ async fn run_tenants_maps_only_stamped_runs() {
 /// the limit.
 #[tokio::test]
 async fn one_whole_org_lists_the_same_rows_on_either_query() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -268,7 +268,7 @@ async fn one_whole_org_lists_the_same_rows_on_either_query() {
 /// lists the Runs of `Web-API`. The org is compared as written.
 #[tokio::test]
 async fn a_project_s_runs_are_listed_under_any_spelling_of_its_name() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -299,7 +299,7 @@ async fn a_project_s_runs_are_listed_under_any_spelling_of_its_name() {
 /// the same person, in the answer; and a limit applied to the wrong list.
 #[tokio::test]
 async fn recent_runs_by_pipeline_and_the_runs_a_person_started() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

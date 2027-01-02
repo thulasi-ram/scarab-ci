@@ -28,7 +28,7 @@ use scarab_project::{
 };
 use scarab_webauthn::soft::SoftPasskey;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use crate::step_up_harness::*;
 
 /// The UI's requests, one per edit.
@@ -82,7 +82,7 @@ struct Stack {
 /// An enforcing harness over Postgres governance holding the fixture's
 /// `stored` Environment in `acme`.
 async fn stack() -> Option<Stack> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.put_org_environment(&OrgEnvironment {

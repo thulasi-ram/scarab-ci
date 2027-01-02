@@ -4,7 +4,7 @@
 //! scheduler restart re-drives from durable state without duplicating the step.
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset (see `common`).
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState};
 use scarab_engine::stores::*;
@@ -62,7 +62,7 @@ fn expected_handle() -> ExecHandle {
 /// A 1-step run driven by one scheduler tick reaches Succeeded, launching once.
 #[tokio::test]
 async fn one_step_run_reaches_succeeded() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -101,7 +101,7 @@ async fn one_step_run_reaches_succeeded() {
 /// re-drive from durable state is exactly-once.
 #[tokio::test]
 async fn scheduler_restart_redrives_without_duplication() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -163,7 +163,7 @@ async fn scheduler_restart_redrives_without_duplication() {
 /// result — the reference goes live, not literal.
 #[tokio::test]
 async fn named_result_flows_into_a_downstream_interpolation() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

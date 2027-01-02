@@ -849,7 +849,7 @@ async fn prune_contract_in_memory() {
 
 #[tokio::test]
 async fn prune_contract_postgres() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         return;
     };
     let pg = scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone());
@@ -867,7 +867,7 @@ async fn prune_contract_postgres() {
 /// still be yanked.
 #[tokio::test]
 async fn prune_keeps_a_replaced_version_and_the_column_ships_with_the_table() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         return;
     };
     let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));
@@ -963,7 +963,7 @@ const V2: &str = "kind: library\nsteps:\n  - { id: a, image: alpine@sha256:2222 
 
 async fn pg_with_v0_installed(
 ) -> Option<(crate::common::TestDb, Arc<scarab_db_postgres::PostgresDb>)> {
-    let tdb = crate::common::fresh_db().await?;
+    let tdb = crate::common::migrated_db().await?;
     let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     for (i, c) in [V0, V1, V2].iter().enumerate() {

@@ -39,7 +39,7 @@ libc = "0.2"
 # stores and step-up enforced. scarab-server is not a workspace dep (it is the
 # composition root), hence the path, as in scarab-workspace-client.
 scarab-server = { path = "../scarab-server" }
-scarab-testkit = { workspace = true }
+scarab-testkit = { workspace = true, features = ["postgres"] }
 # `tests/file_flag.rs` reads the staged upload's bytes back.
 scarab-storage = { workspace = true }
 # `tests/logs.rs` seeds a Run, its attempts and their log index directly.

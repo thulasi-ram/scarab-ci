@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{ConcurrencyPolicy, Db, RunId};
@@ -80,7 +80,7 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 
 #[tokio::test]
 async fn runs_list_filters_by_the_deploy_marker() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
@@ -186,7 +186,7 @@ async fn runs_list_filters_by_the_deploy_marker() {
 /// ref does not supersede it, and its `cancel-in-progress` group queues.
 #[tokio::test]
 async fn a_deploy_run_is_exempt_from_newest_wins_cancel() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));

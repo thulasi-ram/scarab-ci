@@ -12,7 +12,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_identity::{Role, Scope};
 use scarab_plugin::PluginStore;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use crate::step_up_harness::*;
 
 use super::plugins::plugin_installation;
@@ -36,7 +36,7 @@ fn with_endpoint(id: &str, name: &str) -> scarab_plugin::PluginInstallation {
 
 #[tokio::test]
 async fn every_change_of_an_address_asks_for_a_passkey_of_its_own_and_is_recorded() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));

@@ -88,7 +88,9 @@ def union(needs, passes):
         wrong.append(f"the last job needs {sorted(needs)}, and the parts are {parts}")
     for job, need in sorted(needs.items()):
         if need.get("result") != "success":
-            wrong.append(f"{job} ended with `{need.get('result')}`, not `success`")
+            newer = ". A newer run of this workflow on the same commit counts instead, if there is one"
+            why = newer if need.get("result") == "cancelled" else ""
+            wrong.append(f"{job} ended with `{need.get('result')}`, not `success`{why}")
             continue
         part = job.removeprefix("e2e-")
         record = parse_record((need.get("outputs") or {}).get("passes") or "")

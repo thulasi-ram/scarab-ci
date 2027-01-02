@@ -302,7 +302,7 @@ mod decide_gate_reach_records_its_policy_decision {
 
     #[tokio::test]
     async fn postgres() {
-        let Some(tdb) = fresh_db().await else {
+        let Some(tdb) = migrated_db().await else {
             eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
             return;
         };

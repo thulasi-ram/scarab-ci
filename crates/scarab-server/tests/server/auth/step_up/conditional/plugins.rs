@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_webauthn::soft::SoftPasskey;
 
@@ -77,7 +77,7 @@ const STORAGE: &str = "/v1/orgs/acme/plugins/argocd/storage";
 
 impl StorageWorld {
     async fn new() -> Option<Self> {
-        let tdb = fresh_db().await?;
+        let tdb = migrated_db().await?;
         let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
         pg.migrate().await.unwrap();
         use scarab_plugin::PluginStore;
@@ -303,7 +303,7 @@ async fn upgrades() -> Option<Upgrades> {
     use scarab_plugin::PluginStore;
     use scarab_server::test_support::{manifest_sha256, StaticFetcher, ARGOCD_MANIFEST};
 
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let mut installed = plugin_installation();
@@ -521,7 +521,9 @@ async fn moving_a_plugin_to_another_image_repository_needs_a_step_up() {
     use scarab_plugin::PluginStore;
     use scarab_server::test_support::StaticFetcher;
 
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let installed = plugin_installation();

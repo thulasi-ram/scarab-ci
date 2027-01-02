@@ -6,12 +6,12 @@
 //! written only in the state it was decided in, and an uninstall that retires
 //! its name for good, and an upgrade written only over the manifest it was
 //! judged against (migration 0091). Report ingest went with the Deployment record
-//! (ADR-0074). Every test gets its own database (`fresh_db`). Skips cleanly
+//! (ADR-0074). Every test gets its own database (`migrated_db`). Skips cleanly
 //! when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::collections::BTreeMap;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     OAuthAuthorizationCode, OAuthStore, PluginEndpointAddressStore, PluginEndpointTarget, Role,
@@ -25,7 +25,7 @@ use scarab_plugin::{
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };
@@ -1643,7 +1643,7 @@ async fn last_base_urls(pool: &sqlx::PgPool) -> Option<Vec<(String, String, Stri
 /// it.
 #[tokio::test]
 async fn migration_0123_remembers_the_links_bound_before_it_and_its_revert_runs_twice() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

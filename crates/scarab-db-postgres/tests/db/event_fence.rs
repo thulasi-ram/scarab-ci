@@ -5,13 +5,13 @@
 //! Not covered: a prepared transaction (the test Postgres allows none) and a
 //! standby.
 
-use crate::common::{fresh_db, wait_until_blocked, TestDb};
+use crate::common::{migrated_db, wait_until_blocked, TestDb};
 use scarab_db_postgres::event_log::{EventLog, EventLogMark, MarkedRows};
 use scarab_db_postgres::PostgresDb;
 use sqlx::{PgExecutor, PgPool};
 
 async fn world() -> Option<TestDb> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

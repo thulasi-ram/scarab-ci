@@ -4,7 +4,7 @@
 //! `scarab-cloud-identity`. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
     CloudIdentityStore, LibraryLimit,
@@ -38,7 +38,7 @@ fn identity(seed: u8, scope: SecretScope, audience: &str) -> CloudIdentity {
 /// broader scope.
 #[tokio::test]
 async fn a_project_is_matched_ignoring_case_and_the_most_specific_scope_wins() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -102,7 +102,7 @@ async fn a_project_is_matched_ignoring_case_and_the_most_specific_scope_wins() {
 /// Kills: an update by id alone, which removes a limit set a moment before.
 #[tokio::test]
 async fn a_change_that_did_not_see_the_limit_does_not_remove_it() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -135,7 +135,7 @@ async fn a_change_that_did_not_see_the_limit_does_not_remove_it() {
 /// one just removed, or takes them all off for a caller that saw none.
 #[tokio::test]
 async fn targets_are_kept_and_a_change_that_did_not_see_them_is_refused() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

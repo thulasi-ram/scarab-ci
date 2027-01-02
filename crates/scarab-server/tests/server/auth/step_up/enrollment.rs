@@ -309,7 +309,7 @@ async fn the_fresh_login_link_never_sends_a_non_default_user_to_the_default_prov
 /// account logs in again through Okta.
 #[tokio::test]
 async fn the_fresh_login_link_follows_the_principals_pinned_identity() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

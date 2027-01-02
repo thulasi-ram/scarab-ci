@@ -3,7 +3,7 @@
 //! revoke is a tombstone imports cannot resurrect, and role resolution
 //! applies Org→Project inheritance. Skips without `SCARAB_TEST_DATABASE_URL`.
 
-use crate::common::{blocked_count, fresh_db};
+use crate::common::{blocked_count, migrated_db};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     Binding, BindingOrigin, RbacStore, Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope,
@@ -27,7 +27,7 @@ fn binding(subject: &str, scope: Scope, role: Role) -> Binding {
 
 #[tokio::test]
 async fn scoped_roles_inherit_and_origins_respect_authority() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -158,7 +158,7 @@ async fn scoped_roles_inherit_and_origins_respect_authority() {
 /// provider's import rows, other scopes, and native rows are untouched.
 #[tokio::test]
 async fn import_seeds_prune_only_what_this_provider_seeded_here() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -246,7 +246,7 @@ async fn import_seeds_prune_only_what_this_provider_seeded_here() {
 /// ANYWHERE: every Org and Project counts, a tombstone grants nothing.
 #[tokio::test]
 async fn max_role_is_the_highest_live_role_in_any_scope() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -289,7 +289,7 @@ async fn max_role_is_the_highest_live_role_in_any_scope() {
 /// would go through.
 #[tokio::test]
 async fn two_owners_revoked_at_once_leave_one() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -364,7 +364,7 @@ async fn two_owners_revoked_at_once_leave_one() {
 /// count before they have.
 #[tokio::test]
 async fn an_owner_nobody_can_sign_in_as_is_not_another_owner() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

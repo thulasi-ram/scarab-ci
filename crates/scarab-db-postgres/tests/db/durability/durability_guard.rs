@@ -17,7 +17,7 @@
 //! gated in `scarab-executor-k8s/tests/cluster/`. Skips cleanly when
 //! SCARAB_TEST_DATABASE_URL is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
@@ -94,7 +94,7 @@ async fn attempts(db: &PostgresDb) -> Vec<scarab_engine::Attempt> {
 /// fence — auto-retry, no assertion, each fence launched exactly once.
 #[tokio::test]
 async fn crash_between_never_started_failure_and_retry_resumes_on_a_new_fence() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -155,7 +155,7 @@ async fn crash_between_never_started_failure_and_retry_resumes_on_a_new_fence() 
 /// code verdict, and the authored `retry:` re-runs it on a new fence.
 #[tokio::test]
 async fn readoption_after_crash_then_assertion_gated_retry() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -208,7 +208,7 @@ async fn readoption_after_crash_then_assertion_gated_retry() {
 /// (no verdict was ever obtained).
 #[tokio::test]
 async fn pod_lost_during_outage_dead_letters_without_the_assertion() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -248,7 +248,7 @@ async fn pod_lost_during_outage_dead_letters_without_the_assertion() {
 /// retry runs on a NEW fence (the zombie of a1 stays fenced off).
 #[tokio::test]
 async fn pod_lost_during_outage_retries_on_a_new_fence_with_the_assertion() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -286,7 +286,7 @@ async fn pod_lost_during_outage_retries_on_a_new_fence_with_the_assertion() {
 /// dead-letters with diagnostics; a code verdict fails.
 #[tokio::test]
 async fn infra_exhaustion_dead_letters_but_code_verdict_fails() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -357,7 +357,7 @@ async fn infra_exhaustion_dead_letters_but_code_verdict_fails() {
 /// process settles the still-running attempt as Timeout → Failed (a verdict).
 #[tokio::test]
 async fn timeout_backstop_settles_across_a_crash() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

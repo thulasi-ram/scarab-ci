@@ -20,8 +20,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
 use crate::common::governance::seed_project_overlay;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::Db;
 use scarab_project::{
@@ -133,7 +133,9 @@ fn clear_cell(key: &str, environment: Option<&str>) -> Request<Body> {
 
 #[tokio::test]
 async fn an_environment_override_wins_while_the_others_inherit_the_repo_default() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let h = harness(
         Arc::new(PostgresDb::with_pool(tdb.pool.clone())),
         &["staging", "prod"],
@@ -200,7 +202,9 @@ async fn an_environment_override_wins_while_the_others_inherit_the_repo_default(
 
 #[tokio::test]
 async fn a_cell_names_the_scope_it_would_override() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let h = harness(Arc::new(PostgresDb::with_pool(tdb.pool.clone())), &["prod"]).await;
 
     // ORG_WIDE lives above the repo; REPO_ONLY at the repo.
@@ -245,7 +249,9 @@ async fn a_cell_names_the_scope_it_would_override() {
 
 #[tokio::test]
 async fn silencing_annotates_an_empty_cell_and_never_masks_a_value() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let h = harness(
         Arc::new(PostgresDb::with_pool(tdb.pool.clone())),
         &["staging", "prod"],
@@ -341,7 +347,9 @@ async fn silencing_annotates_an_empty_cell_and_never_masks_a_value() {
 
 #[tokio::test]
 async fn the_repo_default_column_can_be_silenced_too() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let h = harness(Arc::new(PostgresDb::with_pool(tdb.pool.clone())), &["prod"]).await;
 
     // No `environment` in the body addresses the repo-default column.
@@ -374,7 +382,9 @@ async fn the_repo_default_column_can_be_silenced_too() {
 /// repositories that set their own in front of it.
 #[tokio::test]
 async fn the_org_value_for_an_environment_sits_between_the_repo_and_its_environment() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     for name in ["staging", "prod"] {
@@ -519,7 +529,9 @@ async fn the_org_value_for_an_environment_sits_between_the_repo_and_its_environm
 /// resolve the org's values for an Environment they cannot deploy into.
 #[tokio::test]
 async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidden() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     seed_project_overlay(&pg, ORG, REPO, "prod", Default::default()).await;
@@ -612,7 +624,9 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
 #[tokio::test]
 async fn a_marker_that_changes_nothing_leaves_no_event() {
     use scarab_identity::{OrgSecurityEventLog, SecurityEventFilter};
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     let h = harness(pg.clone(), &["prod"]).await;
     let uri = format!("/v1/repos/{ORG}/{REPO}/secrets/matrix/silenced");
@@ -666,7 +680,9 @@ async fn a_marker_that_changes_nothing_leaves_no_event() {
 /// written.
 #[tokio::test]
 async fn a_marker_under_another_spelling_of_the_project_counts() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     let h = harness(pg.clone(), &["prod"]).await;
     pg.silence(ORG, "WEB", Some("prod"), "TOKEN").await.unwrap();

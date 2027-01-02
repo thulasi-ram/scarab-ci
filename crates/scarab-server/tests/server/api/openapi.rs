@@ -112,6 +112,19 @@ fn openapi_document_has_org_environments() {
     }
 }
 
+/// What the CI job `openapi-drift` checks, where a route or a DTO changes and
+/// not a push later.
+#[test]
+fn the_committed_openapi_json_is_the_generated_one() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi.json");
+    let committed = std::fs::read_to_string(path).expect("read openapi.json");
+    assert!(
+        committed == scarab_server::openapi_json(),
+        "openapi.json is stale; write it again and commit it: \
+         cargo run -p scarab-server -- --emit-openapi openapi.json"
+    );
+}
+
 #[test]
 fn cli_emits_openapi_json_file() {
     let dir = std::env::temp_dir().join(format!("scarab-openapi-{}", std::process::id()));

@@ -4,7 +4,7 @@
 //! control-plane restart, and a new commit auto-cancels the older run. Skips
 //! cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -66,7 +66,7 @@ async fn status(db: &PostgresDb, id: &str) -> RunStatus {
 /// control-plane restart) resumes the first, and only then does the second run.
 #[tokio::test]
 async fn prod_group_serializes_with_gate_resume_across_restart() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -161,7 +161,7 @@ async fn prod_group_serializes_with_gate_resume_across_restart() {
 /// A newer commit on the same ref auto-cancels the older in-flight run.
 #[tokio::test]
 async fn new_commit_auto_cancels_older_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

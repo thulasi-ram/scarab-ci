@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{Db, RunId, StepId, StepRun};
 use scarab_executor_k8s::{build_pod, DEFAULT_STEP_TIMEOUT_SECS};
@@ -25,7 +25,7 @@ fn scope() -> SecretScope {
 
 #[tokio::test]
 async fn secret_used_not_logged_and_build_produces_digest() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

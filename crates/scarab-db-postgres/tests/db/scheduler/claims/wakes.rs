@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::{
@@ -334,7 +334,7 @@ async fn a_settling_step_does_not_time_out(db: Arc<dyn Db>) {
 }
 
 async fn pg() -> Option<(Arc<dyn Db>, crate::common::TestDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     Some((Arc::new(db), tdb))

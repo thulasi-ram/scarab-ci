@@ -4,7 +4,7 @@
 //! cancel request drives a run to a durable terminal state. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -78,7 +78,7 @@ async fn seed_run(db: &PostgresDb, id: &str, group: &str, policy: ConcurrencyPol
 /// the first holds the slot, and only starts once the first has settled.
 #[tokio::test]
 async fn queue_group_serializes_runs() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -123,7 +123,7 @@ async fn queue_group_serializes_runs() {
 /// the slot; the newer run then proceeds.
 #[tokio::test]
 async fn cancel_in_progress_group_cancels_the_older() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -165,7 +165,7 @@ async fn cancel_in_progress_group_cancels_the_older() {
 /// must not cut it off. B waits instead.
 #[tokio::test]
 async fn cancel_in_progress_never_cancels_a_holder_that_queues() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -192,7 +192,7 @@ async fn cancel_in_progress_never_cancels_a_holder_that_queues() {
 /// nothing, though both hold `cancel-in-progress`.
 #[tokio::test]
 async fn a_rerun_of_a_run_that_never_started_queues_and_cancels_nothing() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -234,7 +234,7 @@ async fn a_rerun_of_a_run_that_never_started_queues_and_cancels_nothing() {
 /// (git-bug f22056d).
 #[tokio::test]
 async fn an_auto_cancel_tears_the_holder_down_until_it_is_gone() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -303,7 +303,7 @@ async fn an_auto_cancel_tears_the_holder_down_until_it_is_gone() {
 /// state — no half-cancelled limbo.
 #[tokio::test]
 async fn cancel_run_reaches_terminal() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

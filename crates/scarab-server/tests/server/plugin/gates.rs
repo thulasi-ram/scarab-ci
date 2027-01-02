@@ -17,7 +17,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use crate::step_up_harness::{harness_off, owner, real_sealer};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
@@ -184,7 +184,7 @@ async fn world(
     libs: Option<Arc<InMemoryLibraries>>,
     with_result: bool,
 ) -> Option<World> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };
@@ -1039,7 +1039,7 @@ steps:
     with: { app: "${{ inputs.notes }}", image: x }
     gate: { expires_after: 600 }
 "#;
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1113,7 +1113,7 @@ steps:
 /// a gate that waits with no word of why the plugin does not get it.
 #[tokio::test]
 async fn a_plugin_gets_a_secret_input_and_people_see_its_name() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

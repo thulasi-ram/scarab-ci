@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -155,7 +155,7 @@ async fn verdicts(
 
 #[tokio::test]
 async fn rejecting_a_waiting_manual_gate_fails_it_with_the_reason_and_fails_the_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -225,7 +225,7 @@ async fn rejecting_a_waiting_manual_gate_fails_it_with_the_reason_and_fails_the_
 
 #[tokio::test]
 async fn a_reject_needs_a_reason_a_gate_and_a_reached_wait() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -284,7 +284,7 @@ async fn a_reject_needs_a_reason_a_gate_and_a_reached_wait() {
 
 #[tokio::test]
 async fn retrying_a_rejected_gate_opens_a_fresh_wait_with_no_approvals() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -347,7 +347,7 @@ async fn retrying_a_rejected_gate_opens_a_fresh_wait_with_no_approvals() {
 /// Kills: a stale page's click deciding the wait a retry opened since.
 #[tokio::test]
 async fn a_decision_about_a_closed_wait_does_not_move_the_open_one() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -421,7 +421,7 @@ async fn a_decision_about_a_closed_wait_does_not_move_the_open_one() {
 /// verdict naming an old wait that a released gate accepts.
 #[tokio::test]
 async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -514,7 +514,7 @@ async fn an_external_verdict_naming_a_closed_wait_does_not_move_the_open_one() {
 
 #[tokio::test]
 async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -615,7 +615,7 @@ async fn get_json(app: &axum::Router, uri: &str) -> serde_json::Value {
 /// A body naming `passed` and the wait releases it.
 #[tokio::test]
 async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_waits() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

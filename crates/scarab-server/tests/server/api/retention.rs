@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{fresh_db, fresh_pg};
+use crate::common::{fresh_pg, migrated_db};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::stores::*;
@@ -61,7 +61,7 @@ async fn seed_run_with_log(
 
 #[tokio::test]
 async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -251,7 +251,7 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
 /// and calls a Run free that still has logs.
 #[tokio::test]
 async fn logs_and_artifacts_go_by_the_runs_profile() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -589,7 +589,7 @@ async fn seed_run_with_workspace(
 
 #[tokio::test]
 async fn cas_gc_sweeps_only_unreachable_aged_objects() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -744,7 +744,7 @@ async fn cas_gc_skips_a_dangling_root_instead_of_aborting() {
     // object store was switched and the old blobs were wiped) must not wedge GC
     // forever: the mark walk skips the dangling root and the pass still
     // completes, sweeping / keeping everything else correctly.
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -860,7 +860,7 @@ use scarab_server::retention::CasSnapshots;
 /// doing the work.
 #[tokio::test]
 async fn a_pinned_run_survives_a_sweep_that_would_otherwise_collect_it() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1109,7 +1109,7 @@ async fn seed_chain(db: &PostgresDb, cas: &Arc<dyn Cas>, run: &RunId) -> Vec<Str
 /// steps and where the run restarts from, resolved BEFORE anything is re-armed.
 #[tokio::test]
 async fn an_expired_input_widens_a_rerun_back_to_clone_instead_of_failing() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1300,7 +1300,7 @@ async fn an_expired_input_widens_a_rerun_back_to_clone_instead_of_failing() {
 /// waste ADR-0027's cascade rules exist to avoid.
 #[tokio::test]
 async fn a_rerun_with_live_inputs_stays_narrow() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1352,7 +1352,7 @@ async fn the_retention_promise_is_keyed_on_updated_at_not_created_at() {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt; // oneshot
 
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1512,7 +1512,7 @@ async fn the_retention_promise_is_keyed_on_updated_at_not_created_at() {
 async fn a_delivery_past_the_period_is_pruned_with_every_outcome() {
     use scarab_forge::{ForgeConnectionStore, ForgeKind};
     use scarab_server::retention::sweep_webhook_deliveries;
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

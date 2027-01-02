@@ -225,7 +225,7 @@ async fn redteam_api_creates_racing_at_the_cap() {
 /// Postgres: two updates and an update racing a delete, at one version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn redteam_api_postgres_compare_and_set_under_a_race() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

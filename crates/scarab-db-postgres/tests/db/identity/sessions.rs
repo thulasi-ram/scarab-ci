@@ -3,7 +3,7 @@
 //! revokes, and expiry is data the caller judges via `Session::is_valid`.
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, migrated_db};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_identity::{csrf_hash, session_id_hash, Principal, Role, Session, SessionStore};
 use sqlx::{PgPool, Row};
@@ -31,7 +31,7 @@ fn now_ms() -> i64 {
 
 #[tokio::test]
 async fn session_lifecycle_put_get_refresh_delete() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -84,7 +84,7 @@ async fn session_lifecycle_put_get_refresh_delete() {
 /// that goes over its batch.
 #[tokio::test]
 async fn the_sweep_deletes_the_expired_sessions_a_batch_at_a_time() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -121,7 +121,7 @@ async fn the_sweep_deletes_the_expired_sessions_a_batch_at_a_time() {
 /// INSERT, which never names the new columns) reads back as never fresh.
 #[tokio::test]
 async fn a_pre_upgrade_session_row_reads_as_never_fresh() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -162,7 +162,7 @@ async fn raw_rows(pool: &PgPool) -> Vec<(String, String)> {
 /// session id finds nothing.
 #[tokio::test]
 async fn the_session_table_holds_no_id_or_csrf_token_in_clear() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

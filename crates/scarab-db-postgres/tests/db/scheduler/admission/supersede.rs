@@ -3,7 +3,7 @@
 //! leave only the newer active; deploy pipelines (no supersede key) opt out and
 //! both stay active. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, RunStatus, Scheduler, StepId, StepSpec, Timestamp};
@@ -75,7 +75,7 @@ async fn seed_run(db: &PostgresDb, id: &str, created: i64, key: Option<&str>) ->
 /// newer stays active.
 #[tokio::test]
 async fn newer_run_supersedes_older_on_same_ref() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -116,7 +116,7 @@ async fn newer_run_supersedes_older_on_same_ref() {
 /// A push to a *different* ref does not supersede — different key.
 #[tokio::test]
 async fn different_refs_do_not_supersede() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -149,7 +149,7 @@ async fn different_refs_do_not_supersede() {
 /// two on the same ref both stay active.
 #[tokio::test]
 async fn deploy_pipelines_opt_out_of_auto_cancel() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
