@@ -68,6 +68,8 @@ trials="${SCARAB_RESTORE_TRIALS:-}"
 
 umask 077
 mkdir -p "$state"
+# A killed run leaves its directory, with the release's values and a token in it.
+rm -rf "$state"/restore.*
 work="$(mktemp -d "$state/restore.XXXXXX")"
 
 pg() { kc exec -n "$ns" deploy/scarab-postgres -- "$@"; }
@@ -128,6 +130,12 @@ cleanup() {
     ( kc logs -n "$copy" deploy/"$copy" --tail=100 >&2 ) || true
     ( kc get pods -n "$copy" >&2 ) || true
   fi
+  # A Run that still runs or waits refuses the next mode switch.
+  if [ -f "$work/runs" ]; then
+    while read -r run; do
+      curl -s -m 10 -o /dev/null -X POST "$source_url/v1/runs/$run/cancel" || true
+    done < "$work/runs"
+  fi
   step "removing the release scarab-restore, its namespaces, its database and its bucket"
   if ! ( put_away ); then
     echo "FAIL: not everything was removed; the next \`just test e2e restore\` does it first" >&2
@@ -168,6 +176,9 @@ step "removing what an earlier run left"
 step "Runs, a secret, a role, a token and a session in the e2e release"
 part before_the_dump "$source_url" scarab_e2e "$source_steps"
 export_settings "$source_url" "$work/settings-before.yaml"
+# What the test just set, so that two empty exports are no match.
+grep -qF 'for `just test e2e restore`' "$work/settings-before.yaml" \
+  || die "\`scarab config export\` does not have the Environment that was just made"
 
 # --- 2. the backup: the database, then the bucket --------------------------------
 step "pg_dump"
@@ -280,19 +291,21 @@ install_values() {
 unreadable() {
   curl -sf -m 10 "$copy_url/metrics" | awk '$1 == "scarab_secrets_rows_under_nonactive_key" { print $2 }'
 }
-# verified: wait for the newest `depot verify` Pod, print what it says, and set
-# verify_code.
+# verified: wait for the `depot verify` Job of the values just installed, keep
+# what it says in $work/verify, print the end of it, and set verify_code.
 verified() {
-  local pod=""
+  local job pod=""
+  job="$(hc get manifest "$copy" -n "$copy" | sed -n "s/^  name: \($copy-depot-verify-[0-9a-f]*\)\$/\1/p")"
+  [ -n "$job" ] || die "the copy has no \`depot verify\` Job"
   for _ in $(seq 1 300); do
-    pod="$(kc get pods -n "$copy" -l app.kubernetes.io/name=scarab-depot-verify \
-      --sort-by=.metadata.creationTimestamp -o name | tail -n 1)"
+    pod="$(kc get pods -n "$copy" -l "batch.kubernetes.io/job-name=$job" -o name)"
     verify_code="$([ -z "$pod" ] || kc get -n "$copy" "$pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}' || true)"
     [ -z "$verify_code" ] || break
     sleep 2
   done
   [ -n "$verify_code" ] || die "\`depot verify\` did not end in 10 minutes"
-  kc logs -n "$copy" "$pod" --tail=20 | sed 's/^/    /'
+  kc logs -n "$copy" "$pod" --tail=-1 > "$work/verify"
+  tail -n 20 "$work/verify" | sed 's/^/    /'
 }
 reach() { # $1 namespace, $2 deployment, $3 address, $4 port
   # shellcheck disable=SC2016 # bash in the Pod expands them
@@ -310,7 +323,8 @@ proved 6 "with another master key the server starts all the same, and scarab_sec
 # What keeps the copy from the forges, and that the same address answers otherwise.
 [ "$(reach "$ns" "$release" "$forge_ip" 3000)" = REACHED ] || die "Forgejo does not answer, so the isolation cannot be proved"
 [ "$(reach "$copy" "$copy" "$postgres_ip" 5432)" = REACHED ] || die "the copy does not reach Postgres"
-[ "$(reach "$copy" "$copy" "$forge_ip" 3000)" = UNREACHED ] || die "the copy reaches the Forgejo of the e2e release"
+[ "$(reach "$copy" "$copy" "$forge_ip" 3000)" = UNREACHED ] \
+  || die "the copy reaches the Forgejo of the e2e release: the cluster's network plugin does not apply the NetworkPolicy no-forge"
 
 # --- 3b. the checks of the page -----------------------------------------------------------
 step "b. role api, login on, the right master key"
@@ -327,9 +341,10 @@ proved 2 "with the database dumped first and the bucket copied second, \`depot v
 part the_copy_holds_what_the_dump_held "$copy_url" scarab_restore scarab-restore-steps
 pods="$(kc get pods -n scarab-restore-steps -o name)"
 [ -z "$pods" ] || die "a Step started in role api: $pods"
-proved 3 "in role api no Run moves and no Step Pod starts (watched for 60 seconds)"
+proved 3 "in role api the Runs of the dump stand still, a new Run waits and gets no Attempt, and no Step Pod starts (watched for 60 seconds)"
+proved 3 "a Run cancelled in role api has ended at once"
 proved 7 "the Depot starts on an empty volume, and the log, the artifact and the workspace file of an old Run have the same bytes as before"
-proved 8 "a token, a session and a role that were ended after the dump work again, and a token revoked once more is refused"
+proved 8 "a token, a session and a role that were ended after the dump work again; the token reads nothing once the role is taken away in the copy, and is refused once it is revoked there"
 step "scarab-server admin repair list"
 kc exec -n "$copy" deploy/"$copy" -- /opt/scarab/bin/scarab-server admin repair list
 
@@ -340,6 +355,7 @@ export_settings "$copy_url" "$work/settings-after.yaml"
 diff "$work/settings-before.yaml" "$work/settings-after.yaml" || die "\`scarab config export\` is not what it was before the dump"
 proved 14 "\`scarab config export\` gives the same bytes before the dump and after the restore"
 part the_copy_goes_on "$copy_url" scarab_restore scarab-restore-steps
+proved 3 "in role converged the Run that waited goes on, and the cancelled one does not"
 proved 4 "a Step that ran at the dump is retried when its Step has a \`retry:\`, and fails when it has none (the times are above)"
 proved 5 "a Gate that waited at the dump can be approved, and its Run ends"
 proved 7 "a Step rerun after the restore reads the stored secret and the workspace of a Step from before the dump"
@@ -355,6 +371,8 @@ mc_pod "mc rm 'local/scarab-restore/$pack'"
 V_ROLE=converged V_LOGIN=0 V_VERIFY=49 start
 verified
 [ "$verify_code" = 1 ] || die "a pack is gone and \`depot verify\` ended with $verify_code, not 1"
-proved 2 "when a pack is missing from the bucket, \`depot verify\` ends with 1"
+grep -qF "BAD PACK $pack: missing from the bucket" "$work/verify" \
+  || die "\`depot verify\` ended with 1 and does not name the pack $pack"
+proved 2 "when a pack is missing from the bucket, \`depot verify\` ends with 1 and names the pack"
 if [ -n "$trials" ]; then trials; fi
 step "done"

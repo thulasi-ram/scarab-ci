@@ -119,6 +119,10 @@ struct Kept {
     gated: String,
     /// The Run started after the dump.
     later: Option<String>,
+    /// Started in the copy while it schedules nothing: one that is to go on,
+    /// and one cancelled there.
+    waits: Option<String>,
+    cancelled: Option<String>,
 }
 
 fn dir() -> PathBuf {
@@ -247,7 +251,65 @@ async fn dispatch(http: &reqwest::Client, org: &str, repo: &str, pipeline: &str)
     let path = format!("/v1/repos/{org}/{repo}/dispatch");
     let body = json!({ "ref": "main", "pipeline": pipeline });
     let run = call(http, Method::POST, &path, Some(body)).await;
-    run["id"].as_str().expect("a Run's id").to_string()
+    let run = run["id"].as_str().expect("a Run's id").to_string();
+    // The clean-up of restore.sh cancels what is in this file, also when the
+    // pass stops before `kept.json` is written.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir().join("runs"))
+        .and_then(|mut file| writeln!(file, "{run}"))
+        .expect("note the Run");
+    run
+}
+
+/// A person who signs in as `restore:{name}`: their id and handle.
+async fn person(db: &PostgresDb, name: &str) -> (String, String) {
+    let identity = ProviderIdentity {
+        provider: "restore".into(),
+        external_id: name.into(),
+        handle: name.into(),
+        email: None,
+        email_verified: false,
+        display_name: None,
+    };
+    let handle = format!("restore:{name}");
+    let person = db
+        .sign_in(&identity, &handle, Placeholder::Never, now_ms())
+        .await
+        .expect("the person");
+    (person.id, handle)
+}
+
+/// A session of that person, as `scarab login` gets one: its id.
+async fn session(db: &PostgresDb, (id, handle): (String, String), roles: Vec<Role>) -> String {
+    let session = Session {
+        id: random_hex() + &random_hex(),
+        principal: Principal {
+            subject: id,
+            handle,
+            display_name: None,
+            roles,
+        },
+        expires_at: now_ms() + HOUR_MS,
+        csrf_hash: String::new(),
+        created_at: now_ms(),
+        login_kind: LoginKind::Api,
+    };
+    SessionStore::put(db, &session, None)
+        .await
+        .expect("store the session");
+    session.id
+}
+
+/// A Run of one short Step.
+async fn hello(http: &reqwest::Client) -> String {
+    let step = json!({
+        "id": "hello", "image": "busybox:1.36", "security": { "run_as_user": 65532 },
+        "command": ["sh", "-c", "true"],
+    });
+    create_inline_run(http, &base_url(), json!([step])).await
 }
 
 async fn succeeds(http: &reqwest::Client, run: &str) {
@@ -312,44 +374,15 @@ async fn before_the_dump() {
     // The person has a role, a token and a session, all three to be ended
     // after the dump.
     let db = db().await;
-    let who = format!("restore-{}", random_hex());
-    let identity = ProviderIdentity {
-        provider: "restore".into(),
-        external_id: who.clone(),
-        handle: who.clone(),
-        email: None,
-        email_verified: false,
-        display_name: None,
-    };
-    let handle = format!("restore:{who}");
-    let person = db
-        .sign_in(&identity, &handle, Placeholder::Never, now_ms())
-        .await
-        .expect("the person")
-        .id;
+    let someone = self::person(&db, &format!("restore-{}", random_hex())).await;
+    let person = someone.0.clone();
     change_role(&db, &person, &org, Some(Role::Admin)).await;
     let (token, plain) = (api_token(&person, &org, Role::Admin, "restore"), secret());
     ApiTokenStore::put(&db, &token, &token.stored_hash(&plain))
         .await
         .expect("store the token");
     write("token", &plain);
-    let session = Session {
-        id: random_hex() + &random_hex(),
-        principal: Principal {
-            subject: person.clone(),
-            handle,
-            display_name: None,
-            roles: vec![],
-        },
-        expires_at: now_ms() + HOUR_MS,
-        csrf_hash: String::new(),
-        created_at: now_ms(),
-        login_kind: LoginKind::Api,
-    };
-    SessionStore::put(&db, &session, None)
-        .await
-        .expect("store the session");
-    write("session", &session.id);
+    write("session", &session(&db, someone, vec![]).await);
 
     // Last, so that they still run at the dump.
     let retries = dispatch(&http, &org, &repo, "retries").await;
@@ -376,6 +409,8 @@ async fn before_the_dump() {
         no_retry,
         gated,
         later: None,
+        waits: None,
+        cancelled: None,
     }
     .store();
 }
@@ -436,7 +471,7 @@ async fn nothing_moved(http: &reqwest::Client, kept: &Kept) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a part of `just test e2e restore`"]
 async fn the_copy_holds_what_the_dump_held() {
-    let kept = Kept::load();
+    let mut kept = Kept::load();
     let (nobody, _) = get(&client(), "/v1/me").await;
     assert_eq!(
         nobody,
@@ -463,21 +498,44 @@ async fn the_copy_holds_what_the_dump_held() {
     let (status, _) = get(&http, &format!("/v1/runs/{later}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the Run after the dump");
 
+    // What an owner starts and cancels here. `restore:nobody` is in the
+    // copy's `scarab.oauth.owners`, and an inline Run needs no forge.
+    let db = db().await;
+    let owner = person(&db, "nobody").await;
+    let owner = as_holder_of(&self::session(&db, owner, vec![Role::Owner]).await);
+    let (waits, cancelled) = (hello(&owner).await, hello(&owner).await);
+    let cancel = format!("/v1/runs/{cancelled}/cancel");
+    call(&owner, Method::POST, &cancel, None).await;
+
     // Twice as long as a scheduler's claim lasts.
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
         nothing_moved(&http, &kept).await;
+        let now = run_status(&owner, &base_url(), &waits).await;
+        assert!(!is_terminal(&now.status), "{now:?}");
+        assert_eq!(now.step("hello").attempts, 0, "{now:?}");
+        let now = run_status(&owner, &base_url(), &cancelled).await;
+        assert_eq!(now.status, "cancelled", "{now:?}");
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+    (kept.waits, kept.cancelled) = (Some(waits), Some(cancelled));
+    kept.store();
 
-    // Revoked again, as the guide says. An admin does it in the browser, with
-    // a passkey.
+    // That the reads above rested on the role: without it the token reads
+    // nothing. Then the token is revoked, as the guide says.
+    let (path, _) = kept.left.first_key_value().expect("something to read");
+    change_role(&db, &kept.person, &kept.org, None).await;
+    let (status, _) = get(&http, path).await;
     assert!(
-        ApiTokenStore::revoke(&db().await, &kept.token, now_ms(), None)
-            .await
-            .expect("revoke the token in the copy")
+        status.is_client_error(),
+        "{path} without the role: {status}"
     );
-    assert_eq!(get(&http, "/v1/me").await.0, StatusCode::UNAUTHORIZED);
+    change_role(&db, &kept.person, &kept.org, Some(Role::Admin)).await;
+    assert_eq!(get(&http, path).await.0, StatusCode::OK, "{path}");
+    assert!(ApiTokenStore::revoke(&db, &kept.token, now_ms(), None)
+        .await
+        .expect("revoke the token in the copy"));
+    assert_eq!(get(&http, path).await.0, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -534,10 +592,13 @@ async fn the_copy_goes_on() {
     let log = String::from_utf8_lossy(&log);
     assert!(log.contains(&kept.used), "the Rerun's log: {log}");
 
-    let step = json!({
-        "id": "hello", "image": "busybox:1.36", "security": { "run_as_user": 65532 },
-        "command": ["sh", "-c", "true"],
-    });
-    let new = create_inline_run(&http, &base, json!([step])).await;
+    // What was started and cancelled before the copy scheduled anything.
+    succeeds(&http, kept.waits.as_ref().expect("the waiting Run")).await;
+    let cancelled = kept.cancelled.as_ref().expect("the cancelled Run");
+    let cancelled = run_status(&http, &base, cancelled).await;
+    assert_eq!(cancelled.status, "cancelled", "{cancelled:?}");
+    assert_eq!(cancelled.step("hello").attempts, 0, "{cancelled:?}");
+
+    let new = hello(&http).await;
     succeeds(&http, &new).await;
 }

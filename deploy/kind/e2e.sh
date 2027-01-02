@@ -97,13 +97,10 @@ trap 'exit 143' TERM
 # digest (deploy/kind/plugins/argocd.env). Set for the whole run, so the pass
 # needs no second helm upgrade, which would roll the Pods under the other
 # passes' port-forwards.
-# Depot expiry only reports: the restore pass dumps the database and then copies
-# the bucket, and no pack may go in between.
 mkdir -p "$here/.state"
 plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
-{"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]},
- "retention": {"depotExpiry": "report"}}
+{"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
 EOF
 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
