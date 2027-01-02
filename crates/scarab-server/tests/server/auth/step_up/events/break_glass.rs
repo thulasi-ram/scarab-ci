@@ -775,10 +775,11 @@ async fn end_access_ends_what_a_running_server_mints_meanwhile() {
 
     // The command stops at this row, with its lock on the tables held.
     let mut row = tdb.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM sessions WHERE id = 's1' FOR UPDATE")
-        .execute(&mut *row)
+    let held = sqlx::query("SELECT 1 FROM sessions FOR UPDATE")
+        .fetch_all(&mut *row)
         .await
         .unwrap();
+    assert_eq!(held.len(), 1, "the command has a row to wait for");
     put("held").await.unwrap();
     let mut storing = tdb.pool.begin().await.unwrap();
     sqlx::query(
