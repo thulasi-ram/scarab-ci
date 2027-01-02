@@ -168,7 +168,7 @@ pub(crate) async fn refuse_removed(
 /// other change is writing. An advisory lock, because a first grant is a new
 /// row that no row lock covers. Imports do not take it: they write only
 /// `import` rows, which never hold Owner.
-async fn lock_org_roles(
+pub(crate) async fn lock_org_roles(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
 ) -> Result<(), scarab_identity::IdentityError> {

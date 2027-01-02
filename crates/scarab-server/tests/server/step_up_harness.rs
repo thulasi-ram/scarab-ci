@@ -102,23 +102,28 @@ pub fn scoped(subject: &str) -> Principal {
 /// A login provider `default` whose install-wide owners are `owners` (never
 /// called: only its owners rules are consulted).
 pub fn provider_with_owners(owners: &[&str]) -> Arc<scarab_server::oauth::OAuthAuthenticator> {
-    Arc::new(scarab_server::oauth::OAuthAuthenticator::new(
-        scarab_server::config::OAuthConfig {
-            client_id: "cid".into(),
-            client_secret: "sekret".into(),
-            authorize_url: "http://127.0.0.1:9/authorize".into(),
-            token_url: "http://127.0.0.1:9/token".into(),
-            userinfo_url: "http://127.0.0.1:9/user".into(),
-            oidc_issuer: None,
-            scopes: String::new(),
-            owners: owners.iter().map(|o| o.to_string()).collect(),
-            provider_id: "default".into(),
-            unqualified_ids: true,
-            name: "default".into(),
-            forge_url: None,
-            login: true,
-        },
-    ))
+    Arc::new(scarab_server::oauth::OAuthAuthenticator::new(oauth_config(
+        owners,
+    )))
+}
+
+/// The login provider `default`, on no forge.
+pub fn oauth_config(owners: &[&str]) -> scarab_server::config::OAuthConfig {
+    scarab_server::config::OAuthConfig {
+        client_id: "cid".into(),
+        client_secret: "sekret".into(),
+        authorize_url: "http://127.0.0.1:9/authorize".into(),
+        token_url: "http://127.0.0.1:9/token".into(),
+        userinfo_url: "http://127.0.0.1:9/user".into(),
+        oidc_issuer: None,
+        scopes: String::new(),
+        owners: owners.iter().map(|o| o.to_string()).collect(),
+        provider_id: "default".into(),
+        unqualified_ids: true,
+        name: "default".into(),
+        forge_url: None,
+        login: true,
+    }
 }
 
 /// An enforcing harness. `extra` adjusts the state before step-up is wired.

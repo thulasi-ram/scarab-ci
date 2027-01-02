@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  lastConnectionNotes,
+  uncheckedRolesNote,
   accountLabel,
   connectionChips,
   connectionHost,
@@ -194,5 +196,35 @@ describe("connections waiting for an organization", () => {
       "Scarab could not prove this account owns an organization of the same name, so it serves none until you choose.",
     );
     expect(waitingIntro(2)).toMatch(/^Scarab could not prove these accounts own organizations/);
+  });
+});
+
+describe("roles the forge gave", () => {
+  const roles = { people: 3, admins_kept: 0, only_connection: "one" };
+
+  // Kills: a dialog that takes access away without the number, or that warns
+  // about a connection another one stands beside.
+  it("says how many people lose a role with the last connection only", () => {
+    expect(lastConnectionNotes("acme", "one", roles)[0]).toContain("3 people lose the roles the forge gave them");
+    expect(lastConnectionNotes("acme", "one", { ...roles, people: 1 })[0]).toContain("1 person loses");
+    expect(lastConnectionNotes("acme", "one", { ...roles, only_connection: null })).toEqual([]);
+    expect(lastConnectionNotes("acme", "one", { ...roles, people: 0 })).toEqual([]);
+  });
+
+  it("says that an org's only admins stay", () => {
+    const notes = lastConnectionNotes("acme", "one", { ...roles, people: 0, admins_kept: 1 });
+    expect(notes).toEqual([
+      "1 admin keeps a role the forge gave, because nobody was made an admin of acme by hand.",
+    ]);
+  });
+
+  // Kills: a time made up for an org whose connection went before it was kept.
+  it("warns that nobody checks, and since when only if that is known", () => {
+    const at = (ms: number) => `t${ms}`;
+    const note = (since: number | null) =>
+      uncheckedRolesNote({ ...roles, unchecked: { people: 2, reason: "no_connection", since } }, at);
+    expect(note(7)).toContain("2 people with a role from the forge are still there: no connection serves this org, since t7.");
+    expect(note(null)).toContain("no connection serves this org. Somebody");
+    expect(uncheckedRolesNote({ ...roles, unchecked: null }, at)).toBeNull();
   });
 });

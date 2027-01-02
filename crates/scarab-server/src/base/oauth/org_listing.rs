@@ -40,6 +40,11 @@
 //! [`ORG_LISTING_TIMEOUT`], an installation that has not approved Members:
 //! read), keeps its rows as they are and is listed again next period. A
 //! rate limit ends the pass: the orgs not reached wait for the next one.
+//! An org that could not be listed is noted with the time it began
+//! ([`ForgeConnectionStore::note_members_checked`]), and its Members page says
+//! that nobody checks the roles the forge gave; a full listing clears it. A
+//! connection that stopped working takes no role by itself. The last one to
+//! go does ([`ForgeConnectionStore::delete_connection`]).
 //!
 //! One replica lists: the holder of the [`ORG_LISTING_LEASE`] lease, renewed
 //! before each org, so a pass never outlives it. A replica that takes the
@@ -232,6 +237,7 @@ impl OrgMemberListing {
                     return out;
                 }
                 if self.unchecked(&connections).await {
+                    self.note(&org, Some(now_ms())).await;
                     if self
                         .fail_closed(&org, &connections, &providers, now_ms())
                         .await
@@ -244,6 +250,11 @@ impl OrgMemberListing {
                 }
                 if !listing_serves(self.adapters.as_ref(), &connections).await {
                     out.skipped += 1;
+                    // No adapter: the App's key cannot be read, say. Otherwise
+                    // the sign-ins that check the org say how it goes.
+                    if self.unusable(&connections).await {
+                        self.note(&org, Some(now_ms())).await;
+                    }
                     tracing::info!(org = %org, "org listing: the org's connections cannot list its members; a sign-in checks them");
                     continue;
                 }
@@ -272,6 +283,7 @@ impl OrgMemberListing {
                         match leavers.await {
                             Ok(kept) => ids.extend(kept),
                             Err(()) => {
+                                self.note(&org, Some(seen)).await;
                                 out.failed += 1;
                                 continue;
                             }
@@ -288,6 +300,7 @@ impl OrgMemberListing {
                             }
                         }
                         if stored {
+                            self.note(&org, None).await;
                             out.listed += 1;
                         } else {
                             out.failed += 1;
@@ -304,9 +317,11 @@ impl OrgMemberListing {
                         out.failed += 1;
                         let limited = matches!(e, ForgeError::RateLimited { .. });
                         tracing::warn!(org = %org, error = %e, "org listing: GitHub did not list the org's members; its rows left as they were until the next listing");
+                        // A rate limit says nothing about the connection.
                         if limited {
                             return out;
                         }
+                        self.note(&org, Some(now_ms())).await;
                     }
                 }
             }
@@ -445,6 +460,24 @@ impl OrgMemberListing {
             }
         }
         true
+    }
+
+    /// Note whether `org`'s members could be checked. What the Members page
+    /// says is not worth a failed pass.
+    async fn note(&self, org: &str, failed_at: Option<i64>) {
+        if let Err(e) = self.connections.note_members_checked(org, failed_at).await {
+            tracing::warn!(org = %org, error = %e, "org listing: could not note whether the org's members are checked");
+        }
+    }
+
+    /// Whether the server cannot make a call through one of `connections`.
+    async fn unusable(&self, connections: &[ForgeConnection]) -> bool {
+        for c in connections {
+            if self.adapters.adapter_for_connection(c).await.is_err() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether every one of an org's `connections` is

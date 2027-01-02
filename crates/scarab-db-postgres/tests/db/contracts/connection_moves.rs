@@ -202,10 +202,15 @@ async fn a_move_whose_facts_changed_is_refused_with_nothing_written() {
         let id = opened(&db, &moved(7), 1).await;
         match what {
             "B assigned to another Org" => {
-                db.assign_connection_org("gh-2", "globex", &|_| None)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                db.assign_connection_org(
+                    "gh-2",
+                    "globex",
+                    scarab_forge::ConnectionChange { by: "test", at: 0 },
+                    &|_| None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
             }
             "B serves another account" => db
                 .set_connection_account("gh-2", Some(8), "other")
@@ -215,7 +220,10 @@ async fn a_move_whose_facts_changed_is_refused_with_nothing_written() {
                 .set_connection_github_app("gh-2", None, "github-app")
                 .await
                 .unwrap(),
-            "B deleted" => db.delete_connection("gh-2").await.unwrap(),
+            "B deleted" => db
+                .delete_connection("gh-2", scarab_forge::ConnectionChange { by: "test", at: 0 })
+                .await
+                .unwrap(),
             _ => db.unbind_repo("gh-1", &app()).await.unwrap(),
         }
         let refused = db.apply(&id, &admin(), &event(), 5).await.unwrap();
@@ -381,7 +389,9 @@ async fn the_sweep_expires_a_day_old_move_and_closes_one_whose_target_is_gone() 
         Some(ClearedBecause::Expired)
     );
     let again = opened(&db, &moved(7), 2 * DAY).await;
-    db.delete_connection("gh-2").await.unwrap();
+    db.delete_connection("gh-2", scarab_forge::ConnectionChange { by: "test", at: 0 })
+        .await
+        .unwrap();
     assert_eq!(
         db.sweep(2 * DAY + 1).await.unwrap(),
         vec![(again, ClearedBecause::ConditionGone)]
@@ -495,5 +505,62 @@ async fn a_move_to_an_app_another_org_registered_or_unconfirmed_is_blocked() {
     );
     assert_eq!(bound(&db).await, ("gh-1".into(), Some(11)));
     assert!(events(&tdb).await.is_empty());
+    tdb.cleanup().await;
+}
+
+/// Acme's two connections are deleted at once: the first delete has not
+/// committed when the second begins.
+/// Kills: a last-connection check without the Org's lock: each delete sees the
+/// other's connection still there, and the roles outlive both.
+#[tokio::test]
+async fn two_connections_deleted_at_once_still_end_the_roles() {
+    let Some(tdb) = fresh_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for id in ["one", "two"] {
+        db.put_connection(&scarab_forge::ForgeConnection {
+            id: id.into(),
+            kind: scarab_forge::ForgeKind::GitHub,
+            base_url: "https://api.github.com".into(),
+            credential_ref: "github-app".into(),
+            org: Some("acme".into()),
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+         VALUES ('ada', 'acme', 'web', 'member', 'import')",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+
+    // What a delete of `one` holds before it commits.
+    let mut first = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('scarab:org:acme', 0))")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM forge_connections WHERE id = 'one'")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        async move {
+            let change = scarab_forge::ConnectionChange { by: "bob", at: 1 };
+            db.delete_connection("two", change).await
+        }
+    });
+    wait_until_blocked(&tdb.pool, "%pg_advisory_xact_lock%").await;
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+    assert!(db.given_roles("acme").await.unwrap().given.is_empty());
     tdb.cleanup().await;
 }

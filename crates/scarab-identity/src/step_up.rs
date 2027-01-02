@@ -784,6 +784,16 @@ pub mod security_event_kind {
         /// (ADR-0111 §3), and with it the roles and API tokens they had in this
         /// one. The detail holds how many of each.
         LEFT_ORG_ACCESS_REMOVED = "left_org.access_removed";
+        /// An Org's last forge connection was removed or given to another Org,
+        /// so nobody checks any more who is in its forge account, and a role
+        /// the forge gave there ended (ADR-0111 §7). Not `left_org.`: the
+        /// person did not leave. The target is the role's scope; the detail
+        /// holds the role, the login provider, the connection and who removed
+        /// it.
+        FORGE_ROLE_ENDED = "forge_role.ended";
+        /// The same, for an admin of the Org whose role from the forge stays
+        /// because nobody else was made an admin of it.
+        FORGE_ROLE_KEPT = "forge_role.kept";
         /// An install-wide Owner removed a person's access to the whole
         /// install. The target is the person's id; the detail counts what ended.
         PERSON_REMOVED = "person.removed";

@@ -353,6 +353,15 @@ pub(crate) async fn authorize_connection(
     headers: &HeaderMap,
     id: &str,
 ) -> Result<scarab_forge::ForgeConnection, ApiError> {
+    Ok(connection_and_caller(st, headers, id).await?.0)
+}
+
+/// [`authorize_connection`], and who the caller is.
+async fn connection_and_caller(
+    st: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(scarab_forge::ForgeConnection, Caller), ApiError> {
     let (caller, global) = connection_caller(st, headers).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
     let conn = connections
@@ -363,7 +372,7 @@ pub(crate) async fn authorize_connection(
     if !may_administer_connection(st, &caller, global, &conn).await? {
         return Err(ApiError::NotFound);
     }
-    Ok(conn)
+    Ok((conn, caller))
 }
 
 /// The registered forge connections and their health (ADR-0060 part C) — what
@@ -1304,8 +1313,12 @@ pub(crate) async fn create_connection(
         })
         .await
         .map_err(registry)?;
+    let change = scarab_forge::ConnectionChange {
+        by: &caller.principal.subject,
+        at: st.clock.now().await.0,
+    };
     let assigned = connections
-        .assign_connection_org(&id, &org, &|view| {
+        .assign_connection_org(&id, &org, change, &|view| {
             let assigned = || {
                 view.servers
                     .iter()
@@ -1335,7 +1348,10 @@ pub(crate) async fn create_connection(
         Err(e) => Some(registry(e)),
     };
     if let Some(refusal) = refusal {
-        connections.delete_connection(&id).await.map_err(registry)?;
+        connections
+            .delete_connection(&id, change)
+            .await
+            .map_err(registry)?;
         remove_connection_secrets(secrets.as_ref(), &id, Some(&credential_ref))
             .await
             .map_err(secret_err)?;
@@ -1371,6 +1387,9 @@ pub struct ConnectionOrgDto {
 /// is not the Org's, or when an Org of that name already exists and is
 /// served by another forge or host, or by no connection at all: the same
 /// rule the installation delivery applies.
+///
+/// When it was the last connection of the Org it served before, that Org loses
+/// the roles its forge gave, as when the connection is deleted.
 #[utoipa::path(
     put,
     path = "/v1/connections/{id}/org",
@@ -1418,8 +1437,12 @@ pub(crate) async fn assign_connection_org(
     if conn.org.as_deref() != Some(org.as_str()) {
         // Decided and written under the store's hold on the connection and
         // the Org, so a concurrent assign or bind cannot slip in between.
+        let change = scarab_forge::ConnectionChange {
+            by: &caller.principal.subject,
+            at: st.clock.now().await.0,
+        };
         let outcome = connections
-            .assign_connection_org(&id, &org, &|view| admin_assign_refusal(view, &org))
+            .assign_connection_org(&id, &org, change, &|view| admin_assign_refusal(view, &org))
             .await
             .map_err(ApiError::from)?;
         match outcome {
@@ -1465,6 +1488,13 @@ pub struct DeleteConnectionQuery {
 ///     the one `github-app` handle, so deleting one installation must not pull
 ///     the material out from under the others. The secret is removed only when
 ///     no remaining connection references that handle.
+///
+/// With an Org's last connection go the roles its forge gave there, each with
+/// a `forge_role.ended` event: nobody would notice any more when one of those
+/// people leaves the forge account. Roles an admin gave stay, and so do API
+/// tokens and places on approver lists and in groups, which do nothing while
+/// their person holds no role. `GET /v1/orgs/{org}/forge-roles` counts the
+/// people beforehand.
 #[utoipa::path(
     delete,
     path = "/v1/connections/{id}",
@@ -1486,7 +1516,7 @@ pub(crate) async fn delete_connection(
     Path(id): Path<String>,
     Query(q): Query<DeleteConnectionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let conn = authorize_connection(&st, &headers, &id).await?;
+    let (conn, caller) = connection_and_caller(&st, &headers, &id).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
     deny_if_config_owned(connections, &id, "the connection itself").await?;
 
@@ -1529,8 +1559,12 @@ pub(crate) async fn delete_connection(
         )));
     }
 
+    let change = scarab_forge::ConnectionChange {
+        by: &caller.principal.subject,
+        at: st.clock.now().await.0,
+    };
     connections
-        .delete_connection(&id)
+        .delete_connection(&id, change)
         .await
         .map_err(ApiError::from)?;
     // Its Projects went with it: their open Diagnoses close now, not at the

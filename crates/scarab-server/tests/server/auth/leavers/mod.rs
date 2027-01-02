@@ -4,6 +4,7 @@
 //! credentials last. Races are in `scarab-db-postgres`, where the locks are.
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
+mod last_connection;
 mod limits;
 mod removal;
 mod review;
@@ -145,7 +146,10 @@ impl World {
         if !is_step_up(st, &b) {
             return (st, b);
         }
-        assert_step_up(st, &b, "action");
+        // A connection's change may go through on a confirmation made just
+        // before; ending somebody's access never does.
+        let connection = uri.starts_with("/v1/connections/");
+        assert_step_up(st, &b, if connection { "window" } else { "action" });
         let (st, b) = self
             .h
             .answer(&self.root, &mut self.key, &b["challenge"])

@@ -227,6 +227,11 @@ async fn seed_prod(pg: &PostgresDb, baseline: &[&str], overlay: &[&str]) {
     .unwrap();
 }
 
+/// Since when nothing could tell who is in acme's forge account.
+async fn unchecked_since(pg: &PostgresDb) -> Option<i64> {
+    pg.given_roles("acme").await.unwrap().unchecked_since
+}
+
 async fn login(app: &axum::Router, credential: &str) -> String {
     let req = Request::post("/v1/auth/login")
         .header("content-type", "application/json")
@@ -345,7 +350,8 @@ async fn token(pg: &PostgresDb, id: &str, owner: &str) {
 /// lists, and her token is revoked, each in acme's log. Bob, still listed,
 /// keeps everything. An empty listing and a partial one before that take
 /// nothing away.
-/// Kills: a listing that drops the membership row and leaves the roles.
+/// Kills: a listing that drops the membership row and leaves the roles; one
+/// that fails and does not say since when, or says so after a full one.
 #[tokio::test]
 async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles() {
     let Some(w) = world(&["ada", "bob"], &["ada"]).await else {
@@ -392,6 +398,8 @@ async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles(
     let pass = w.pass().await;
     assert_eq!((pass.listed, pass.failed), (1, 1), "{pass:?}");
     assert_eq!(w.bindings_of("ada").await.len(), 2);
+    assert_eq!(unchecked_since(&w.pg).await, Some(10_000_000));
+    w.pg.note_members_checked("acme", None).await.unwrap();
 
     // So is one that stops half way: the page with her may be the lost one.
     let lost = Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -399,10 +407,12 @@ async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles(
     let pass = w.pass().await;
     assert_eq!((pass.listed, pass.failed), (1, 1), "{pass:?}");
     assert_eq!(w.bindings_of("ada").await.len(), 2);
+    assert_eq!(unchecked_since(&w.pg).await, Some(10_000_000));
 
     w.acme_lists(vec![BOB]);
     let pass = w.pass().await;
     assert_eq!((pass.listed, pass.failed), (2, 0), "{pass:?}");
+    assert_eq!(unchecked_since(&w.pg).await, None);
 
     let after = waiting_run(&w.pg, "r-after").await;
     let (status, body) = approve(&w, &ada, &after).await;
@@ -1036,7 +1046,9 @@ async fn a_forgejo_org_renamed_on_the_forge_takes_nothing_away() {
 /// (its credential is missing), so it never learns acme's id. A login that
 /// Forgejo no longer lists is not an answer that Ada left: she keeps
 /// everything, and her row stays for the next sign-in to settle.
-/// Kills: a login miss counted as leaving when the org's id is not known.
+/// Kills: a login miss counted as leaving when the org's id is not known; and
+/// a sign-in that could not say it leaves acme looking checked, or one that
+/// could not have said so clears it.
 #[tokio::test]
 async fn a_forgejo_login_miss_without_the_orgs_id_takes_nothing_away() {
     let Some(w) = SignInWorld::new(false).await else {
@@ -1050,6 +1062,10 @@ async fn a_forgejo_login_miss_without_the_orgs_id_takes_nothing_away() {
     w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme-labs" }]))
         .await;
     assert_eq!(w.ada_holds().await, (true, true, true, true));
+    assert!(unchecked_since(&w.pg).await.is_some());
+    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+        .await;
+    assert!(unchecked_since(&w.pg).await.is_some());
 }
 
 /// Ada leaves acme, Forgejo org 500, and acme's name is then taken by a new
@@ -1066,9 +1082,13 @@ async fn someone_who_left_a_forgejo_org_is_offboarded_though_its_name_is_listed(
         return;
     };
     w.forge.forgejo_org("acme", 500, "acme");
-    w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
-        .await;
+    w.pg.note_members_checked("acme", Some(5)).await.unwrap();
+    for _ in 0..2 {
+        w.ada_signs_in(serde_json::json!([{ "id": 500, "name": "acme" }]))
+            .await;
+    }
     assert_eq!(w.ada_holds().await, (true, true, true, true));
+    assert_eq!(unchecked_since(&w.pg).await, None, "her org has its id");
 
     w.forge.forgejo_org("acme", 900, "acme");
     w.ada_signs_in(serde_json::json!([{ "id": 900, "name": "acme" }]))

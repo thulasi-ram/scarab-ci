@@ -170,7 +170,13 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
         .await
         .unwrap()
         .is_some());
-    store.delete_connection("github-install-8").await.unwrap();
+    store
+        .delete_connection(
+            "github-install-8",
+            scarab_forge::ConnectionChange { by: "test", at: 0 },
+        )
+        .await
+        .unwrap();
     assert!(store
         .delete_unassigned_app_connection("github-install-7", 42)
         .await
@@ -199,7 +205,13 @@ async fn contract<S: GithubAppStore + ForgeConnectionStore>(store: &S) {
         .await
         .is_err());
 
-    store.delete_connection("github-install-6").await.unwrap();
+    store
+        .delete_connection(
+            "github-install-6",
+            scarab_forge::ConnectionChange { by: "test", at: 0 },
+        )
+        .await
+        .unwrap();
     assert_eq!(
         store.delete_github_app(42).await.unwrap(),
         GithubAppDelete::Deleted

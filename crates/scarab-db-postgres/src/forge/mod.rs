@@ -11,6 +11,8 @@ mod declared;
 mod diagnoses;
 /// `GithubAppStore`: the GitHub Apps Orgs registered (git-bug 0765b19).
 mod github_apps;
+/// The roles the forge gave in an Org: what ends with its last connection.
+mod given_roles;
 /// Everything the repositories of an Org set for themselves, and who changed it
 /// last.
 pub(crate) mod repository_settings;

@@ -230,6 +230,7 @@ fn route_list(routes: Routes) -> Routes {
         assign_connection_org, connection_preflight, create_connection, delete_connection,
         github_app_info, list_connections, resync_connection,
     };
+    use crate::api::forge::given_roles::org_forge_roles;
     use crate::api::forge::repos::{
         available_repos, bind_repo, list_projects, org_repos, register_repo_webhook, unbind_repo,
     };
@@ -670,6 +671,7 @@ fn route_list(routes: Routes) -> Routes {
             search_principals,
         )
         .get("/v1/orgs/{org}/members", &ops::ACCESS_READ, list_members)
+        .get("/v1/orgs/{org}/forge-roles", &ops::ACCESS_READ, org_forge_roles)
         .get("/v1/orgs/{org}/members/{id}", &ops::ACCESS_READ, get_member)
         .get("/v1/orgs/{org}/visitors", &ops::ACCESS_READ, list_visitors)
         .get("/v1/orgs/{org}/tokens", &ops::ACCESS_READ, list_api_tokens)

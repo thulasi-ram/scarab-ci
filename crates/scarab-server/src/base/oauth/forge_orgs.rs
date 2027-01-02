@@ -54,6 +54,11 @@
 //! sign-in is never refused over it: membership never decides whether
 //! someone may sign in.
 //!
+//! Of an org only a sign-in checks (Forgejo, a connection in token mode, an
+//! App connection with no installation recorded) the sign-in also notes
+//! whether it could ([`ForgeConnectionStore::note_members_checked`]), which
+//! the org's Members page shows.
+//!
 //! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org
 //! connections is listed in the background instead (git-bug 14e1dd0, see
 //! [`super::org_listing`]): a sign-in there asks GitHub nothing, and keeps
@@ -203,6 +208,12 @@ impl ForgeOrgMemberships {
                 return;
             }
         };
+        let mut of_org: BTreeMap<String, Vec<ForgeConnection>> = BTreeMap::new();
+        for c in &served {
+            if let Some(org) = &c.org {
+                of_org.entry(org.clone()).or_default().push(c.clone());
+            }
+        }
         let (mut github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
             .into_iter()
             .partition(|c| c.kind == ForgeKind::GitHub);
@@ -238,6 +249,7 @@ impl ForgeOrgMemberships {
         for (org, why) in &verdicts.unknown {
             tracing::warn!(provider = %account.provider, org = %org, error = %why, "sign-in: the forge did not say whether the person is a member of the org; its membership row left as it was");
         }
+        self.note_checks(&of_org, &verdicts, now_ms).await;
         let mut kept: Vec<String> = verdicts.unknown.into_keys().collect();
         kept.extend(listed);
         if let Some(left_org) = left_org {
@@ -261,6 +273,37 @@ impl ForgeOrgMemberships {
             .await
         {
             tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not record org memberships");
+        }
+    }
+
+    /// Note, of each org in `of_org` the background listing does not serve,
+    /// whether this sign-in could check it. A "member" from a Forgejo
+    /// connection that has not recorded its account's id is no proof: it could
+    /// not have said that somebody left.
+    async fn note_checks(
+        &self,
+        of_org: &BTreeMap<String, Vec<ForgeConnection>>,
+        verdicts: &Verdicts,
+        now_ms: i64,
+    ) {
+        for (org, connections) in of_org {
+            let answered = verdicts.members.contains(org) || verdicts.not_members.contains(org);
+            let failed = verdicts.unknown.contains_key(org) || verdicts.unchecked.contains(org);
+            if !(answered || failed) || listing_serves(self.adapters.as_ref(), connections).await {
+                continue;
+            }
+            let proves =
+                |c: &ForgeConnection| c.kind == ForgeKind::GitHub || c.account_id.is_some();
+            let failed_at = if failed {
+                Some(now_ms)
+            } else if connections.iter().all(proves) {
+                None
+            } else {
+                continue;
+            };
+            if let Err(e) = self.connections.note_members_checked(org, failed_at).await {
+                tracing::warn!(org = %org, error = %e, "sign-in: could not note whether the org's members are checked");
+            }
         }
     }
 
@@ -591,6 +634,8 @@ struct Verdicts {
     members: Vec<String>,
     not_members: BTreeSet<String>,
     unknown: BTreeMap<String, String>,
+    /// The orgs no connection could be asked about ([`Said::Unchecked`]).
+    unchecked: BTreeSet<String>,
 }
 
 impl Verdicts {
@@ -606,7 +651,9 @@ impl Verdicts {
             Ok(Said::NotMember) => {
                 self.not_members.insert(org);
             }
-            Ok(Said::Unchecked) => {}
+            Ok(Said::Unchecked) => {
+                self.unchecked.insert(org);
+            }
             Err(why) => {
                 self.unknown.entry(org).or_insert(why);
             }
@@ -622,6 +669,9 @@ impl Verdicts {
         let unknown = &self.unknown;
         self.not_members
             .retain(|org| !members.contains(org) && !unknown.contains_key(org));
+        let not_members = &self.not_members;
+        self.unchecked
+            .retain(|org| !members.contains(org) && !not_members.contains(org));
     }
 }
 

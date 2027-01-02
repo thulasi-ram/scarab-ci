@@ -101,6 +101,7 @@ get_library_installation all,must
 trust_library_source all
 get_yank_impact all,must,admin
 list_members all,must,admin
+org_forge_roles all,must,admin
 get_member all,must,admin
 list_client_metadata_hosts all,404   # off in api mode
 put_client_metadata_host all,404   # off in api mode

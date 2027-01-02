@@ -1274,9 +1274,12 @@ async fn orgs_the_listing_cannot_serve_are_asked_at_every_sign_in() {
 /// installation recorded (a legacy row assigned to the org): neither the
 /// listing nor a sign-in can ask GitHub about its members.
 async fn unpin(db: &InMemoryDb, f: &Forge, org: &str, (account_id, installation): (u64, u64)) {
-    db.delete_connection(&format!("github-install-{installation}"))
-        .await
-        .unwrap();
+    db.delete_connection(
+        &format!("github-install-{installation}"),
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
     db.put_connection(&ForgeConnection {
         id: format!("github-legacy-{org}"),
         installation_id: None,

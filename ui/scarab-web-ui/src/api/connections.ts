@@ -174,6 +174,16 @@ export async function deleteConnection(id: string, unbindRepos = false): Promise
   }
 }
 
+export type OrgForgeRoles = components["schemas"]["OrgForgeRolesDto"];
+
+/** How many people hold a role the org's forge gave, and whether anything
+ *  still checks them (`GET /v1/orgs/{org}/forge-roles`). */
+export async function orgForgeRoles(org: string): Promise<OrgForgeRoles> {
+  const { data, error } = await api.GET("/v1/orgs/{org}/forge-roles", { params: { path: { org } } });
+  if (error || !data) throw new Error("failed to count the roles the forge gave");
+  return data;
+}
+
 /**
  * Assign a connection to an org (`PUT /v1/connections/{id}/org`), a global
  * admin's act. The server answers 409, with the reason, when a repository
