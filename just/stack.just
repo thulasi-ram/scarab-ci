@@ -64,7 +64,7 @@ help:
 up mode="dev" ref="":
     #!/usr/bin/env bash
     set -euo pipefail
-    usage() { echo "usage: just stack up [dev|dogfood] | just stack up demo-oracle [ref] (e2e and chaos modes are \`just test e2e\` and \`just test chaos\`)" >&2; exit 2; }
+    usage() { echo "usage: just stack up [dev|dogfood] | just stack up demo-oracle [ref] (e2e, chaos and api modes are \`just test e2e\`, \`just test chaos\` and \`just test api\`)" >&2; exit 2; }
     case "{{mode}}" in
       dev|dogfood)
         [ -z "{{ref}}" ] || usage
@@ -118,10 +118,10 @@ down what="all":
     bash deploy/kind/down.sh {{what}}
 
 # Rebuild the binary and roll the server and Depot Pods onto it, in the mode the
-# stack was last brought up in (dev or dogfood). After `just test e2e` or `just
-# test chaos` it goes to dev: those modes are entered only by their own recipes,
-# which set up what they need (e2e's TLS in front of Forgejo, chaos's
-# toxiproxy). No image is built for the server.
+# stack was last brought up in (dev or dogfood). After `just test e2e`, `just
+# test chaos` or `just test api` it goes to dev: those modes are entered only by
+# their own recipes, which set up what they need (e2e's TLS in front of Forgejo,
+# chaos's toxiproxy, api's network policies). No image is built for the server.
 [doc('Rebuild the server binary and roll the server and Depot Pods onto it')]
 reload:
     #!/usr/bin/env bash
@@ -129,7 +129,7 @@ reload:
     mode="$(cat deploy/kind/.state/mode 2>/dev/null || echo dev)"
     case "$mode" in
       dev|dogfood) ;;
-      *) echo "==> the stack is in $mode mode; just stack reload goes to dev (just test e2e / just test chaos re-enter $mode)"; mode=dev ;;
+      *) echo "==> the stack is in $mode mode; just stack reload goes to dev (just test $mode re-enters $mode)"; mode=dev ;;
     esac
     bash deploy/kind/up.sh "$mode"
 

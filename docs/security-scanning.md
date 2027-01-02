@@ -75,6 +75,20 @@ the same scan from your machine, and a manual run of `image-scan` takes a tag.
 To fix one: bump the base image or the crate, and release. An exemption goes in
 `.trivyignore.yaml`, with its reason.
 
+## The running API
+
+The scanners above read files. `just test api` calls a running server: every
+operation of `openapi.json` without a good credential, and those a Reader has no
+role for as a Reader, then requests that
+[Schemathesis](https://schemathesis.io) makes from the document, as nobody, a
+Reader and an Admin, and without login. It needs the local kind stack. CI runs it on
+Tuesdays (`.github/workflows/api-test.yml`), and by hand, and it blocks no pull request.
+
+A failure is fixed, or accepted in `deploy/kind/api-test/known-failures.json`
+with a reason and an end date. What it checks, how to read the report and how to
+accept a failure:
+[`deploy/kind/README.md`](../deploy/kind/README.md#just-test-api).
+
 ## Base images
 
 Each `FROM` in `docker/` names a tag and the digest of its multi-arch index, so a
@@ -133,7 +147,8 @@ follow from the March 2026 Trivy incident, when an attacker moved 76 of
 moved, a hash cannot.
 
 The same script pins Syft and cosign, which `image.yml` uses for the SBOMs and
-signatures of a release.
+signatures of a release. It also names the Schemathesis image, by digest, that
+`just test api` runs.
 
 To bump a tool, pick a release at least two weeks old, change the version
 and both hashes in `tools.sh`, and run `just check sec`.

@@ -55,6 +55,7 @@ use crate::plugin::broker_proxy;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
+use crate::serve::nul_text::refuse_nul;
 use crate::state::AppState;
 use crate::step_up::guard::{route_entry, sensitive_read};
 
@@ -71,6 +72,11 @@ pub const BROKER_POOL_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration
 /// `Retry-After` on a 503 (saturated: a lock wait timed out or no connection
 /// was free).
 const RETRY_AFTER_BUSY_SECS: u64 = 5;
+
+/// [`refuse_nul`] as on the public API.
+async fn nul_refused(req: Request, next: Next) -> Response {
+    refuse_nul(crate::serve::routes::route_table(), req, next).await
+}
 
 /// The router the broker listener serves.
 pub fn router(state: AppState) -> Router {
@@ -166,7 +172,8 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .route(
             "/v1/runs/{id}/gates/{step}/note",
             axum::routing::post(crate::api::plugin::gates::note_on_broker),
-        );
+        )
+        .route_layer(axum::middleware::from_fn(nul_refused));
     // PluginApi (ADR-0086 §4): the public API's own routes and handlers for
     // a Plugin acting for one caller, each call with its installation token
     // AND a DelegatedCallerHandle ([`crate::api::plugin::api`]). Only the routes a
@@ -186,6 +193,9 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                 )
             },
         ))
+        // Inside the check of the handle: a plugin that is not known is told
+        // that, and a refusal is in the journal.
+        .route_layer(axum::middleware::from_fn(nul_refused))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             |State(st): State<AppState>, req: Request, next: Next| {

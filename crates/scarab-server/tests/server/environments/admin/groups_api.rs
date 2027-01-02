@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 
 use crate::common::{fresh_pg, seed_principal, TestDb};
@@ -22,8 +23,10 @@ use scarab_project::{
     OrgEnvironmentStore,
 };
 use scarab_server::forge_teams::ForgeTeams;
-use scarab_testkit::{FakeForge, FakeSecrets};
+use scarab_server::{router, AppState, LogService};
+use scarab_testkit::{FakeClock, FakeForge, FakeSecrets, InMemoryObjectStore};
 use scarab_webauthn::soft::SoftPasskey;
+use tower::ServiceExt;
 
 pub(super) const GITHUB: &str = "https://api.github.com";
 
@@ -546,4 +549,44 @@ async fn an_admin_names_a_team_of_the_orgs_own_account() {
     assert_eq!(b["members"].as_array().unwrap().len(), 1, "{b}");
     assert_eq!(w.h.events("forge_group.added").await.len(), 1);
     assert_eq!(w.h.events("forge_group.members_changed").await.len(), 1);
+}
+
+/// With no login, a server has no people to look a name up in, and only the
+/// database knows that an id is nobody's.
+/// Kills: adding an unknown person to a group as a 500.
+#[tokio::test]
+async fn a_group_takes_no_unknown_person_on_a_server_without_login() {
+    let Some((_tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let ada = seed_principal(&pg, "github", "1", "ada").await;
+    let logs = LogService::new(Arc::new(InMemoryObjectStore::new()), pg.clone());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let state = AppState::new(pg.clone(), clock, Arc::new(logs)).with_member_groups(pg);
+    let app = router(state);
+    let post = |uri: String, body: Value| {
+        let request = Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let answer = app.oneshot(request).await.unwrap();
+            let status = answer.status();
+            let bytes = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let (status, made) = post("/v1/orgs/acme/groups".into(), json!({ "name": "release" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let members = format!(
+        "/v1/orgs/acme/groups/{}/members",
+        made["id"].as_str().unwrap()
+    );
+    let (status, text) = post(members.clone(), json!({ "members": [ada, "nobody"] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("`nobody` is not a Scarab user"), "{text}");
+    let (status, text) = post(members, json!({ "members": [ada] })).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
 }

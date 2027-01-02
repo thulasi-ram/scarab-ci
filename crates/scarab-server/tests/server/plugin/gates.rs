@@ -961,6 +961,8 @@ async fn a_plugin_notes_why_its_own_gate_waits_and_the_run_shows_it() {
         json!({ "attempt": live, "note": "  " }),
         json!({ "attempt": live, "note": "x".repeat(1025) }),
         json!({ "attempt": live, "note": "a\u{0}b" }),
+        // Refused before the handler, to which it is only another wait (409).
+        json!({ "attempt": "a\u{0}", "note": "x" }),
         json!({ "attempt": live, "note": "x", "passed": true }),
     ] {
         let (status, _) = note(&w.broker, &w.run, "live", &w.prod, body.clone()).await;

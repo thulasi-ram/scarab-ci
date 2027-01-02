@@ -1,0 +1,68 @@
+# The API against openapi.json on a kind release, with Schemathesis: `just test
+# api` (deploy/kind/api-test.sh, deploy/kind/README.md "just test api").
+#
+# Weekly on main and by hand, never on a pull request: it finds what nobody
+# wrote a test for, so it can fail on code a pull request did not touch. Not in
+# .github/required-checks.txt for that reason. It needs no secret and gets none.
+name: api-test
+
+on:
+  schedule:
+    - cron: "23 2 * * 2" # weekly, Tuesdays: e2e.yml has Mondays
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "The seed of the requests: a run with the same one sends the same"
+        default: "1"
+
+permissions: {}
+
+concurrency:
+  group: api-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    # The stack takes about 30 minutes, and the stages at most 45 (api-test.sh).
+    timeout-minutes: 100
+    permissions:
+      contents: read # check out the repository
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0" # the workspace's debuginfo fills the disk (e2e.yml)
+      SCARAB_KIND_SKIP_UI: "1" # the API alone: no node, no web UI
+    steps:
+      # As in e2e.yml, which has the reason.
+      - name: Free runner disk space (only if short)
+        run: |
+          avail=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+          echo "free before: ${avail}G"
+          if [ "$avail" -lt 40 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+            sudo docker system prune -af >/dev/null 2>&1 || true
+          fi
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest,just,cargo-zigbuild@0.24.0
+      - uses: $/.github/actions/kind-tools
+      - name: just test api
+        env:
+          SEED: ${{ inputs.seed || '1' }}
+        run: just test api "$SEED"
+      # The recipe makes the directory only after it found no credential in it.
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-test
+          path: target/api-test
+          if-no-files-found: ignore
+          retention-days: 14

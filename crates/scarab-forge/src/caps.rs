@@ -39,6 +39,36 @@ fn truncate_on_char_boundary(s: &str, max: usize) -> String {
     }
 }
 
+/// A forge's `payload` without the NUL characters (U+0000) in its strings:
+/// Postgres cannot store one, and what a forge sends is not the Run's to
+/// refuse. A forge that does not check the objects pushed to it can send one
+/// in an author's name.
+pub fn without_nul(payload: &serde_json::Value) -> std::borrow::Cow<'_, serde_json::Value> {
+    use serde_json::Value;
+    fn holds(v: &Value) -> bool {
+        match v {
+            Value::String(s) => s.contains('\0'),
+            Value::Array(items) => items.iter().any(holds),
+            Value::Object(fields) => fields.values().any(holds),
+            _ => false,
+        }
+    }
+    fn strip(v: &mut Value) {
+        match v {
+            Value::String(s) => s.retain(|c| c != '\0'),
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Object(fields) => fields.values_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    if !holds(payload) {
+        return std::borrow::Cow::Borrowed(payload);
+    }
+    let mut clean = payload.clone();
+    strip(&mut clean);
+    std::borrow::Cow::Owned(clean)
+}
+
 /// Normalize a raw headline candidate into a stored [`Event::trigger_title`]
 /// (ADR-0057 §1): trim, drop when empty, and cap to [`TRIGGER_TITLE_MAX`] chars
 /// on a char boundary (stored clean, no ellipsis). Shared by

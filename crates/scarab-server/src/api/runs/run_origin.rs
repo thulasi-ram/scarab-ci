@@ -217,7 +217,6 @@ pub struct GateOutputDto {
     pub r#type: String,
     /// The value the plugin released the gate with; absent until then.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub value: Option<serde_json::Value>,
 }
 
@@ -287,7 +286,6 @@ pub struct BoundInputDto {
     /// The literal value, the template text, or for a file
     /// `{input, path}`: the Run's file input and where the Step finds it. For
     /// a secret, the name of the Run's secret input.
-    #[schema(value_type = Object)]
     pub bound: serde_json::Value,
 }
 

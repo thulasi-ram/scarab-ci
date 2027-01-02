@@ -3,7 +3,7 @@
 # cluster `scarab-dev`, Postgres and MinIO in it, and one Helm release of the
 # real chart whose server and Depot run a binary built on the host.
 #
-#   deploy/kind/up.sh [dev|dogfood|e2e|chaos]
+#   deploy/kind/up.sh [dev|dogfood|e2e|chaos|api]
 #
 #   dev      (`just stack up`)      dev-insecure, database `scarab`, bucket `scarab-logs`
 #   dogfood  (`just stack up dogfood`) GitHub App mode and GitHub login from
@@ -17,6 +17,11 @@
 #   chaos    (`just test chaos`)   dev-insecure, database `scarab_chaos`, bucket
 #                             `scarab-chaos`, both reached through toxiproxy;
 #                             2 server replicas and 2 Depot replicas (ADR-0077)
+#   api      (`just test api`)     dev-insecure, database `scarab_api`, bucket
+#                             `scarab-api`, both emptied at each start, so that
+#                             a seed repeats a run; plugins off; cut off from
+#                             addresses outside the cluster (api-egress.yaml).
+#                             api-test.sh then changes the release further
 #
 # SCARAB_KIND_EXTRA_VALUES names one more Helm values file, applied last (for
 # example the plugin settings `just test e2e` adds). It is not remembered:
@@ -62,13 +67,17 @@ dogfood_env="${SCARAB_DOGFOOD_ENV:-$HOME/.config/scarab/dogfood.env}"
 
 need docker; need kind; need kubectl; need helm; need curl; need python3; need openssl
 
+# api-test.sh holds the lock already when it runs this.
+[ "${SCARAB_STACK_LOCKED:-0}" = 1 ] || lock_stack \
+  || die "another \`just stack up\` or \`just test api\` uses the stack: wait for it to end"
+
 # `helm upgrade --force-conflicts` below exists only in Helm 4.
 helm_major="$(helm version --template '{{.Version}}' 2>/dev/null | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')"
 [ "${helm_major:-0}" -ge 4 ] || die "Helm 4 is required (found $(helm version --short 2>/dev/null || echo none)); see https://helm.sh/docs/intro/install/"
 
 case "$mode" in
-  dev|dogfood|e2e|chaos) ;;
-  *) die "unknown mode '$mode' (expected dev, dogfood, e2e or chaos)" ;;
+  dev|dogfood|e2e|chaos|api) ;;
+  *) die "unknown mode '$mode' (expected dev, dogfood, e2e, chaos or api)" ;;
 esac
 extra_values="${SCARAB_KIND_EXTRA_VALUES:-}"
 if [ -n "$extra_values" ]; then
@@ -119,6 +128,9 @@ elif [ "$mode" = e2e ]; then
 elif [ "$mode" = chaos ]; then
   database=scarab_chaos
   bucket=scarab-chaos
+elif [ "$mode" = api ]; then
+  database=scarab_api
+  bucket=scarab-api
 else
   database=scarab
   bucket=scarab-logs
@@ -307,7 +319,9 @@ docker exec "$cluster-control-plane" sysctl -q -w fs.inotify.max_user_instances=
 # scarab.io/run label. A cluster created above has none.
 last_mode="$(cat "$state/mode" 2>/dev/null || true)"
 switching=0
-if [ -n "$last_mode" ] && [ "$last_mode" != "$mode" ]; then
+# Api mode starts on an empty database and bucket, so entering it again is a
+# switch too.
+if [ -n "$last_mode" ] && { [ "$last_mode" != "$mode" ] || [ "$mode" = api ]; }; then
   switching=1
   active="$(active_step_pods)"
   if [ "$active" != 0 ] && [ "${SCARAB_KIND_FORCE_SWITCH:-0}" != 1 ]; then
@@ -411,6 +425,47 @@ kc delete namespace "$canary_ns" --wait=false >/dev/null
 # --- 4. Postgres, MinIO, the mode's database ---------------------------------
 echo "==> namespace $ns, Postgres, MinIO"
 kc create namespace "$ns" --dry-run=client -o yaml | kc apply -f - >/dev/null
+
+# stop_release: the server and the Depot, until neither has a Pod. The upgrade
+# below starts them again.
+stop_release() {
+  local of
+  for of in "deploy/$release" "statefulset/$release-workspace"; do
+    [ -z "$(kc get "$of" -n "$ns" --ignore-not-found -o name)" ] \
+      || kc scale "$of" -n "$ns" --replicas=0 >/dev/null
+  done
+  for _ in $(seq 1 60); do
+    [ -n "$(kc get pods -n "$ns" -l "app.kubernetes.io/instance=$release,app.kubernetes.io/name in (scarab,scarab-workspace)" -o name)" ] \
+      || return 0
+    sleep 2
+  done
+  die "the server or the Depot did not stop in 120 s"
+}
+# What a `just test api` left, also one that was killed: first its Pod, which can
+# still send requests; then the server they went to; then the policies that
+# kept that server in the cluster. Killed between two of them, the next run
+# starts here again.
+if [ -n "$(kc get namespace scarab-api-test --ignore-not-found -o name)" ]; then
+  echo "==> removing the Pod of the last \`just test api\`"
+  kc delete namespace scarab-api-test --wait=true --timeout=180s >/dev/null
+fi
+if [ "$mode" = api ]; then
+  echo "==> api mode: the server, the Depot and Forgejo reach the stack alone"
+  stop_release
+  apiserver_ip="$(kc get service kubernetes -n default -o jsonpath='{.spec.clusterIP}')"
+  node_ip="$(kc get node "$node" -o jsonpath='{range .status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}' | grep -v : | head -n 1)"
+  for ip in "$apiserver_ip" "$node_ip"; do
+    [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "an address of the cluster could not be read (got '$ip')"
+  done
+  sed -e "s/__APISERVER_IP__/$apiserver_ip/" -e "s/__NODE_IP__/$node_ip/" "$here/api-egress.yaml" \
+    | kc apply -f - >/dev/null
+elif [ -n "$(kc get networkpolicy scarab-api-egress -n "$ns" --ignore-not-found -o name)" ]; then
+  stop_release
+  kc delete secret scarab-api-test-login -n "$ns" --ignore-not-found >/dev/null
+  kc delete networkpolicy scarab-api-egress-forgejo -n "$ns" --ignore-not-found >/dev/null
+  # Last: it says that the rest is still to do.
+  kc delete networkpolicy scarab-api-egress -n "$ns" >/dev/null
+fi
 kc apply -n "$ns" -f "$here/postgres.yaml" >/dev/null
 # A Job's template is immutable; the bucket job is one-shot and idempotent, so
 # it is recreated each run instead of applied over. Each run therefore also
@@ -427,6 +482,22 @@ for _ in $(seq 1 30); do
   kc exec -n "$ns" deploy/scarab-postgres -- psql -U scarab -d scarab -tAc 'select 1' >/dev/null 2>&1 && break
   sleep 2
 done
+if [ "$mode" = api ]; then
+  # The names are written out: this deletes, and only ever these two. The server
+  # was stopped above, so none writes to them, and the one the upgrade below
+  # starts makes the tables.
+  echo "==> api mode: emptying the database scarab_api and the bucket scarab-api"
+  kc exec -n "$ns" deploy/scarab-postgres -- dropdb -U scarab --if-exists --force scarab_api
+  mc_image="$(sed -n 's/^ *image: *\(pgsty\/mc:[^ #]*\).*/\1/p' "$here/minio.yaml")"
+  kc delete pod scarab-api-bucket -n "$ns" --ignore-not-found >/dev/null
+  kc run scarab-api-bucket -n "$ns" --image="$mc_image" --restart=Never --quiet --command -- sh -ec '
+    mc alias set local http://scarab-minio:9000 scarab scarabsecret
+    mc rb --force local/scarab-api
+    mc mb local/scarab-api' >/dev/null
+  kc wait -n "$ns" --for=jsonpath='{.status.phase}'=Succeeded pod/scarab-api-bucket --timeout=120s >/dev/null \
+    || { kc logs -n "$ns" scarab-api-bucket >&2 || true; die "could not empty the bucket scarab-api"; }
+  kc delete pod scarab-api-bucket -n "$ns" >/dev/null
+fi
 fresh_database=0
 if ! kc exec -n "$ns" deploy/scarab-postgres -- psql -U scarab -d scarab -tAc \
      "select 1 from pg_database where datname = '$database'" | grep -q 1; then
@@ -546,6 +617,8 @@ else
   workspace_secret="$(dev_secret workspace-token-secret)"
   webhook_secret=""
 fi
+gate_secret=""
+[ "$mode" != api ] || gate_secret="$(dev_secret gate-token-secret)"
 [ "$workspace_secret" != "$results_secret" ] \
   || die "the workspace token secret must differ from the results token secret (ADR-0061)"
 
@@ -601,7 +674,7 @@ fi
 V_MODE="$mode" V_SUM="$binary_sum" V_BUCKET="$bucket" V_S3_ENDPOINT="$s3_endpoint" V_DEV_INSECURE="$dev_insecure" \
 V_APP_ID="$app_id" V_PUBLIC_URL="https://${dogfood_host:-}" V_TIMEOUT="${timeout:-3600}" \
 V_UI_URL="$ui_url" V_OAUTH_CLIENT_ID="$oauth_client_id" V_OWNER="${dogfood_owner:-}" \
-V_DATABASE_URL="$database_url" V_MASTER_KEY="$master_key" V_RESULTS="$results_secret" \
+V_DATABASE_URL="$database_url" V_MASTER_KEY="$master_key" V_RESULTS="$results_secret" V_GATE="$gate_secret" \
 V_WORKSPACE="$workspace_secret" V_WEBHOOK="$webhook_secret" V_FORGEJO_WEBHOOK="$forgejo_webhook_secret" \
 V_CA_SUM="$ca_sum" V_CA_HASH="$ca_hash" \
 python3 -I - > "$values" <<'PY2'
@@ -666,6 +739,13 @@ if e["V_MODE"] == "chaos":
     # the stopped server in that window and the scenario is INCONCLUSIVE;
     # 8 x 15 s leaves it stopped until the scenario resumes it.
     v["livenessProbe"] = {"failureThreshold": 8}
+if e["V_MODE"] == "api":
+    # Without it the call that releases an external gate answers 404 to
+    # everybody, and its check of the token is not tested.
+    v["secrets"]["gateTokenSecret"] = e["V_GATE"]
+    # Where a hook the seed's repository gets would be delivered: in the cluster.
+    v["scarab"]["publicUrl"] = "http://scarab.scarab.svc.cluster.local"
+    v["plugins"] = {"enabled": False}
 if e["V_MODE"] == "dogfood":
     # The published MCP plugin may run here as `trusted_service` (ADR-0086
     # §8). Whether plugins run here at all is unchanged.
@@ -814,11 +894,13 @@ fi
 # installs any library, running the published clone image it pins by digest,
 # with its source trusted, and its build library, trusted for the build sandbox
 # (deploy/kind/libs.sh). Dev: the dev org. e2e: the Forgejo
-# admin's org, where the forge_token cases run. Dogfood installs from
+# admin's org, where the forge_token cases run. Api: the org `just test api`
+# tests. Dogfood installs from
 # github.com by hand (seed.sh); chaos runs no library.
 case "$mode" in
   dev) bash "$here/libs.sh" install "$org" ;;
   e2e) bash "$here/libs.sh" install "$(env_get "$state/forgejo.env" SCARAB_TEST_FORGEJO_OWNER)" ;;
+  api) bash "$here/libs.sh" install "$(env_get "$state/forgejo.env" SCARAB_E2E_UI_ORG)" ;;
 esac
 
 if [ "$mode" = dogfood ]; then

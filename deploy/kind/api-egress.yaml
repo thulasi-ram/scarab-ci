@@ -1,0 +1,43 @@
+# What the server, the Depot and Forgejo may reach in api mode (`just test api`):
+# a generated request can hold any address, and the server calls some of them.
+# up.sh applies this before it starts the server of api mode, and removes it only
+# after that server and its Depot have stopped. api-test.sh proves that it
+# holds. up.sh fills in __APISERVER_IP__ and __NODE_IP__.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scarab-api-egress
+  namespace: scarab
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: scarab }
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [scarab, scarab-workspace] }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [scarab-postgres, scarab-minio, scarab-forgejo] }
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [scarab, scarab-workspace] }
+    # The cluster's DNS. It asks the resolver of the host for other names.
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ ipBlock: { cidr: __APISERVER_IP__/32 } }, { ipBlock: { cidr: __NODE_IP__/32 } }]
+      ports: [{ port: 443, protocol: TCP }, { port: 6443, protocol: TCP }]
+---
+# Forgejo delivers hooks, and a hook can name an address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scarab-api-egress-forgejo
+  namespace: scarab
+spec:
+  podSelector: { matchLabels: { app: scarab-forgejo } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: scarab } } }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]

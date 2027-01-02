@@ -1213,7 +1213,7 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
             org: "acme".into(),
             token_id: "t-dispatch".into(),
             operations: vec!["repo.dispatch".into()],
-            writes_left: 1,
+            writes_left: 2,
             calls_left: 50,
             created_at: CLOCK_START_MS,
             heartbeat_at: CLOCK_START_MS,
@@ -1223,24 +1223,39 @@ async fn a_plugin_dispatch_cannot_name_an_upload() {
     )
     .await
     .unwrap();
-    let req = Request::builder()
-        .method("POST")
-        .uri("/v1/repos/acme/web/dispatch")
-        .header("authorization", format!("Bearer tok-{}", mcp.id))
-        .header(DELEGATED_CALLER_HANDLE_HEADER, value)
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({
-                "ref": "refs/heads/main",
-                "pipeline": "notes",
-                "params": { "notes": { "upload": "u1" } }
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    let (status, body) = read(send(&w.broker, req).await).await;
+    let dispatch = |handle: &str, more: Value| {
+        let mut body = json!({ "ref": "refs/heads/main", "pipeline": "notes" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/repos/acme/web/dispatch")
+            .header("authorization", format!("Bearer tok-{}", mcp.id))
+            .header(DELEGATED_CALLER_HANDLE_HEADER, handle)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async { read(send(&w.broker, req).await).await }
+    };
+    let (status, body) =
+        dispatch(value, json!({ "params": { "notes": { "upload": "u1" } } })).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("an app cannot put an Upload"), "{body}");
+
+    // A NUL is refused here too: the handler leaves it to the router. A caller
+    // who is not known is told only that.
+    let nul = json!({ "reason": "ship\u{0}" });
+    let (status, body) = dispatch(value, nul.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("NUL"), "{body}");
+    let (status, body) = dispatch("scarab_dch_nobodys", nul).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    // Both refusals of the known caller are in the journal, and each spent a
+    // write, as a call is paid for before its body is read.
+    let refused = |status| ("repo.dispatch".to_string(), Some(status));
+    assert_eq!(journal(&w.tdb.pool).await, [refused(403), refused(400)]);
+    assert_eq!(counters(&w.tdb.pool, "h-dispatch").await, (48, 0));
     assert!(w.pg.list_runs(100).await.unwrap().is_empty());
     w.cleanup().await;
 }

@@ -458,6 +458,7 @@ impl utoipa::Modify for StepUpResponses {
 /// - 400 where there is a path, a query or a body to read, 413 where there is
 ///   a body, and 415 where that body is JSON;
 /// - 404 where the path names something;
+/// - 414 where there is a path or a query that can be too long;
 /// - an error's body is text, or JSON with a `code` ([`CodedError`]). Both are
 ///   listed: a client that reads only one of them misses some refusals.
 ///
@@ -468,7 +469,7 @@ struct ErrorResponses;
 impl ErrorResponses {
     /// The refusals written once, under `components.responses`: each one's
     /// status, name there, text, and whether it can have a `code`.
-    const SHARED: [(&str, &str, &str, bool); 6] = [
+    const SHARED: [(&str, &str, &str, bool); 7] = [
         (
             "401",
             "NotSignedIn",
@@ -484,7 +485,7 @@ impl ErrorResponses {
         (
             "400",
             "Unreadable",
-            "the path, the query or the body cannot be read",
+            "the path, the query or the body cannot be read, or holds the NUL character",
             true,
         ),
         (
@@ -498,6 +499,12 @@ impl ErrorResponses {
             "TooLarge",
             "the body is larger than the server reads",
             true,
+        ),
+        (
+            "414",
+            "UrlTooLong",
+            "the URL is longer than the server reads: about 64 KiB, and less behind some proxies. No body",
+            false,
         ),
         (
             "415",
@@ -535,7 +542,10 @@ impl utoipa::Modify for ErrorResponses {
         let components = openapi.components.get_or_insert_with(Default::default);
         for (_, name, text, coded) in Self::SHARED {
             let mut response = ResponseBuilder::new().description(text).build();
-            Self::name_bodies(&mut response, coded);
+            // The HTTP library answers it, before a route is found.
+            if name != "UrlTooLong" {
+                Self::name_bodies(&mut response, coded);
+            }
             components
                 .responses
                 .insert(name.to_string(), RefOr::T(response));
@@ -546,7 +556,6 @@ impl utoipa::Modify for ErrorResponses {
                 let body = op.request_body.as_ref();
                 let takes_json = body.is_some_and(|b| b.content.contains_key("application/json"));
                 let takes_body = body.is_some();
-                let takes_input = takes_body || op.parameters.is_some();
                 let responses = &mut op.responses.responses;
                 // `/oauth/` answers errors in the form RFC 6749 gives them.
                 if !path.starts_with("/oauth/") {
@@ -561,7 +570,9 @@ impl utoipa::Modify for ErrorResponses {
                 for (status, name, _, _) in Self::SHARED {
                     let applies = match status {
                         "401" | "403" => !public,
-                        "400" => takes_input,
+                        // Any URL can hold a NUL or be too long, also one
+                        // with a query the operation does not read.
+                        "400" | "414" => true,
                         "404" => path.contains('{'),
                         "413" => takes_body,
                         _ => takes_json,

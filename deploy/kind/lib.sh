@@ -164,8 +164,19 @@ active_step_pods() {
     --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name | wc -l | tr -d ' '
 }
 
+# lock_stack: take the stack for this process, or fail. up.sh and api-test.sh
+# hold it, so that no second run restarts the server under a running one. It is
+# a lock on file descriptor 9, which the kernel drops when the process and the
+# children that have the descriptor are gone: nothing is left to clean after a
+# SIGKILL. Start what stays in the background with `9>&-`.
+lock_stack() {
+  mkdir -p "$kind_dir/.state"
+  exec 9>"$kind_dir/.state/stack.lock"
+  python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null
+}
+
 # The databases of the stack's modes, all on the one Postgres (up.sh).
-mode_databases="scarab scarab_dogfood scarab_e2e scarab_chaos"
+mode_databases="scarab scarab_dogfood scarab_e2e scarab_chaos scarab_api"
 
 # ended_runs DB GRACE_MS IDS: which of IDS (Run ids joined by `,`, UUIDs only)
 # are Runs of DB that ended at least GRACE_MS ago, one a line. A database with
