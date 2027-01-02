@@ -54,6 +54,8 @@ release.yml uses that version's section as the GitHub Release text. See
   - The chart's ServiceMonitor follows by itself. The Data Depot's `/metrics` stays where it is.
   - If you pin `image.tag` to 0.37 or older with this chart, set `metrics.port: ""`: that server does not know the setting, and the targets would be down.
   - If port 9090 is already your `plugins.brokerPort`, the render fails and says so. Pick another one.
+  - `helm upgrade --reuse-values` keeps it on the API's port, open as before. Set `metrics.port: 9090` there, and check that
+    `curl -i https://<your-scarab>/metrics` answers 404.
   - To keep it as it was, set `metrics.port: ""`. A server without the chart keeps it on the API's port until you set `SCARAB_METRICS_ADDR`.
 
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
@@ -62,7 +64,9 @@ release.yml uses that version's section as the GitHub Release text. See
   - To delete the events of one Run, name it first in the same transaction: `SET LOCAL scarab.removing_run = '<run id>'`, one transaction for each Run.
     Changing an event is always refused. `TRUNCATE` is not stopped.
   - A backup and its restore are not affected.
-  - The first start after the upgrade waits up to 5 seconds for running writes. If it fails with a lock timeout, the restart tries again.
+  - The first start after the upgrade waits up to 5 seconds for running writes to `events`, and the servers that still run wait with theirs. If it
+    fails with a lock timeout, the restart tries again. If it keeps failing, a transaction is open or a long vacuum of `events` is running, which
+    can take hours on a large table. `pg_stat_activity` shows it. Let it end first.
 
   [Can the records be altered](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/#can-the-records-be-altered).
 - **A JSON body with a missing or mistyped field gets 400, and no longer 422,** from every call for Environments, Policies, libraries, GitHub Apps,
@@ -87,8 +91,8 @@ release.yml uses that version's section as the GitHub Release text. See
   lost role too. Service accounts go on.
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
 - **End every session and token after a restore.** `scarab-server admin end-access --reason "…"`, run in the server's Pod, ends sessions, API tokens,
-  service accounts' tokens and connected apps, or one kind with `--only`. `--dry-run` counts them first. It is recorded as
-  `access.operator_ended`.
+  service accounts' tokens and connected apps. `--dry-run` counts them first. It is recorded as `access.operator_ended`. It does not undo what else the
+  restore brought back, such as roles, passkeys and removed people. The page has the order of the steps.
   [Ending everybody's sessions and tokens](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens).
 - **An Environment can keep people from approving their own Runs.** Clear **Whoever started a run may approve it** on its page, or set
   `approval_gate.self_approval: refuse`, also in Helm. The approval of whoever started or reran the Run, or retried a rejected gate, then does not count, and a Run whose starter Scarab does not

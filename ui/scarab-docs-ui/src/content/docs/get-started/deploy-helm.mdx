@@ -792,27 +792,44 @@ ended it.
 
 #### Ending everybody's sessions and tokens
 
-After you restored the database from a backup, a session or token that somebody ended since the backup works again. This command ends all of
-them, in the server's Pod:
+After you restored the database from a backup, a session or token that somebody ended since the backup works again. So does everything else
+that was taken away since, and this command ends only the sessions and tokens:
 
-```sh
-kubectl exec -n scarab deploy/scarab -c scarab-server -- \
-  scarab-server admin end-access --reason "restored the backup of 1 March" --dry-run
-```
+1. **Keep people out.** Leave the ingress closed, and the server's Service out of reach. From the moment a server starts on the restored database until the
+   command is done, it accepts what came back. Someone who was removed could use their old session and passkey to give a role to another
+   account.
+2. **Start one server.** If the backup is from before an upgrade, the server has to start once first: it brings the database up to date, which the
+   command never does.
+3. **Run the command** in the server's Pod. With `--dry-run` it prints how many it would end:
 
-It prints how many it would end. Run it again without `--dry-run` to end them: sessions, people's API tokens, the tokens of service accounts,
-and connected apps. `--only` with `sessions`, `api-tokens`, `service-account-tokens` or `connected-apps` ends one kind. A running server refuses
-what ended from the next request on.
+   ```sh
+   kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+     scarab-server admin end-access --reason "amy: restored the backup of 1 March" --dry-run
+   ```
 
-The install-wide security log has it as `access.operator_ended`, with the counts, your reason, the host and the OS user. When the record cannot be
-written, nothing ends. People sign in again, and whoever needs a token makes a new one.
+   Run it again without `--dry-run` to end them: sessions, people's API tokens, the tokens of service accounts, and connected apps.
+4. **Take away what else came back**, in the list below. For changes that need a passkey, open the ingress to yourself alone.
+5. **Read the install-wide [security log](#the-security-event-log)** from the restore up to now, `GET /v1/security/events` as an owner, and look for a change nobody can explain.
+6. **Let people in.** They sign in again, and whoever needs a token makes a new one.
 
-It does not end or change:
+These are as the backup had them, and the command does not change them:
 
-- roles, and the people, groups and service accounts themselves. Somebody whose access was removed after the backup can sign in again, with the roles they
-  had, until you [remove them](/scarab-ci/usage/access-reviews/#remove-a-person) again;
-- passkeys, secrets, webhook secrets and forge connections;
-- Runs and plugins. A Step that runs goes on with the credentials it was given.
+- **Removed people.** They can sign in again, with the roles they had. [Remove them](/scarab-ci/usage/access-reviews/#remove-a-person) again.
+- **Roles that were taken away.** Compare an [access review](/scarab-ci/usage/access-reviews/#list-who-has-access) with the newest one you kept.
+- **Passkeys that were removed**, such as that of a lost laptop. Remove them again, or all of a person's with `scarab-server admin reset-passkeys`.
+- **Secrets that were rotated.** They have their old value. Enter the new one again. The same goes for webhook secrets and forge connections.
+- **Runs and plugins.** A Step that runs goes on with the credentials it was given.
+
+If a server runs meanwhile, it refuses what ended from the next request on. An open log or debug shell closes within about 30 seconds. Sign-ins and new
+tokens wait while the command works, a few seconds at most. It looks twice, because the server may have let somebody in just before and store their
+new token just after. A server that is slower than that can still store one, so keep people out. If a write or a vacuum of these tables goes on for more than 2
+seconds, the command says so and whether anything ended. Run it again.
+
+The install-wide security log has it as `access.operator_ended`, with the counts and your reason, and a second one if the second look found
+something. When the record cannot be written, nothing ends. An org's own security log has no line of it, so tell the admins of each org why their
+tokens stopped. The `host` and `os_user` in the record are the Pod's name and the user of its container, the same whoever runs the command. So
+name yourself in `--reason`. Proof of who it was is in the audit log of Kubernetes, if your cluster keeps one: it has the `exec`. Somebody with the database login can
+also end access by hand, and that leaves no record.
 
 ### Sign-in records
 
@@ -865,9 +882,12 @@ scarab:
   audit:
     clientAddress: true
   clientIpHeader: X-Real-IP           # the header your ingress writes it into
-  trustedProxies: [10.42.0.0/16]      # where your ingress connects from
+  trustedProxies: [192.0.2.16/28]     # the addresses of your ingress controller, and of nothing else
 ```
 
+- **Do not name the range of all Pods in `trustedProxies`.** Step Pods are in it, and a Step that calls the server could then write any address into the header
+  and have it recorded. Name the ingress controller's own addresses. If its Pods share a range with Step Pods, give them one of their own, or run
+  the controller on the node's network and keep Step Pods off those nodes.
 - A `signed_in` record, and a refused sign-in that has a record of its own, then has `client_address`. The record that counts several refusals has
   none, since they can come from many clients. Nor has a sign-out, or a session that was ended.
 - Each line of the [access log](#the-access-log) has `client_address` too, except where a plugin read something for a person.
@@ -877,7 +897,9 @@ scarab:
   needs `externalTrafficPolicy: Local`, or Kubernetes puts a node's address in its place.
 - Scarab takes the last entry of the header. With a CDN in front of the ingress, that is the CDN's address: have the ingress copy the header in which the
   CDN names the client into one of its own, and name that one.
-- Outside Helm the setting is `SCARAB_AUDIT_CLIENT_ADDRESS`. The chart does not render with the setting on, `ingress.enabled` and no `clientIpHeader`.
+- With an Ingress of your own, or a Gateway, `ingress.enabled` is `false` and the chart cannot see it. Without `clientIpHeader`, each record then has the
+  proxy's address. The server logs a warning at start when the setting is on and no header is named.
+- Outside Helm the setting is `SCARAB_AUDIT_CLIENT_ADDRESS`, `true` or `false`. The chart does not render with the setting on, `ingress.enabled` and no `clientIpHeader`.
 
 In many countries the address is personal data. The company that runs Scarab is responsible for it, and it usually belongs in the company's privacy
 notice for its staff. Before you turn it on, ask whoever handles privacy for you. Scarab deletes the address with the sign-in record, after

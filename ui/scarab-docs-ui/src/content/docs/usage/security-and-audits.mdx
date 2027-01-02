@@ -64,7 +64,8 @@ record only if you [turn that on](/scarab-ci/get-started/deploy-helm/#client-add
 Those to roles and secrets, and those that loosen a rule. One confirmation holds for 5 minutes, and the most sensitive changes ask each time. A person adds the first
 passkey within 5 minutes of a sign-in, so it is as safe as that sign-in. Passkeys synced between devices are accepted. An operator with the database login can
 reset somebody's passkeys with `scarab-server admin reset-passkeys`, and end everybody's sessions and tokens with
-[`scarab-server admin end-access`](/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens). Both are recorded.
+[`scarab-server admin end-access`](/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens). Each of them records itself, with the
+Pod and the reason. Who it was is in the audit log of Kubernetes, if your cluster keeps one. The database login can also change these rows by hand, and that leaves no record.
 
 **Evidence:** **Organization settings › Security**, the row **Passkeys**: **Admins without one** names them, or it says that every admin has one. Owners without a passkey are
 named only to an owner. The API is `GET /v1/orgs/{org}/security/summary`.
@@ -83,7 +84,8 @@ end. Anybody with a role can make a token up to that role, and you cannot limit 
 ### Who approves a deploy, and can they approve their own?
 
 An [Environment](/scarab-ci/usage/environments/) names approvers. With `self_approval: refuse`, the approval of whoever
-[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve, unless an admin set `unknown_starter: usual_approvals`. The author of the commit is somebody
+[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve, unless an admin set `unknown_starter: usual_approvals`. The gate then says,
+while it waits, that the starter is not known. After the release the Run page looks like that of any other Run, so check the starter of each Run you sample. The author of the commit is somebody
 else if another person pushed it, and Scarab does not check that the commit was reviewed.
 
 **Evidence:** the Run page, with commit, starter, approver and time. To sample, filter a repository's Runs by Environment.
@@ -196,7 +198,7 @@ An audit often looks back over months, so set these before that period starts. N
 | `scarab.audit.clientAddress` | `true` if your auditor wants to know from where people signed in. [Ask whoever handles privacy for you](/scarab-ci/get-started/deploy-helm/#client-addresses) first | `false`: no address is kept |
 | `events.webhook.url` and `secrets.eventsWebhookSecret` | your log store, or a service in front of it, and a signing key | none: nothing is sent |
 | `prometheusRule.enabled`, with `serviceMonitor.enabled` or a `selector` | `true` | `false` |
-| `metrics.port` | leave it set | `9090`, which the chart opens only inside the cluster. `/metrics` asks for no credential |
+| `metrics.port` | leave it set | `9090`, which the chart opens only inside the cluster, to Step Pods too. `/metrics` asks for no credential; a NetworkPolicy can limit it to Prometheus. After an upgrade with `--reuse-values` it can still be on the API's port: `curl -i https://<your-scarab>/metrics` must answer 404 |
 | `SCARAB_RETENTION_LOG_DAYS` and `SCARAB_RETENTION_ARTIFACT_DAYS` in `scarab.extraEnv` | as long as your auditor may ask for a Step's log, such as 400 | 30 and 90 |
 | `sslmode` in the Postgres URL | `verify-full`. With a CA of your own, add `sslrootcert` and mount the file in the server and the Depot | `prefer`: no TLS if the database does not offer it |
 | Approvers of each Environment that matters | two people or more, or a group | none: no approval is asked for |
