@@ -70,6 +70,18 @@ pub const RUN_HAS_PENDING: &str = concat!(
 /// How many messages are pending.
 pub const COUNT_PENDING: &str = concat!("SELECT count(*) AS n FROM outbox WHERE ", pending!());
 
+/// When the oldest pending message of the kinds `$1` was written: the first
+/// entry of each kind in the index.
+pub const OLDEST_PENDING: &str = concat!(
+    "SELECT min(oldest.created_at) AS at
+     FROM unnest($1::text[]) AS k(kind)
+     CROSS JOIN LATERAL (
+         SELECT created_at FROM outbox
+         WHERE outbox.kind = k.kind AND ",
+    pending!(),
+    " ORDER BY id LIMIT 1) oldest"
+);
+
 /// `prune_sent_outbox`'s statement: `$1` the message to go on after, `$2` the
 /// time on the server's clock, `$3` how long a message is kept, `$4` how many
 /// to look at. It walks the table by `id`, because by Run it would ask at every

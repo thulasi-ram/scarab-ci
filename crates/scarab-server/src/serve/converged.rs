@@ -23,10 +23,10 @@ use scarab_identity::IdentityStore;
 
 use crate::exec::infra_observer::{live_fences, InfraObserver};
 use crate::exec::log_tail::LogTailer;
-use crate::launch::forge_status::drain_forge_statuses_telling;
+use crate::launch::forge_status::{drain_forge_statuses, drain_forge_statuses_telling};
 use crate::logs::LogService;
 use crate::serve::launch_tasks::{LaunchTasks, SchedulerParts};
-use crate::state::health::DriverHealth;
+use crate::state::health::{DriverHealth, LoopHealth};
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
 /// live log tail is running for every in-flight step (if a `tailer` is wired),
@@ -69,17 +69,18 @@ pub async fn tick_once(
         health: health.clone(),
         wakes: AttemptWakes::new(),
     };
-    let driver = DriverHealth::new();
-    tick_cycle(&driver, &parts, None, tailer, observer).await?;
+    tick_cycle(&LoopHealth::new(), &parts, None, tailer, observer).await?;
     if let Some(forge) = forge {
-        let posts = StatusPosts {
-            forge: forge.clone(),
-            identities: identities.clone(),
-            db: db.clone(),
-            owner: owner.to_string(),
-            public_url: public_url.to_string(),
-        };
-        posts.pass(&driver).await;
+        drain_forge_statuses(
+            &**forge,
+            &**identities,
+            &**db,
+            owner,
+            STATUS_BATCH,
+            STATUS_VISIBILITY_MS,
+            public_url,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -89,7 +90,7 @@ pub async fn tick_once(
 /// stalled) and whether this replica holds the scheduler lease (git-bug
 /// afa9f07). Launches go to `slots` when it is given.
 async fn tick_cycle(
-    driver: &DriverHealth,
+    driver: &LoopHealth,
     parts: &SchedulerParts,
     slots: Option<&dyn LaunchSlots>,
     tailer: Option<&LogTailer>,
@@ -149,6 +150,16 @@ async fn tick_cycle(
     Ok(())
 }
 
+/// How many messages of each kind one pass of the status drain claims.
+const STATUS_BATCH: u32 = 32;
+
+/// How long a status whose post failed waits for its next try.
+const STATUS_VISIBILITY_MS: i64 = 30_000;
+
+/// The longest the status drain waits for a cycle to end before it runs
+/// anyway: a cycle can take minutes over many Runs, or hang.
+const LONGEST_STATUS_PAUSE: Duration = Duration::from_secs(2);
+
 /// What posts the pending commit statuses (git-bug 31b826c). Every replica
 /// has one, scheduler leader or not: the claim on a message keeps two of them
 /// off it, and [`drain_forge_statuses_telling`] says what else holds when
@@ -165,7 +176,7 @@ struct StatusPosts {
 impl StatusPosts {
     /// Post one batch, recording each post in `health` as progress. What fails
     /// stays on the outbox for a later pass (at-least-once, idempotent).
-    async fn pass(&self, health: &DriverHealth) {
+    async fn pass(&self, health: &LoopHealth) {
         const LEG: &str = "forge status drain";
         health.enter(LEG);
         if let Err(e) = drain_forge_statuses_telling(
@@ -173,8 +184,8 @@ impl StatusPosts {
             &*self.identities,
             &*self.db,
             &self.owner,
-            32,
-            30_000,
+            STATUS_BATCH,
+            STATUS_VISIBILITY_MS,
             &self.public_url,
             &|| health.enter(LEG),
         )
@@ -280,11 +291,12 @@ async fn ensure_service_tails(db: &Arc<dyn Db>, tailer: &LogTailer) -> Result<()
 /// running step, using the same `executor` as the launch path.
 ///
 /// When `forge` is supplied a second task posts the commit statuses: one pass
-/// at the end of each cycle, as soon as when the cycle did it itself, and no
-/// more often. A cycle that ends during a pass is followed by one more. The
-/// pass has the driver's stall cutoff to itself, and its progress is kept apart
-/// from `driver`'s, so `/livez` and the scheduler's metrics say nothing about
-/// the forge. It stops with the driver, and a panic in it stops the driver.
+/// at the end of each cycle, as soon as when the cycle did it itself, and one
+/// every [`LONGEST_STATUS_PAUSE`] while a cycle goes on for longer. A cycle
+/// that ends during a pass is followed by one more. The pass has the driver's
+/// stall cutoff to itself. Its progress is apart from the cycle's, so neither
+/// hides that the other is stuck, and `/livez` reads both. It stops with the
+/// driver, and a panic in it stops the driver.
 // Wiring seam: all inputs are distinct composition-root dependencies, so bundling
 // them into a config struct would only add indirection.
 #[allow(clippy::too_many_arguments)]
@@ -355,12 +367,15 @@ pub fn spawn_driver(
         // Keeps one permit, so a cycle that ends during a pass is not missed.
         let cycle_ended = Arc::new(tokio::sync::Notify::new());
         if let Some(posts) = posts {
-            let health = DriverHealth::with_limits(stall_cutoff, driver.stalled_after());
-            let cycle_ended = cycle_ended.clone();
+            let (driver, cycle_ended) = (driver.clone(), cycle_ended.clone());
             loops.spawn(async move {
-                let pause = || cycle_ended.notified();
-                drive(&health, pause, stall_cutoff, || {
-                    let (posts, health) = (&posts, &health);
+                let health = &driver.status_posts;
+                let pause = || async {
+                    let ended = cycle_ended.notified();
+                    let _ = tokio::time::timeout(LONGEST_STATUS_PAUSE, ended).await;
+                };
+                drive(health, pause, stall_cutoff, || {
+                    let posts = &posts;
                     async move {
                         posts.pass(health).await;
                         Ok(())
@@ -371,7 +386,7 @@ pub fn spawn_driver(
         }
         loops.spawn(async move {
             let pause = || tokio::time::sleep(interval);
-            drive(&driver, pause, stall_cutoff, || {
+            drive(&driver.cycle, pause, stall_cutoff, || {
                 let (ctx, cycle_ended) = (ctx.clone(), cycle_ended.clone());
                 async move {
                     let ticked = ctx.run().await;
@@ -390,10 +405,6 @@ pub fn spawn_driver(
             }
         }
     });
-    // A driver that stops (a panic, or the loop returning) leaves runs
-    // pending with nothing logged (git-bug afa9f07): end the process, so
-    // Kubernetes starts a new one. Aborting the returned handle at shutdown
-    // aborts the loop with it and exits nothing.
     // A driver that stops (a panic, or the loop returning) leaves runs
     // pending with nothing logged (git-bug afa9f07): shut the process down
     // through its graceful path, which then exits non-zero, so Kubernetes
@@ -420,7 +431,7 @@ struct CycleInputs {
 impl CycleInputs {
     async fn run(&self) -> Result<(), SchedulerError> {
         tick_cycle(
-            &self.driver,
+            &self.driver.cycle,
             &self.parts,
             Some(&self.launches),
             self.tailer.as_ref(),
@@ -439,7 +450,7 @@ const PROGRESS_CHECK: Duration = Duration::from_secs(1);
 /// making progress runs as long as it takes. A pause has no limit. Never
 /// returns.
 async fn drive<F, P>(
-    driver: &DriverHealth,
+    health: &LoopHealth,
     mut pause: impl FnMut() -> P,
     stall_cutoff: Duration,
     mut cycle: impl FnMut() -> F,
@@ -448,7 +459,7 @@ async fn drive<F, P>(
     P: std::future::Future<Output = ()>,
 {
     loop {
-        driver.enter("start");
+        health.enter("start");
         let run = cycle();
         tokio::pin!(run);
         let mut check = tokio::time::interval(PROGRESS_CHECK);
@@ -461,9 +472,10 @@ async fn drive<F, P>(
                     break;
                 }
                 _ = check.tick() => {
-                    if driver.observe() > stall_cutoff {
+                    if health.observe() > stall_cutoff {
+                        health.count_cut_off();
                         tracing::warn!(
-                            part = driver.leg(),
+                            part = health.leg(),
                             stalled_secs = stall_cutoff.as_secs(),
                             "a converged driver cycle made no progress within its limit; it was \
                              cut off and the next cycle starts"
@@ -544,7 +556,7 @@ mod driver_tests {
     /// progress is never cut, however long it takes.
     #[tokio::test(start_paused = true)]
     async fn a_stuck_cycle_is_cut_off_and_a_slow_one_is_not() {
-        let driver = DriverHealth::new();
+        let driver = LoopHealth::new();
         let runs = AtomicUsize::new(0);
         let finished = AtomicUsize::new(0);
         let pause = || tokio::time::sleep(Duration::from_millis(500));
@@ -586,6 +598,7 @@ mod driver_tests {
             1,
             "the slow cycle finished: it was not cut"
         );
+        assert_eq!(driver.cut_off(), 1);
     }
 
     /// A driver task that panics or returns is reported; aborting the

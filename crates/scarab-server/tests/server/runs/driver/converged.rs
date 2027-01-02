@@ -13,7 +13,8 @@ use tower::ServiceExt;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    ClaimedLaunch, Clock, Db, Executor, LaunchSlots, RunId, RunStatus, Scheduler, StepStatus,
+    ClaimedLaunch, Clock, Db, Executor, LaunchSlots, OutboxId, OutboxMessage, RunId, RunStatus,
+    Scheduler, StepStatus, Timestamp, RUN_STATUS_CHANGED,
 };
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::state::health::DriverHealth;
@@ -190,6 +191,21 @@ impl World {
             panic!("one Run, not {runs:?}");
         };
         run.0.clone()
+    }
+
+    /// Hang the next call of `method` of the store; the answer comes once it is
+    /// made.
+    fn hang_next(&self, method: &'static str) -> tokio::sync::oneshot::Receiver<()> {
+        let (inside, hangs) = tokio::sync::oneshot::channel();
+        let hook = move || {
+            let hang = async move {
+                let _ = inside.send(());
+                std::future::pending::<()>().await;
+            };
+            Box::pin(hang) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        };
+        self.db.interleave_before_next(method, Box::new(hook));
+        hangs
     }
 
     /// The states posted so far, once the last of them is `state`.
@@ -394,20 +410,14 @@ async fn a_forge_that_does_not_answer_holds_up_no_run() {
 }
 
 /// A pass of the forge status drain that hangs, in a call with no time limit
-/// of its own, is cut off at the driver's limit, and the next pass posts.
+/// of its own, is cut off at the driver's limit, and the next pass posts the
+/// Run's next status. It guards the limit of the task the drain has now: when
+/// the drain was part of the cycle, the cycle's limit did this. Kills: a drain
+/// run without `drive`.
 #[tokio::test]
 async fn a_status_pass_that_never_returns_is_cut_off() {
     let w = World::new();
-    let (inside, hangs) = tokio::sync::oneshot::channel::<()>();
-    w.db.interleave_before_next(
-        "newest_refusal_statuses",
-        Box::new(move || {
-            Box::pin(async move {
-                let _ = inside.send(());
-                std::future::pending::<()>().await
-            })
-        }),
-    );
+    let hangs = w.hang_next("newest_refusal_statuses");
     let run = w.push().await;
     let health = DriverHealth::with_limits(Duration::from_millis(500), Duration::from_secs(60));
     let server = w.spawn_driver_with("server", health, 50);
@@ -419,6 +429,31 @@ async fn a_status_pass_that_never_returns_is_cut_off() {
     w.exec.script_outcome(ExecState::Succeeded);
     w.wait_succeeded(&run, "the Run waited for the drain").await;
     w.wait_posted(StatusState::Success, "the pass that hung was not cut off")
+        .await;
+    server.abort();
+}
+
+/// A cycle that hangs holds up no status: one written meanwhile is posted
+/// long before the cycle is cut off, which is after 60 s.
+#[tokio::test(start_paused = true)]
+async fn a_cycle_that_hangs_holds_up_no_status() {
+    let w = World::new();
+    let run = w.push().await;
+    let hangs = w.hang_next("run_services");
+    let server = w.spawn_driver("server");
+    hangs.await.expect("the cycle reads the Run's services");
+
+    w.db.enqueue_outbox(&OutboxMessage {
+        id: OutboxId(0),
+        run: RunId(run),
+        kind: RUN_STATUS_CHANGED.into(),
+        payload: serde_json::json!({}),
+        idempotency_key: "written meanwhile".into(),
+        at: Timestamp(1_000),
+    })
+    .await
+    .unwrap();
+    w.wait_posted(StatusState::Pending, "the status waited for the cycle")
         .await;
     server.abort();
 }

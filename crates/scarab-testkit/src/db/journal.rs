@@ -340,4 +340,16 @@ impl JournalStore for InMemoryDb {
     async fn outbox_depth(&self) -> Result<u64, DbError> {
         self.state().outbox_depth()
     }
+
+    async fn oldest_pending_outbox(&self, kinds: &[&str]) -> Result<Option<Timestamp>, DbError> {
+        let state = self.state();
+        // The outbox is in id order.
+        let first = |kind: &&str| {
+            let pending = |e: &&crate::db::OutboxEntry| {
+                e.msg.kind == **kind && !e.dispatched && !e.dead_lettered
+            };
+            state.outbox.iter().find(pending).map(|e| e.msg.at)
+        };
+        Ok(kinds.iter().filter_map(first).min_by_key(|at| at.0))
+    }
 }

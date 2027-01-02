@@ -258,7 +258,7 @@ scarab:
   # in, and the next pass starts. Launching a step, or saving its workspace
   # and artifacts when it ends, runs beside the loop, and is stopped and tried
   # again when it takes longer than driverStallCutoffSecs. Posting commit
-  # statuses also runs beside it, with the same limit. When the loop has
+  # statuses also runs beside it, with the same limit. When either has
   # made no progress for driverStalledAfterSecs, /livez answers 503 and
   # Kubernetes restarts the Pod. Empty => server defaults (60 and 90). The
   # cutoff is 30 to 3600; the second is at least the cutoff plus 30, at most

@@ -1746,6 +1746,10 @@ pub trait JournalStore: Send + Sync {
     /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
     /// backlog a stalled driver shows up as).
     async fn outbox_depth(&self) -> Result<u64, DbError>;
+
+    /// When the oldest pending message of one of `kinds` was written: of each
+    /// kind the one with the lowest id. `None` when none is pending.
+    async fn oldest_pending_outbox(&self, kinds: &[&str]) -> Result<Option<Timestamp>, DbError>;
 }
 
 /// Retention (ADR-0050): the sweeps' work lists and deletes for log

@@ -123,6 +123,31 @@ pub(crate) async fn exposition(st: &AppState) -> Result<Response, ApiError> {
 ",
         st.db.outbox_depth().await?
     ));
+    let statuses = [
+        scarab_engine::RUN_STATUS_CHANGED,
+        scarab_engine::REFUSAL_STATUS,
+        scarab_engine::CHECK_LANE_CHANGED,
+    ];
+    let oldest = st.db.oldest_pending_outbox(&statuses).await?;
+    let now = st.clock.now().await.0;
+    out.push_str(&format!(
+        "# HELP scarab_forge_status_oldest_seconds Seconds since the oldest commit status not posted yet was written.
+# TYPE scarab_forge_status_oldest_seconds gauge
+scarab_forge_status_oldest_seconds {}
+",
+        oldest.map_or(0, |at| (now - at.0).max(0) / 1000)
+    ));
+    if let Some(driver) = &st.driver_health {
+        out.push_str(&format!(
+            "# HELP scarab_driver_cut_off_total Passes of a loop of the scheduler driver stopped for making no progress.
+# TYPE scarab_driver_cut_off_total counter
+scarab_driver_cut_off_total{{loop=\"scheduler\"}} {}
+scarab_driver_cut_off_total{{loop=\"statuses\"}} {}
+",
+            driver.cycle.cut_off(),
+            driver.status_posts.cut_off()
+        ));
+    }
     // Only on the replica that holds the lease, so that no series at all also
     // says something: no replica schedules.
     if let Some(idle) = st.driver_health.as_ref().and_then(|d| d.leader_idle()) {
@@ -175,7 +200,8 @@ pub(crate) async fn healthz() -> &'static str {
 }
 
 /// `GET /livez` (git-bug afa9f07): `/healthz`, and also 503 when this
-/// replica's converged driver has made no progress for its stalled-after
+/// replica's converged driver, or its task that posts commit statuses, has
+/// made no progress for its stalled-after
 /// limit (`SCARAB_DRIVER_STALLED_AFTER_SECS`, default 90 seconds), whether
 /// or not it holds the scheduler lease. Runs then wait with nothing logged,
 /// or a replica waiting to take over could not, and a restart is what
