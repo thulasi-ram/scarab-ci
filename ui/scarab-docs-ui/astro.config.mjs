@@ -76,6 +76,7 @@ export default defineConfig({
         Banner: './src/components/VersionBanner.astro',
         Footer: './src/components/Footer.astro',
         PageTitle: './src/components/PageTitle.astro',
+        PageSidebar: './src/components/PageSidebar.astro',
         Sidebar: './src/components/Sidebar.astro',
       },
       customCss: [
@@ -204,12 +205,11 @@ export default defineConfig({
         {
           label: 'References',
           items: [
-            // The API page (/reference/api/) is the full reference: it indexes
-            // every operation grouped by tag, each linking to its operation
-            // page. Link straight to it — no separate "Overview" node.
+            // Two pages that list their own: every operation, every record.
+            // src/route-data.ts marks the link on the pages they lead to.
             { label: 'API', link: '/reference/api/' },
-            { label: 'ADR', items: [{ autogenerate: { directory: 'tech/adr' } }] },
-            { label: 'Thesis & language (CONTEXT)', slug: 'tech/context' },
+            { label: 'Design records', link: '/tech/adr/readme/' },
+            { label: 'Thesis & language', slug: 'tech/context' },
           ],
         },
       ],

@@ -50,12 +50,13 @@ const dead = [];
 const check = (file) => ({ exists: (p) => existsSync(join(repoRoot, p)), dead: { push: (p) => dead.push(`${file} -> ${p}`) } });
 
 const ctx = rewriteRepoLinks(readFileSync(contextMd, 'utf8'), '.', check('CONTEXT.md'));
-emit(join(outTech, 'context.md'), h1Title(ctx, 'Context'), ctx, 'description: "The thesis, the durability contract, and the ubiquitous language."\n');
+emit(join(outTech, 'context.md'), 'Thesis & language', ctx, 'description: "The thesis, the durability contract, and the ubiquitous language."\n');
 
-// docs/adr/*.md (skip the template) → tech/adr/*.md
+// docs/adr/*.md → tech/adr/*.md. Not the README: the site has its own list of the
+// records (src/pages/tech/adr/readme.astro).
 let count = 0;
 for (const f of readdirSync(docsAdr).sort()) {
-  if (!f.endsWith('.md') || f.startsWith('_')) continue;
+  if (!f.endsWith('.md') || f.startsWith('_') || f === 'README.md') continue;
   const body = rewriteRepoLinks(readFileSync(join(docsAdr, f), 'utf8'), 'docs/adr', check(`docs/adr/${f}`));
   emit(join(outAdr, f), h1Title(body, f.replace(/\.md$/, '')), body);
   count++;
