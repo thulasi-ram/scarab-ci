@@ -494,15 +494,15 @@ async fn the_copy_holds_what_the_dump_held() {
         "the session"
     );
 
-    let later = kept.later.as_ref().expect("the Run after the dump");
-    let (status, _) = get(&http, &format!("/v1/runs/{later}")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "the Run after the dump");
-
     // What an owner starts and cancels here. `restore:nobody` is in the
     // copy's `scarab.oauth.owners`, and an inline Run needs no forge.
     let db = db().await;
     let owner = person(&db, "nobody").await;
     let owner = as_holder_of(&self::session(&db, owner, vec![Role::Owner]).await);
+    // As an owner: anybody else gets 403 for a Run that is not there too.
+    let later = kept.later.as_ref().expect("the Run after the dump");
+    let (status, _) = get(&owner, &format!("/v1/runs/{later}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the Run after the dump");
     let (waits, cancelled) = (hello(&owner).await, hello(&owner).await);
     let cancel = format!("/v1/runs/{cancelled}/cancel");
     call(&owner, Method::POST, &cancel, None).await;
