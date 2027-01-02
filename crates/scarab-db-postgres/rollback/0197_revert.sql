@@ -14,16 +14,33 @@
 -- (so psql exits non-zero when a statement fails).
 --
 -- What goes: both tables with their rows. The audit log keeps who asked and when.
--- Files whose deletion was not finished can be read again until their retention
--- ends, and their Runs can be rerun. To see them first:
---   SELECT run_id, reason FROM run_file_deletions WHERE finished_at IS NULL;
 -- What was deleted stays deleted.
+--
+-- It stops while a deletion is not finished, as the files of that Run could be read
+-- again. Start the newer server and let it finish, or accept it:
+--   PGOPTIONS='-c scarab.drop_unfinished_deletions=yes' psql …
+-- To see them:
+--   SELECT run_id, reason FROM run_file_deletions WHERE finished_at IS NULL;
 --
 -- To go back further, run 0196_revert.sql next, then the scripts it names.
 
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
+
+DO $$
+BEGIN
+    IF to_regclass('run_file_deletions') IS NOT NULL
+       AND current_setting('scarab.drop_unfinished_deletions', true) IS DISTINCT FROM 'yes' THEN
+        -- Nested: a second run never reads a table the first dropped.
+        IF EXISTS (SELECT 1 FROM run_file_deletions WHERE finished_at IS NULL) THEN
+            RAISE EXCEPTION 'files of a Run are still being deleted, and a server before '
+                'migration 0197 would show them again: let the deletion finish, or set '
+                'scarab.drop_unfinished_deletions to yes; nothing was changed';
+        END IF;
+    END IF;
+END
+$$;
 
 DROP TRIGGER IF EXISTS runs_files_being_deleted ON runs;
 DROP FUNCTION IF EXISTS runs_files_being_deleted();

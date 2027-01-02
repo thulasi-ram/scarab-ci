@@ -26,7 +26,7 @@ use scarab_testkit::{InMemoryDb, InMemoryObjectStore};
 use crate::step_up_harness::*;
 
 mod dispatch;
-mod download;
+pub(crate) mod download;
 mod limits;
 mod reuse;
 mod router;

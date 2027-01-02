@@ -8,8 +8,8 @@
   new ones
 - **Confirmed by the owner, 2027-01-02:** an output goes whole or not at all; uploaded files and typed secrets go with the outputs; an off switch, on
   by default
-- **Built:** the request, the refusal of every read, and the deletion of logs and artifacts. Blocked and not deleted yet: the bytes of outputs,
-  uploaded files and secret inputs.
+- **Built:** the request, the refusal of every read, and the deletion of logs and artifacts. A request for outputs, uploaded files and secret
+  inputs is refused: nothing deletes them early yet, so it would never be finished and its Run never rerun.
 
 ## Context
 
@@ -33,10 +33,13 @@ borrow the files and keep them. A trigger on `runs` holds the same for a server 
 Attempt can be read.
 
 **The retention pass deletes.** There is no task beside it. For logs it waits until every unit's ledger is purged, as the ledger has the forge tokens that are
-still to be revoked. A kind is finished when a listing of its prefixes is empty, at least 10 minutes after the first delete, so that a server
-that was still storing something is seen.
+still to be revoked. A kind is finished when a listing of its prefixes is empty, at least 15 minutes after the first delete by the database's clock. A Run is often cancelled right before, and its Pods then have 10 minutes, in which
+the server still stores their files.
 
-**The record stays.** Postgres refuses to delete the rows, or to change what was asked. They say who, when, why, what was covered, and how many objects and bytes went.
+**A pass asks again after it lists.** One that slept through the end of the deletion and a Rerun would list the files of the new Attempt. It is the one
+guard of them.
+
+**The record stays.** Postgres refuses to delete the rows, or to change what was asked. They say who, when, why, what was covered, and about how many objects and bytes went: a server that stops between a delete and its record, or two at once, make the numbers inexact.
 
 **An Attempt that starts after a prune stores its log** (git-bug 76cbf5b). A prune leaves a tombstone for each unit the Run had, and only those
 take no stream.
@@ -57,4 +60,6 @@ in the bucket; backups; what was sent or downloaded.
 - One Admin can delete evidence. The record and its copy at the event receiver are the limit. `SCARAB_RUN_FILE_DELETION=off` is for an install that has
   to keep everything.
 - On a busy repository most outputs are needed by a later Run, so they stay. The preview says so before the Admin confirms.
-- A deletion that asks for outputs is finished only when their bytes are deleted, and until then its Run cannot be rerun.
+- A Run that took a file before the request keeps its own copy. One that is being created then is failed: the insert of its files and the request
+  lock the same row.
+- A rollback to 0.37 stops while a deletion is unfinished, since that server would show the files again.

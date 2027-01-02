@@ -451,7 +451,7 @@ pub(crate) const ARTIFACTS_VOLUME: &str = "scarab-artifacts";
 
 /// Grace period for workspace Pods: the egress sidecar ignores SIGTERM and
 /// waits for the control plane to snapshot `/workspace`, bounded by this.
-pub(crate) const WORKSPACE_TERMINATION_GRACE_SECS: i64 = 600;
+pub const WORKSPACE_TERMINATION_GRACE_SECS: i64 = 600;
 
 /// The global default step deadline in seconds (ADR-0047): mandatory, so a
 /// hung Pod can never wedge a run forever. Overridable per step (`timeout:`)

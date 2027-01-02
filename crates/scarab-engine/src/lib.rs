@@ -1814,6 +1814,9 @@ pub enum DbError {
     /// not go on and its snapshots are not pinned.
     #[error("the files of this run are being deleted")]
     RunFilesBeingDeleted,
+    /// An admin had the uploaded files of the Run deleted that a new Run takes one from.
+    #[error("an admin deleted the files of the run that this run takes a file from")]
+    SourceFilesDeleted,
     #[error("db error: {0}")]
     Other(String),
 }

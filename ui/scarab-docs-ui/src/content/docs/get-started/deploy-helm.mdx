@@ -1087,29 +1087,29 @@ The request is for a signed-in browser and asks for a passkey each time; an API 
 
 ```
 POST /v1/runs/<run id>/file-deletions
-{"logs": true, "artifacts": true, "outputs": false, "reason": "a token was printed"}
+{"logs": true, "artifacts": true, "reason": "a token was printed"}
 ```
 
 - From the answer on, nobody can read or download these files through Scarab: each such read answers 410. A download that
   began before may finish.
-- The stored bytes of logs and artifacts are deleted after that, most of the time within 15 minutes. Logs wait until the forge tokens of
-  the Run's Steps are revoked. A kind is finished when a listing of the bucket shows that none is left.
-- `outputs` stands for the stored outputs of its Steps, the files uploaded for the Run and the secrets typed for it. Nobody can read them from the
-  answer on. `GET` on the same path says for each kind whether its bytes are deleted.
-- Until the deletion is finished, the Run cannot be rerun, retried or pinned, and no Run can take a file from it.
+- The stored bytes are deleted after that, most of the time within 15 minutes. Logs wait until the forge tokens of
+  the Run's Steps are revoked. A kind is finished when a listing of the bucket shows that none is left, 15 minutes or more after the
+  first delete: a cancelled Step has 10 minutes to end, and can store a file until then.
+- Until the deletion is finished, the Run cannot be rerun, retried or pinned. `GET` on the same path says how far it is, with the objects
+  and bytes it deleted. These numbers can be a little too high or too low when a server stopped in the middle.
 - The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
   reason, which everybody who can read the Run can see: `GET` on the same path. A reason has 1 to 200 characters, and one that
   holds a secret of the org of 20 characters or more, or is one, is refused.
 - The security event log has `run.files.deletion_requested`, and `run.files.deletion_finished` when all of it is deleted.
 
-It is refused with 409 while the Run goes on, while its snapshots are pinned, while another deletion of it is not finished, and for `outputs`
-while `retention.depotExpiry` is not `on`. `GET /v1/runs/<run id>/file-deletions/preview` says so before, and names up to 5 Runs that
-need a stored output of it. An output goes whole or not at all: one that another Run needs any file of stays.
+It is refused with 409 while the Run goes on, while its snapshots are pinned and while another deletion of it is not finished.
+`GET /v1/runs/<run id>/file-deletions/preview` says so before.
 
 What is not deleted:
 
-- **A file published as an artifact is in the stored output of its Step too.** Deleting artifacts alone leaves it there.
-- Copies on the Data Depot's disk, until it needs the space, and Caches that the Run saved. To clear the disk, replace its volume.
+- **Stored outputs, files uploaded for the Run and secrets typed for it.** They go when their own period ends, and a request with
+  `"outputs": true` is refused. A file published as an artifact is in the stored output of its Step too, and can be read there.
+- Caches that the Run saved.
 - Objects in a bucket with versioning or an object lock, until the bucket's own rule removes them.
 - Backups of the bucket and the database. After a restore from one, the files are back and the record may not be: repeat the deletion.
 - The same bytes stored by another Run, events that were sent to your event address, what the forge or a plugin was sent, the log

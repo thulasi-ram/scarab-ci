@@ -9,8 +9,6 @@ use crate::*;
 /// How the rows of each are tied to a Run is in the test `run_expiry::rows`, which
 /// fails for a table of the schema that nobody has placed.
 pub const RUN_TABLES: &[&str] = &[
-    "run_file_deletions",
-    "run_file_deletion_kinds",
     "step_runs",
     "attempts",
     "run_services",
@@ -44,6 +42,8 @@ pub const RUN_TABLES: &[&str] = &[
     "step_up_requests",
     "webauthn_challenges",
     "org_security_events",
+    "run_file_deletions",
+    "run_file_deletion_kinds",
     "cache_entries",
     "event_relay_refused",
 ];

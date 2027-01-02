@@ -60,6 +60,7 @@ pub use pod::services::{build_network_policy, build_service, build_service_pod};
 pub use pod::workspace::{
     eager_fetch_total, sandbox_is_launchable, workspace_feed_is_satisfiable, ARTIFACTS_MOUNT_PATH,
     DEFAULT_STEP_TIMEOUT_SECS, DEFAULT_WSFETCH_IMAGE, WORKSPACE_MOUNT_PATH,
+    WORKSPACE_TERMINATION_GRACE_SECS,
 };
 pub use pod::{build_pod, ResultsEgress, WorkspaceFetch};
 pub use status::{

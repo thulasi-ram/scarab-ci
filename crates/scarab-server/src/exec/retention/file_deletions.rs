@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scarab_db_postgres::file_deletions::{FileDeletionWork, Removed};
+use scarab_db_postgres::file_deletions::{FileDeletionBegun, FileDeletionWork, Removed};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{Clock, RunFileDeletion, RunFileKind, Timestamp};
@@ -13,10 +13,16 @@ use scarab_identity::{security_event_kind as kind, SecurityEvent};
 use scarab_storage::{ObjectStore, StorageError};
 use sha2::{Digest, Sha256};
 
-use super::{REDELETE_AFTER_MS, RETENTION_LEASE, RETENTION_LEASE_TTL_MS, SWEEP_BATCH};
+use super::{RETENTION_LEASE, RETENTION_LEASE_TTL_MS, SWEEP_BATCH};
 
 /// What this pass deletes. The others wait: nobody reads them, and their bytes stay.
 const DELETED_HERE: [RunFileKind; 2] = [RunFileKind::Logs, RunFileKind::Artifacts];
+
+/// How long after the first delete an empty listing says that nothing comes any more. A
+/// Run is often cancelled right before: its Pods live on for their grace period, in
+/// which the server still stores their artifacts and logs. 5 minutes more for the server
+/// that stores the last of them.
+const SETTLE_MS: i64 = (scarab_executor_k8s::WORKSPACE_TERMINATION_GRACE_SECS + 5 * 60) * 1000;
 
 /// One pass over the unfinished deletions. Returns how many of them it finished. A
 /// replica without the lease does nothing. What fails for one Run is logged and tried
@@ -34,14 +40,13 @@ pub async fn sweep_file_deletions(
     if lease.owner != owner {
         return Ok(0);
     }
-    let now = clock.now().await;
     let work = db
         .file_deletion_work(&DELETED_HERE, SWEEP_BATCH)
         .await
         .map_err(|e| e.to_string())?;
     let mut finished = 0;
     for work in &work {
-        match delete_files(db, store, work, now).await {
+        match delete_files(db, store, work, clock.now().await).await {
             Ok(done) => finished += u32::from(done),
             Err(e) => tracing::warn!(
                 run = %work.run.0, kind = work.kind.as_str(), error = %e,
@@ -54,16 +59,16 @@ pub async fn sweep_file_deletions(
 
 /// Delete what is left of `work`. Whether the whole deletion is finished with it.
 ///
-/// It is finished when a listing finds nothing, [`REDELETE_AFTER_MS`] or longer after
-/// the first delete: a server or a Step Pod that was storing a file then is done.
+/// It is finished when a listing finds nothing, [`SETTLE_MS`] or longer after the
+/// first delete.
 async fn delete_files(
     db: &PostgresDb,
     store: &Arc<dyn ObjectStore>,
     work: &FileDeletionWork,
     now: Timestamp,
 ) -> Result<bool, String> {
-    let indexed = db.begin_file_deletion(work, now).await;
-    let Some(indexed) = indexed.map_err(|e| e.to_string())? else {
+    let begun = db.begin_file_deletion(work, SETTLE_MS, now).await;
+    let Some(FileDeletionBegun { indexed, settled }) = begun.map_err(|e| e.to_string())? else {
         return Ok(false);
     };
     let prefix = format!("{}/{}/", work.kind.as_str(), work.run.0);
@@ -80,10 +85,7 @@ async fn delete_files(
         return Ok(false);
     }
     if listed.is_empty() && indexed.is_empty() {
-        let waited = work
-            .started_at
-            .is_some_and(|started| now.0 - started.0 >= REDELETE_AFTER_MS);
-        return if waited {
+        return if settled {
             finish(db, work, now).await
         } else {
             Ok(false)

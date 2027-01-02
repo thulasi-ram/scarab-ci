@@ -24174,10 +24174,22 @@
             }
           },
           "403": {
-            "$ref": "#/components/responses/NotAllowed"
+            "description": "the caller may not read the run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "no such run, or you cannot read it",
+            "description": "no such run",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24206,7 +24218,7 @@
           "Runs"
         ],
         "summary": "Delete a run's files before their retention ends",
-        "description": "The bytes of stored outputs, uploaded files and secret inputs are blocked and not\ndeleted yet: nobody can read them, and a deletion that asks for them is not finished.\n\nAdmin of the run's org, in a browser, each time with a passkey.",
+        "description": "Stored outputs, uploaded files and secret inputs are deleted when their own retention\nends, and not before: a request that names `outputs` is refused.\n\nAdmin of the run's org, in a browser, each time with a passkey.",
         "operationId": "delete_run_files",
         "parameters": [
           {
@@ -24266,7 +24278,7 @@
             }
           },
           "403": {
-            "description": "`step_up_required` (mode `action`); `browser_session_required`; not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off",
+            "description": "`step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -24288,7 +24300,7 @@
             }
           },
           "404": {
-            "description": "no such run, or you cannot read it",
+            "description": "no such run",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24303,7 +24315,7 @@
             }
           },
           "409": {
-            "description": "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for and the server deletes no stored outputs. Nothing was deleted",
+            "description": "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24407,7 +24419,7 @@
             }
           },
           "403": {
-            "description": "not an admin of the org",
+            "description": "the caller may not read the run, or is not an admin of the org",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24422,7 +24434,7 @@
             }
           },
           "404": {
-            "description": "no such run, or you cannot read it",
+            "description": "no such run",
             "content": {
               "text/plain": {
                 "schema": {
@@ -32373,7 +32385,7 @@
           },
           "outputs": {
             "type": "boolean",
-            "description": "The stored outputs of its steps, with the files uploaded for the run and the\nsecrets typed for it."
+            "description": "The stored outputs of its steps, with the files uploaded for the run and the\nsecrets typed for it. Refused: this server cannot delete them early."
           },
           "reason": {
             "type": "string",

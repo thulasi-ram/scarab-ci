@@ -2,40 +2,64 @@
 //! through the real router on real Postgres with step-up enforced, and the retention
 //! pass that removes the bytes. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::RunFileRoot;
 use scarab_engine::stores::*;
-use scarab_engine::{ArtifactMeta, AttemptId, Clock, RunId, RunStatus, StepId, Timestamp};
+use scarab_engine::{ArtifactMeta, AttemptId, Clock, DbError, RunId, RunStatus, StepId, Timestamp};
 use scarab_forge::ForgeConnectionStore;
 use scarab_identity::{
     ApiTokenStore, LoginKind, PrincipalToken, PrincipalTokenKind, Role, Scope, Session,
     SessionStore, SignInVia,
 };
+use scarab_secrets::SecretScope;
 use scarab_server::api::runs::file_deletions::RunFileDeletions;
-use scarab_server::config::DepotExpiry;
 use scarab_server::retention::sweep_file_deletions;
 use scarab_server::LogService;
-use scarab_storage::{ObjectStore, StorageError, StoredObject};
-use scarab_testkit::InMemoryObjectStore;
+use scarab_storage::{Cas, ObjectStore, StorageError, StoredObject, TreeEntry, TreeTarget};
+use scarab_testkit::{FakeSecrets, InMemoryObjectStore};
 use scarab_webauthn::soft::SoftPasskey;
 
 use crate::common::{fresh_pg, seed_principal, TestDb};
+use crate::runs::uploads::download::MemTier;
 use crate::step_up_harness::*;
 
 const MINUTE: i64 = 60 * 1000;
 const PATH: &str = "/v1/runs/r1/file-deletions";
+/// A secret of acme.
+const SECRET: &str = "hunter2-hunter2-hunter2";
+
+/// The body of a log object.
+fn log_body() -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    gz.write_all(b"log-bytes").unwrap();
+    gz.finish().unwrap()
+}
 
 /// A bucket that refuses every delete while it is `down`.
 #[derive(Default)]
 struct Bucket {
     objects: InMemoryObjectStore,
     down: AtomicBool,
+    /// The next listing says that it was asked for, and waits.
+    held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl Bucket {
+    fn hold_next_listing(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (asked, was_asked) = oneshot::channel();
+        let (go, goes) = oneshot::channel();
+        *self.held.lock().unwrap() = Some((asked, goes));
+        (was_asked, go)
+    }
 }
 
 #[async_trait::async_trait]
@@ -47,6 +71,11 @@ impl ObjectStore for Bucket {
         self.objects.put(key, data).await
     }
     async fn list_objects(&self, prefix: &str) -> Result<Vec<StoredObject>, StorageError> {
+        let held = self.held.lock().unwrap().take();
+        if let Some((asked, goes)) = held {
+            asked.send(()).unwrap();
+            goes.await.unwrap();
+        }
         self.objects.list_objects(prefix).await
     }
     async fn delete(&self, key: &str) -> Result<(), StorageError> {
@@ -67,9 +96,10 @@ struct World {
     tdb: TestDb,
 }
 
-/// Run r1 of acme/web has ended, with one Attempt of `build`, its log and the artifact
-/// `report`.
-async fn world(enabled: bool, depot_expiry: DepotExpiry) -> Option<World> {
+/// Run r1 of acme/web has ended, with one Attempt of `build`, its log and its output
+/// with `a.txt`, the artifact `report`, a shared service `db` with a log, and the
+/// uploaded file `notes`.
+async fn world(enabled: bool) -> Option<World> {
     let Some((tdb, pg)) = fresh_pg().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
@@ -82,6 +112,13 @@ async fn world(enabled: bool, depot_expiry: DepotExpiry) -> Option<World> {
     }
     let bucket = Arc::new(Bucket::default());
     let (store, objects) = (pg.clone(), bucket.clone());
+    let depot = Arc::new(MemTier::default());
+    let cas: Arc<dyn Cas> = depot.clone();
+    let secrets = FakeSecrets::new().with_secret(
+        &SecretScope::Org { org: "acme".into() },
+        "DEPLOY_KEY",
+        SECRET.as_bytes(),
+    );
     let h = harness_on(Backend::Pg(pg.clone()), move |mut st| {
         st.db = store.clone();
         st.logs = Arc::new(LogService::new(objects.clone(), store.clone()));
@@ -93,11 +130,9 @@ async fn world(enabled: bool, depot_expiry: DepotExpiry) -> Option<World> {
         .with_security_events(store.clone())
         .with_api_tokens(store.clone())
         .with_artifact_store(objects)
-        .with_run_file_deletions(RunFileDeletions {
-            db: store,
-            enabled,
-            depot_expiry,
-        })
+        .with_workspace_cas(cas)
+        .with_secrets(Arc::new(secrets))
+        .with_run_file_deletions(RunFileDeletions { db: store, enabled })
     });
     h.grant("ada", Scope::Org("acme".into()), Role::Admin).await;
     let mut w = World {
@@ -117,6 +152,11 @@ async fn world(enabled: bool, depot_expiry: DepotExpiry) -> Option<World> {
         .await
         .unwrap();
     w.attempt("a1").await;
+    w.pg.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    w.log("service:db", "t1").await;
+    w.store_output(&depot, &run).await;
     w.pg.record_transition(&run, RunStatus::Pending, RunStatus::Running)
         .await
         .unwrap();
@@ -199,17 +239,56 @@ impl World {
              VALUES ('r1', 'build', '{id}', 0)"
         ))
         .await;
-        let key = format!("logs/r1/build/{id}/0");
-        self.bucket.put(&key, b"log-bytes".to_vec()).await.unwrap();
+        self.log("build", id).await;
+    }
+
+    /// A log of one object, its ledger purged as it is once the unit has ended and its
+    /// tokens are revoked.
+    async fn log(&self, step: &str, attempt: &str) {
+        let key = format!("logs/r1/{step}/{attempt}/0");
+        self.bucket.put(&key, log_body()).await.unwrap();
         scarab_testkit::seed_log_row(
             self.pg.as_ref(),
             &RunId("r1".into()),
-            &StepId("build".into()),
-            &AttemptId(id.into()),
+            &StepId(step.into()),
+            &AttemptId(attempt.into()),
             &key,
             9,
         )
         .await;
+        self.run("UPDATE log_units SET purged = true").await;
+    }
+
+    /// `a.txt`, as the output of `build` and as the file of the input `notes`.
+    async fn store_output(&self, depot: &MemTier, run: &RunId) {
+        let blob = depot.put_blob(b"hello").await.unwrap();
+        let file = TreeEntry::new("a.txt", TreeTarget::Blob(blob));
+        let root = depot.put_tree(vec![file]).await.unwrap().0;
+        let (build, a1) = (StepId("build".into()), AttemptId("a1".into()));
+        self.pg
+            .set_step_output(run, &build, &a1, &root, None)
+            .await
+            .unwrap();
+        let input = json!({ "name": "notes", "type": "file", "required": true, "path": "a.txt" });
+        let ir = json!({ "ir_version": 1, "interface": { "inputs": [input] }, "steps": [] });
+        self.pg.store_run_ir(run, &ir).await.unwrap();
+        let sha256 = scarab_storage::sha256_hex(b"hello");
+        let pin = json!({ "filename": "a.txt", "size": 5, "sha256": sha256 });
+        self.pg
+            .set_run_params(run, &[("notes".to_string(), pin)].into())
+            .await
+            .unwrap();
+        let notes = RunFileRoot {
+            param: "notes".into(),
+            path: "a.txt".into(),
+            root,
+            upload_id: None,
+            from_run: None,
+        };
+        self.pg
+            .insert_run_file_roots(run, &[notes], Timestamp(0))
+            .await
+            .unwrap();
     }
 
     /// The status alone: a log is a stream, which this does not read to its end.
@@ -234,6 +313,25 @@ impl World {
             .await;
         assert_eq!(st, StatusCode::OK, "{b}");
         self.h.cookie("POST", PATH, Some(body), &self.ada).await
+    }
+
+    /// The first delete of each kind began `minutes` longer ago.
+    async fn later(&self, minutes: i64) {
+        self.run(&format!(
+            "UPDATE run_file_deletion_kinds SET started_at = started_at - {minutes} * 60000
+             WHERE finished_at IS NULL"
+        ))
+        .await;
+    }
+
+    /// The deletion asks for the outputs, uploaded files and secret inputs too.
+    async fn with_outputs(&self) {
+        self.run(
+            "INSERT INTO run_file_deletion_kinds (deletion_id, run_id, kind)
+             SELECT id, run_id, k FROM run_file_deletions,
+                    unnest(ARRAY['outputs', 'uploaded_files', 'secret_inputs']) k",
+        )
+        .await;
     }
 
     async fn pass(&self) -> u32 {
@@ -279,34 +377,34 @@ impl World {
     }
 }
 
-fn all() -> Value {
-    json!({ "logs": true, "artifacts": true, "outputs": true, "reason": "a token was printed" })
-}
-
 fn logs_and_artifacts() -> Value {
     json!({ "logs": true, "artifacts": true, "reason": "a token was printed" })
 }
 
 /// The bytes are still in the bucket, which refuses every delete, and nobody reads
-/// them from the answer on. The answer says that outputs, uploaded files and secret
-/// inputs are not deleted yet.
+/// them from the answer on. The record says of the kinds no pass deletes that they are
+/// not deleted yet.
 /// Kills: a read door that is missing, or that asks whether the bytes are there; a
 /// request that closes only what a pass has deleted.
 #[tokio::test]
 async fn files_asked_to_be_deleted_are_read_by_nobody_while_their_bytes_are_there() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
-    for uri in LOG_READS.iter().chain(&ARTIFACT_READS) {
+    let reads = || {
+        let logs = LOG_READS.iter().chain(&SERVICE_LOG_READS);
+        logs.chain(&ARTIFACT_READS).chain(&OUTPUT_READS)
+    };
+    for uri in reads() {
         assert_eq!(w.get(uri).await, StatusCode::OK, "before: {uri}");
-    }
-    for uri in SERVICE_LOG_READS.iter().chain(&OUTPUT_READS) {
-        assert_ne!(w.get(uri).await, StatusCode::GONE, "before: {uri}");
     }
     w.bucket.down.store(true, Ordering::SeqCst);
 
-    let (st, b) = w.ask(all()).await;
+    let (st, b) = w.ask(logs_and_artifacts()).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    w.with_outputs().await;
+    let (_, b) = w.h.cookie("GET", PATH, None, &w.ada).await;
+    let b = &b[0];
     assert!(b.get("finished_at").is_none(), "{b}");
     for kind in ["outputs", "uploaded_files", "secret_inputs"] {
         let kinds = b["kinds"].as_array().unwrap();
@@ -317,14 +415,9 @@ async fn files_asked_to_be_deleted_are_read_by_nobody_while_their_bytes_are_ther
     }
     w.pass().await;
 
-    assert_eq!(w.keys("logs/r1/").await, 1, "the bytes are there");
+    assert_eq!(w.keys("logs/r1/").await, 2, "the bytes are there");
     assert_eq!(w.keys("artifacts/r1/").await, 1, "the bytes are there");
-    for uri in LOG_READS
-        .iter()
-        .chain(&SERVICE_LOG_READS)
-        .chain(&ARTIFACT_READS)
-        .chain(&OUTPUT_READS)
-    {
+    for uri in reads() {
         assert_eq!(w.get(uri).await, StatusCode::GONE, "{uri}");
     }
     let events = w.h.events("run.files.deletion_requested").await;
@@ -338,7 +431,7 @@ async fn files_asked_to_be_deleted_are_read_by_nobody_while_their_bytes_are_ther
 /// Kills: a door that closes every kind for a deletion of one.
 #[tokio::test]
 async fn only_the_kinds_asked_for_are_closed() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     let (st, b) = w.ask(json!({ "logs": true, "reason": "a token" })).await;
@@ -352,7 +445,7 @@ async fn only_the_kinds_asked_for_are_closed() {
 /// prompt, a row or an event before the refusal.
 #[tokio::test]
 async fn nobody_else_deletes_a_runs_files() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     let globex = Scope::Org("globex".into());
@@ -365,12 +458,14 @@ async fn nobody_else_deletes_a_runs_files() {
     w.h.grant("dan", Scope::Org("acme".into()), Role::Member)
         .await;
     for (who, want) in [
-        ("bob", StatusCode::NOT_FOUND),
+        ("bob", StatusCode::FORBIDDEN),
         ("carl", StatusCode::FORBIDDEN),
         ("dan", StatusCode::FORBIDDEN),
     ] {
         let s = session(&w.h, &w.pg, who).await;
-        let (st, b) = w.h.cookie("POST", PATH, Some(all()), &s).await;
+        let (st, b) =
+            w.h.cookie("POST", PATH, Some(logs_and_artifacts()), &s)
+                .await;
         assert!(!is_step_up(st, &b), "{who} is asked for no passkey: {b}");
         assert_eq!(st, want, "{who}: {b}");
         let preview = format!("{PATH}/preview");
@@ -402,19 +497,21 @@ async fn nobody_else_deletes_a_runs_files() {
         .await
         .unwrap();
     for bearer in [value, w.ada.id.as_str()] {
-        let (st, b) = w.h.bearer("POST", PATH, Some(all()), bearer).await;
+        let (st, b) =
+            w.h.bearer("POST", PATH, Some(logs_and_artifacts()), bearer)
+                .await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
         assert!(!is_step_up(st, &b), "{b}");
     }
     w.assert_nothing_recorded("nobody who may not").await;
-    let (st, b) = w.ask(all()).await;
+    let (st, b) = w.ask(logs_and_artifacts()).await;
     assert_eq!(st, StatusCode::ACCEPTED, "the Admin may: {b}");
 }
 
 /// Kills: a request kept although its event is not.
 #[tokio::test]
 async fn without_its_event_there_is_no_deletion() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     w.run(
@@ -431,18 +528,22 @@ async fn without_its_event_there_is_no_deletion() {
 }
 
 /// What stands against a deletion is said before a passkey is asked for.
-/// Kills: a deletion of a Run that goes on or is pinned; outputs asked for where none
-/// is ever deleted; a reason that is empty, too long or has a line break.
+/// Kills: a deletion of a Run that goes on or is pinned; outputs taken although no pass
+/// deletes them, which would close the Run for good; a reason that is empty, too long or has a line break.
 #[tokio::test]
 async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
-    let Some(w) = world(true, DepotExpiry::Report).await else {
+    let Some(w) = world(true).await else {
         return;
     };
     let ask = |body: Value| w.h.cookie("POST", PATH, Some(body), &w.ada);
 
-    let (st, b) = ask(all()).await;
+    let outputs = json!({ "logs": true, "outputs": true, "reason": "a token" });
+    let (st, b) = ask(outputs).await;
     assert_eq!(st, StatusCode::CONFLICT, "{b}");
-    assert!(b.to_string().contains("SCARAB_DEPOT_EXPIRY"), "{b}");
+    assert!(
+        b.to_string().contains("cannot delete stored outputs"),
+        "{b}"
+    );
     for body in [
         json!({ "reason": "nothing is named" }),
         json!({ "logs": true, "reason": "  " }),
@@ -468,10 +569,34 @@ async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
     assert!(is_step_up(st, &b), "nothing stands against it: {st} {b}");
 }
 
+/// The reason is kept for good and everybody who reads the Run sees it, so one with a
+/// secret of the org is refused, after the passkey, and nothing keeps or repeats it.
+/// Kills: a reason that is not compared; the value in the answer or in an event.
+#[tokio::test]
+async fn a_reason_that_holds_a_secret_is_kept_nowhere() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    let body = json!({ "logs": true, "reason": format!("it printed {SECRET} twice") });
+    let (st, b) = w.h.cookie("POST", PATH, Some(body.clone()), &w.ada).await;
+    assert_step_up(st, &b, "action");
+    assert!(!b.to_string().contains(SECRET), "{b}");
+    let (st, b) = w.ask(body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("secret of the org"), "{b}");
+    assert!(!b.to_string().contains(SECRET), "{b}");
+    w.assert_nothing_recorded("the reason holds a secret").await;
+    let told = format!(
+        "SELECT (SELECT count(*) FROM org_security_events e WHERE e::text LIKE '%{SECRET}%')
+              + (SELECT count(*) FROM webauthn_challenges c WHERE c::text LIKE '%{SECRET}%')"
+    );
+    assert_eq!(w.count(&told).await, 0);
+}
+
 /// Kills: a switch the handler does not read.
 #[tokio::test]
 async fn a_server_with_the_switch_off_deletes_nothing_early() {
-    let Some(mut w) = world(false, DepotExpiry::On).await else {
+    let Some(mut w) = world(false).await else {
         return;
     };
     let (st, b) = w.ask(logs_and_artifacts()).await;
@@ -487,7 +612,7 @@ async fn a_server_with_the_switch_off_deletes_nothing_early() {
 /// closes or deletes what came after it.
 #[tokio::test]
 async fn a_run_goes_on_only_after_its_deletion_and_keeps_what_it_stores_then() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     let (st, b) = w.ask(json!({ "logs": true, "reason": "a token" })).await;
@@ -506,11 +631,23 @@ async fn a_run_goes_on_only_after_its_deletion_and_keeps_what_it_stores_then() {
         let older = sqlx::query(&format!("UPDATE runs SET {change} WHERE id = 'r1'"))
             .execute(&w.tdb.pool)
             .await;
-        assert!(older.is_err(), "an older server: {change}");
+        let code = older.unwrap_err().into_database_error().unwrap();
+        assert_eq!(
+            code.code().as_deref(),
+            Some("SC409"),
+            "an older server: {change}"
+        );
     }
+    let run = RunId("r1".into());
+    let (ended, on) = (RunStatus::Succeeded, RunStatus::Running);
+    let raced = w.pg.record_transition(&run, ended, on).await;
+    assert!(
+        matches!(raced, Err(DbError::RunFilesBeingDeleted)),
+        "{raced:?}"
+    );
 
     assert_eq!(w.pass().await, 0);
-    w.h.clock.advance(11 * MINUTE);
+    w.later(16).await;
     assert_eq!(w.pass().await, 1);
 
     w.run("UPDATE runs SET status = 'running' WHERE id = 'r1'")
@@ -519,7 +656,7 @@ async fn a_run_goes_on_only_after_its_deletion_and_keeps_what_it_stores_then() {
     w.run("UPDATE runs SET status = 'succeeded' WHERE id = 'r1'")
         .await;
     for _ in 0..2 {
-        w.h.clock.advance(11 * MINUTE);
+        w.later(16).await;
         assert_eq!(w.pass().await, 0);
     }
     assert_eq!(w.keys("logs/r1/build/a2/").await, 1);
@@ -528,14 +665,53 @@ async fn a_run_goes_on_only_after_its_deletion_and_keeps_what_it_stores_then() {
     assert_eq!(w.get(&of("a1")).await, StatusCode::GONE);
 }
 
+/// A server stops between the begin of a delete and its listing. Another one finishes
+/// the deletion, the Run is rerun, and its new Attempt stores a log and an artifact.
+/// Then the first goes on and lists them: it deletes neither.
+/// Kills: a pass that deletes what it listed without asking again whether the deletion
+/// goes on. It is the one guard of these files.
+#[tokio::test]
+async fn a_pass_that_slept_deletes_nothing_of_a_later_rerun() {
+    for (kind, kept) in [
+        ("logs", "logs/r1/build/a2/0"),
+        ("artifacts", "artifacts/r1/again"),
+    ] {
+        let Some(mut w) = world(true).await else {
+            return;
+        };
+        let (st, b) = w.ask(json!({ kind: true, "reason": "a token" })).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+        let (was_asked, go) = w.bucket.hold_next_listing();
+        let meanwhile = async {
+            was_asked.await.unwrap();
+            w.pass().await;
+            w.later(16).await;
+            assert_eq!(w.pass().await, 1, "{kind}: the other server finishes it");
+            w.run("UPDATE runs SET status = 'running' WHERE id = 'r1'")
+                .await;
+            w.attempt("a2").await;
+            let again = "artifacts/r1/again";
+            w.bucket.put(again, b"again".to_vec()).await.unwrap();
+            w.run("UPDATE runs SET status = 'succeeded' WHERE id = 'r1'")
+                .await;
+            go.send(()).unwrap();
+        };
+        let (slept, ()) = tokio::join!(w.pass(), meanwhile);
+        assert_eq!(slept, 0, "{kind}");
+        assert_eq!(w.keys(kept).await, 1, "{kind}: the bytes");
+        let log = format!("{}?attempt=a2", LOG_READS[1]);
+        assert_eq!(w.get(&log).await, StatusCode::OK, "{kind}: the log is read");
+    }
+}
+
 /// A pass whose deletes fail finishes nothing and the next one goes on. It is finished
-/// only when a listing finds nothing, 10 minutes after the first delete, so an object
+/// only when a listing finds nothing, 15 minutes after the first delete, so an object
 /// that a slow server stored meanwhile goes too. The Run's record stays as it was.
 /// Kills: finished without a listing, or at once; a failed delete counted as done; a
 /// second event; a row of the Run changed or deleted.
 #[tokio::test]
 async fn a_deletion_is_finished_when_a_listing_finds_nothing() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     let record = w.record().await;
@@ -543,9 +719,9 @@ async fn a_deletion_is_finished_when_a_listing_finds_nothing() {
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
 
     w.bucket.down.store(true, Ordering::SeqCst);
-    w.h.clock.advance(11 * MINUTE);
+    w.later(16).await;
     assert_eq!(w.pass().await, 0);
-    w.h.clock.advance(11 * MINUTE);
+    w.later(16).await;
     assert_eq!(w.pass().await, 0, "the objects are still there");
     w.bucket.down.store(false, Ordering::SeqCst);
     assert_eq!(
@@ -570,7 +746,8 @@ async fn a_deletion_is_finished_when_a_listing_finds_nothing() {
         let k = kinds.iter().find(|k| k["kind"] == kind).unwrap();
         (k["objects"].as_u64().unwrap(), k["bytes"].as_u64().unwrap())
     };
-    assert_eq!(counts("logs"), (1, 9), "{b}");
+    let size = log_body().len() as u64;
+    assert_eq!(counts("logs"), (2, 2 * size), "{b}");
     assert_eq!(counts("artifacts"), (2, 10), "{b}");
     let events = w.h.events("run.files.deletion_finished").await;
     assert_eq!(events.len(), 1);
@@ -579,19 +756,19 @@ async fn a_deletion_is_finished_when_a_listing_finds_nothing() {
 }
 
 /// A server that died after it asked the bucket to delete, and a fresh deletion: no
-/// kind is finished within 10 minutes of its first delete, when a Step Pod may still
-/// store a file. Kills: the wait.
+/// kind is finished within 15 minutes of its first delete, by the database's clock: a
+/// cancelled Step Pod has 10 to store a file. Kills: the wait.
 #[tokio::test]
 async fn an_empty_listing_soon_after_the_first_delete_finishes_nothing() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     let (st, b) = w.ask(logs_and_artifacts()).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     w.pass().await;
-    w.h.clock.advance(9 * MINUTE);
+    w.later(14).await;
     assert_eq!(w.pass().await, 0);
-    w.h.clock.advance(2 * MINUTE);
+    w.later(2).await;
     assert_eq!(w.pass().await, 1);
 }
 
@@ -599,7 +776,7 @@ async fn an_empty_listing_soon_after_the_first_delete_finishes_nothing() {
 /// with its log. Kills: a log deleted before its tokens are revoked.
 #[tokio::test]
 async fn logs_wait_until_the_tokens_of_every_step_are_revoked() {
-    let Some(mut w) = world(true, DepotExpiry::On).await else {
+    let Some(mut w) = world(true).await else {
         return;
     };
     w.run(
@@ -610,9 +787,9 @@ async fn logs_wait_until_the_tokens_of_every_step_are_revoked() {
     let (st, b) = w.ask(logs_and_artifacts()).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     w.pass().await;
-    assert_eq!(w.keys("logs/r1/").await, 1);
+    assert_eq!(w.keys("logs/r1/").await, 2);
     assert_eq!(w.keys("artifacts/r1/").await, 0, "only the logs wait");
-    assert_eq!(w.count("SELECT count(*) FROM log_units").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM log_units").await, 2);
     assert_eq!(w.get(LOG_READS[1]).await, StatusCode::GONE);
 
     w.run("UPDATE log_units SET purged = true").await;
@@ -626,7 +803,7 @@ async fn logs_wait_until_the_tokens_of_every_step_are_revoked() {
 /// Kills: a Run of another org named; "nobody needs it" while the edges are rebuilt.
 #[tokio::test]
 async fn the_preview_names_runs_of_the_org_that_need_an_output() {
-    let Some(w) = world(true, DepotExpiry::On).await else {
+    let Some(w) = world(true).await else {
         return;
     };
     w.run(

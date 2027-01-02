@@ -3572,8 +3572,8 @@ export interface paths {
         put?: never;
         /**
          * Delete a run's files before their retention ends
-         * @description The bytes of stored outputs, uploaded files and secret inputs are blocked and not
-         *     deleted yet: nobody can read them, and a deletion that asks for them is not finished.
+         * @description Stored outputs, uploaded files and secret inputs are deleted when their own retention
+         *     ends, and not before: a request that names `outputs` is refused.
          *
          *     Admin of the run's org, in a browser, each time with a passkey.
          */
@@ -6618,7 +6618,7 @@ export interface components {
             logs?: boolean;
             /**
              * @description The stored outputs of its steps, with the files uploaded for the run and the
-             *     secrets typed for it.
+             *     secrets typed for it. Refused: this server cannot delete them early.
              */
             outputs?: boolean;
             /**
@@ -25812,8 +25812,17 @@ export interface operations {
                     "text/plain": string;
                 };
             };
-            403: components["responses"]["NotAllowed"];
-            /** @description no such run, or you cannot read it */
+            /** @description the caller may not read the run */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description no such run */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -25869,7 +25878,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
-            /** @description `step_up_required` (mode `action`); `browser_session_required`; not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off */
+            /** @description `step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -25879,7 +25888,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
-            /** @description no such run, or you cannot read it */
+            /** @description no such run */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -25889,7 +25898,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for and the server deletes no stored outputs. Nothing was deleted */
+            /** @description the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -25953,7 +25962,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
-            /** @description not an admin of the org */
+            /** @description the caller may not read the run, or is not an admin of the org */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -25963,7 +25972,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description no such run, or you cannot read it */
+            /** @description no such run */
             404: {
                 headers: {
                     [name: string]: unknown;

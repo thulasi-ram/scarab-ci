@@ -1162,7 +1162,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_run_file_deletions(scarab_server::api::runs::file_deletions::RunFileDeletions {
             db: pg.clone(),
             enabled: config.run_file_deletion,
-            depot_expiry: config.depot_expiry,
         })
         // Open step credential exchanges (ADR-0090), which the broker's sign
         // and passthrough routes read.

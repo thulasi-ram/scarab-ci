@@ -15,11 +15,30 @@ pub const LOCK_RUN: &str = concat!(
     "SELECT status IN ",
     ended!(),
     " AS ended, status, updated_at, is_deploy_run,
-            snapshots_pinned_at IS NOT NULL AS pinned, tenant_org, tenant_project,
-            EXISTS (SELECT 1 FROM run_file_deletions d
-                    WHERE d.run_id = runs.id AND d.finished_at IS NULL) AS deleting
+            snapshots_pinned_at IS NOT NULL AS pinned, tenant_org, tenant_project
      FROM runs WHERE id = $1 FOR UPDATE"
 );
+
+/// Whether a deletion of Run `$1` is not finished.
+pub const UNFINISHED_OF_RUN: &str = "SELECT EXISTS (
+         SELECT 1 FROM run_file_deletions WHERE run_id = $1 AND finished_at IS NULL)";
+
+/// Lock the Runs `$1` against a request to delete their files until the transaction
+/// ends.
+pub const LOCK_SOURCES: &str = "SELECT 1 FROM runs WHERE id = ANY ($1) ORDER BY id FOR SHARE";
+
+/// Whether the uploaded files of one of the Runs `$1` were asked to be deleted.
+pub const SOURCE_DELETED: &str = "SELECT EXISTS (
+         SELECT 1 FROM run_file_deletions d
+         JOIN run_file_deletion_kinds k ON k.deletion_id = d.id
+         WHERE d.run_id = ANY ($1) AND k.kind = 'uploaded_files')";
+
+/// Mark kind `$2` of deletion `$1` as begun, and whether that was `$3` ms ago or more.
+pub const BEGIN_KIND: &str = "UPDATE run_file_deletion_kinds
+     SET state = 'deleting',
+         started_at = COALESCE(started_at, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+     WHERE deletion_id = $1 AND kind = $2
+     RETURNING (extract(epoch FROM clock_timestamp()) * 1000)::bigint - started_at >= $3";
 
 /// Write down a deletion, with the Attempts and the Take that the Run has now.
 pub const INSERT: &str = "INSERT INTO run_file_deletions
@@ -36,7 +55,7 @@ pub const INSERT: &str = "INSERT INTO run_file_deletions
             (SELECT max(take) FROM run_services WHERE run_id = $2)";
 
 /// The unfinished deletions, the first asked for first: at most `$1`.
-pub const UNFINISHED: &str = "SELECT d.id, d.run_id, k.kind, k.state, k.started_at
+pub const UNFINISHED: &str = "SELECT d.id, d.run_id, k.kind
      FROM (SELECT id, run_id, requested_at FROM run_file_deletions
            WHERE finished_at IS NULL
              AND EXISTS (SELECT 1 FROM run_file_deletion_kinds w

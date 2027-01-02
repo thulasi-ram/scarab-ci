@@ -42,8 +42,15 @@ pub struct FileDeletionWork {
     pub id: String,
     pub run: RunId,
     pub kind: RunFileKind,
-    /// When the first delete of its objects began. `None`: not yet.
-    pub started_at: Option<Timestamp>,
+}
+
+/// What a begun delete goes by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDeletionBegun {
+    /// The keys the index named.
+    pub indexed: Vec<String>,
+    /// The first delete began as long ago as was asked for, by Postgres's clock.
+    pub settled: bool,
 }
 
 /// What a pass removed of one kind.
@@ -157,7 +164,14 @@ impl PostgresDb {
         if !found.get::<bool, _>("ended") {
             return Ok(FileDeletionRequested::RunGoesOn);
         }
-        if found.get::<bool, _>("deleting") {
+        // A statement of its own: it sees what was committed while this one waited for
+        // the Run's row.
+        let deleting: bool = sqlx::query_scalar(sql::UNFINISHED_OF_RUN)
+            .bind(&run.0)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        if deleting {
             return Ok(FileDeletionRequested::AlreadyDeleting);
         }
         if found.get::<bool, _>("pinned") {
@@ -266,7 +280,6 @@ impl PostgresDb {
                     id: r.get("id"),
                     run: RunId(r.get("run_id")),
                     kind: kind_of(r)?,
-                    started_at: r.get::<Option<i64>, _>("started_at").map(Timestamp),
                 })
             })
             .collect()
@@ -292,20 +305,23 @@ impl PostgresDb {
     }
 
     /// Begin the delete of `work`: for logs, every stream and unit of the Run is
-    /// marked as pruned, so a late writer is refused, and the index goes. The keys
-    /// the index named, for logs and for artifacts.
+    /// marked as pruned, so a late writer is refused, and the index goes.
+    ///
+    /// Postgres's clock says whether `settle_ms` have gone by since the first time: a
+    /// pass can take long, and the next one can be on a server with another clock.
     ///
     /// `None` when it cannot begin yet, or is finished: a unit of the Run may have
     /// forge tokens that are still to be revoked, and they are in its ledger.
     pub async fn begin_file_deletion(
         &self,
         work: &FileDeletionWork,
+        settle_ms: i64,
         now: Timestamp,
-    ) -> Result<Option<Vec<String>>, DbError> {
+    ) -> Result<Option<FileDeletionBegun>, DbError> {
         let Some(mut tx) = self.lock_file_deletion(work).await? else {
             return Ok(None);
         };
-        let keys = match work.kind {
+        let indexed = match work.kind {
             RunFileKind::Logs => {
                 let ledger_left: bool = sqlx::query_scalar(sql::LEDGER_LEFT)
                     .bind(&work.run.0)
@@ -331,19 +347,15 @@ impl PostgresDb {
                 )))
             }
         };
-        sqlx::query(
-            "UPDATE run_file_deletion_kinds
-             SET state = 'deleting', started_at = COALESCE(started_at, $3)
-             WHERE deletion_id = $1 AND kind = $2",
-        )
-        .bind(&work.id)
-        .bind(work.kind.as_str())
-        .bind(now.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let settled: bool = sqlx::query_scalar(sql::BEGIN_KIND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(settle_ms)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
-        Ok(Some(keys))
+        Ok(Some(FileDeletionBegun { indexed, settled }))
     }
 
     /// The digest of what was removed of `work` until now.

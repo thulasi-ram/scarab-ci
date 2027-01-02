@@ -79,7 +79,7 @@
 //! | `SCARAB_RETENTION_SIGN_IN_DAYS` | env | how long a record of a sign-in, a sign-out or a refused sign-in is kept, in days; default 400, at least 1 |
 //! | `SCARAB_RETENTION_RUN_DAYS` | env | how long after it ended a Run counts as old in the daily report on old Runs, in days; default 400, at least 1. No Run is deleted |
 //! | `SCARAB_RUN_EXPIRY` | env | `report` (default) counts the old Runs once a day and logs how many could go and why the others stay; `off` counts nothing. `on` and any other word refuse boot: this version cannot delete a Run |
-//! | `SCARAB_RUN_FILE_DELETION` | env | `on` (default) lets an admin of an org delete the logs, artifacts and outputs of one ended Run early, with a passkey and a reason; `off` refuses it. Any other word refuses boot |
+//! | `SCARAB_RUN_FILE_DELETION` | env | `on` (default) lets an admin of an org delete the logs and artifacts of one ended Run early, with a passkey and a reason; `off` refuses it. Any other word refuses boot |
 //! | `SCARAB_EVENTS_WEBHOOK_URL` | env | the one address events are sent to; unset = nothing is sent. `https`, or `http` to a Kubernetes Service (`.svc`) or this machine |
 //! | `SCARAB_EVENTS_WEBHOOK_SECRET` | env | the key that signs them (`whsec_` and 24 to 64 bytes in base64), or `<new>,<old>` while it changes; required with the address |
 //! | `SCARAB_EVENTS_WEBHOOK_NAME` | env | what the receiver's place in the logs is kept under; default `webhook`. A new name starts again |

@@ -16,8 +16,7 @@ use scarab_identity::security_event_kind as kind;
 use scarab_identity::{Action, Scope};
 
 use crate::api::secrets::secret_match::holds_a_secret_of;
-use crate::auth::{authenticate, AuthVia, Caller};
-use crate::base::config::DepotExpiry;
+use crate::auth::{authenticate, authorize_caller, AuthVia, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::PersonDto;
@@ -34,9 +33,6 @@ pub struct RunFileDeletions {
     pub db: Arc<PostgresDb>,
     /// `SCARAB_RUN_FILE_DELETION`.
     pub enabled: bool,
-    /// What happens to stored outputs past their retention: only `on` can delete
-    /// one.
-    pub depot_expiry: DepotExpiry,
 }
 
 /// Which files of a Run to delete, and why.
@@ -51,7 +47,7 @@ pub struct FileDeletionRequest {
     #[serde(default)]
     pub artifacts: bool,
     /// The stored outputs of its steps, with the files uploaded for the run and the
-    /// secrets typed for it.
+    /// secrets typed for it. Refused: this server cannot delete them early.
     #[serde(default)]
     pub outputs: bool,
     /// Why, in 1 to 200 characters. It is kept for good and shown to everybody who
@@ -179,8 +175,8 @@ async fn shown(st: &AppState, deletions: Vec<RunFileDeletion>) -> Vec<FileDeleti
         .collect()
 }
 
-/// The caller, and the org and repository of `run`. 404 for a Run that does not
-/// exist or that the caller may not read, so this says nothing about it.
+/// The caller, and the org and repository of `run`. 403 for a caller who may not read
+/// it, as its other reads answer.
 async fn reader(
     st: &AppState,
     headers: &HeaderMap,
@@ -188,13 +184,9 @@ async fn reader(
     run: &RunId,
 ) -> Result<(Caller, String, String), ApiError> {
     let caller = authenticate(st, headers, action).await?;
-    let Some(scope) = run_scope(st.db.as_ref(), run).await else {
-        return Err(ApiError::NotFound);
-    };
-    if !caller.may_globally(Action::Read) && !caller.may(st, Action::Read, &scope).await? {
-        return Err(ApiError::NotFound);
-    }
-    let Scope::Project { org, name } = scope else {
+    let scope = run_scope(st.db.as_ref(), run).await;
+    authorize_caller(st, &caller, Action::Read, scope.as_ref()).await?;
+    let Some(Scope::Project { org, name }) = scope else {
         return Err(ApiError::NotFound);
     };
     Ok((caller, org, name))
@@ -232,18 +224,10 @@ fn switched_off(st: &AppState, service: &RunFileDeletions) -> Option<String> {
     None
 }
 
-/// Why stored outputs cannot be deleted on this server, if they cannot.
-fn outputs_refused(service: &RunFileDeletions) -> Option<String> {
-    let mode = service.depot_expiry;
-    (mode != DepotExpiry::On).then(|| {
-        format!(
-            "this server deletes no stored outputs: `SCARAB_DEPOT_EXPIRY` \
-             (`retention.depotExpiry` in the Helm values) is `{}`. Nothing was deleted; ask again \
-             without `outputs`, or have an operator set it to `on`",
-            mode.as_str()
-        )
-    })
-}
+/// Why a request for `outputs` is refused.
+const OUTPUTS_REFUSED: &str =
+    "this server cannot delete stored outputs, uploaded files and secret inputs early; they go \
+     when their retention ends. Nothing was deleted: ask again without `outputs`";
 
 fn conflict(why: FileDeletionRequested) -> ApiError {
     match why {
@@ -325,8 +309,8 @@ fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &s
 /// its steps, results and events stay, and so does the record of this request. Until the
 /// deletion is finished the run cannot be rerun, retried or pinned.
 ///
-/// The bytes of stored outputs, uploaded files and secret inputs are blocked and not
-/// deleted yet: nobody can read them, and a deletion that asks for them is not finished.
+/// Stored outputs, uploaded files and secret inputs are deleted when their own retention
+/// ends, and not before: a request that names `outputs` is refused.
 ///
 /// Admin of the run's org, in a browser, each time with a passkey.
 #[utoipa::path(
@@ -339,9 +323,9 @@ fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &s
         (status = 202, description = "nobody can read the files any more; their bytes go in the background", body = FileDeletionDto),
         (status = 400, description = "nothing to delete is named, or the reason is empty, too long or holds the value of a secret of the org"),
         (status = 401, description = "not signed in"),
-        (status = 403, description = "`step_up_required` (mode `action`); `browser_session_required`; not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off"),
-        (status = 404, description = "no such run, or you cannot read it"),
-        (status = 409, description = "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for and the server deletes no stored outputs. Nothing was deleted"),
+        (status = 403, description = "`step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off"),
+        (status = 404, description = "no such run"),
+        (status = 409, description = "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted"),
         (status = 503, description = "the deletion could not be recorded, so nothing was deleted; try again")
     )
 )]
@@ -368,6 +352,9 @@ pub(crate) async fn delete_run_files(
     if let Some(why) = switched_off(&st, service) {
         return Err(ApiError::Denied(why));
     }
+    if body.outputs {
+        return Err(ApiError::Conflict(OUTPUTS_REFUSED.into()));
+    }
     let mut kinds = Vec::new();
     if body.logs {
         kinds.push(RunFileKind::Logs);
@@ -375,24 +362,14 @@ pub(crate) async fn delete_run_files(
     if body.artifacts {
         kinds.push(RunFileKind::Artifacts);
     }
-    if body.outputs {
-        kinds.extend([
-            RunFileKind::Outputs,
-            RunFileKind::UploadedFiles,
-            RunFileKind::SecretInputs,
-        ]);
-    }
     if kinds.is_empty() {
         return Err(ApiError::BadRequest(
-            "name what to delete: `logs`, `artifacts` or `outputs`".into(),
+            "name what to delete: `logs` or `artifacts`".into(),
         ));
     }
     let reason = reason_of(&body.reason)?;
     if let Some(why) = standing_against(&st, &run).await? {
         return Err(conflict(why));
-    }
-    if let Some(why) = outputs_refused(service).filter(|_| body.outputs) {
-        return Err(ApiError::Conflict(why));
     }
     let number = st.db.run_number(&run).await?;
     guard
@@ -456,7 +433,8 @@ pub(crate) async fn delete_run_files(
     responses(
         (status = 200, body = [FileDeletionDto]),
         (status = 401, description = "not signed in"),
-        (status = 404, description = "no such run, or you cannot read it")
+        (status = 403, description = "the caller may not read the run"),
+        (status = 404, description = "no such run")
     )
 )]
 pub(crate) async fn list_file_deletions(
@@ -481,8 +459,8 @@ pub(crate) async fn list_file_deletions(
     responses(
         (status = 200, body = FileDeletionPreviewDto),
         (status = 401, description = "not signed in"),
-        (status = 403, description = "not an admin of the org"),
-        (status = 404, description = "no such run, or you cannot read it")
+        (status = 403, description = "the caller may not read the run, or is not an admin of the org"),
+        (status = 404, description = "no such run")
     )
 )]
 pub(crate) async fn preview_file_deletion(
@@ -516,7 +494,7 @@ pub(crate) async fn preview_file_deletion(
     };
     Ok(Json(FileDeletionPreviewDto {
         refused,
-        outputs_refused: outputs_refused(service),
+        outputs_refused: Some(OUTPUTS_REFUSED.into()),
         outputs_needed,
         needed_by: runs
             .into_iter()

@@ -513,6 +513,13 @@ impl InMemoryDb {
         };
         self.file_deletions.lock().unwrap().push(deletion);
     }
+
+    fn uploaded_files_deleted(&self, run: &RunId) -> bool {
+        let kind = scarab_engine::RunFileKind::UploadedFiles;
+        let all = self.file_deletions.lock().unwrap();
+        all.iter()
+            .any(|d| &d.run == run && d.kinds.iter().any(|k| k.kind == kind))
+    }
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.

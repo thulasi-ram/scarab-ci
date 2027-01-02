@@ -883,7 +883,7 @@ impl CheckedFiles<'_> {
                 true,
             ));
         }
-        let rows = match tokio::time::timeout(STORE_ALL_BUDGET, self.store_all(db, run)).await {
+        let rows = match tokio::time::timeout(STORE_ALL_BUDGET, self.store_all(run)).await {
             Ok(rows) => rows?,
             Err(_) => {
                 return Err(not_stored(
@@ -896,21 +896,18 @@ impl CheckedFiles<'_> {
                 ))
             }
         };
-        db.insert_run_file_roots(run, &rows, now).await?;
-        Ok(())
+        match db.insert_run_file_roots(run, &rows, now).await {
+            // Asked for after the file was checked. No Step reads what was copied.
+            Err(e @ DbError::SourceFilesDeleted) => Err(not_stored(run, e.to_string(), false)),
+            stored => Ok(stored?),
+        }
     }
 
     /// Read each file once and store it at each of its paths: the rows to
     /// record.
-    async fn store_all(&self, db: &dyn Db, run: &RunId) -> Result<Vec<RunFileRoot>, TriggerError> {
+    async fn store_all(&self, run: &RunId) -> Result<Vec<RunFileRoot>, TriggerError> {
         let mut rows = Vec::new();
         for e in &self.entries {
-            // Asked again: the check was before the Run's first row.
-            if let Source::Reused(r) = &e.source {
-                if let Some(why) = deleted_by_an_admin(db, &r.run).await? {
-                    return Err(not_stored(run, format!("`{}`: {why}", e.param), false));
-                }
-            }
             let bytes = self.bytes_of(e, run).await?;
             let (upload_id, from_run) = match &e.source {
                 Source::Upload(u) => (Some(u.id.clone()), None),
