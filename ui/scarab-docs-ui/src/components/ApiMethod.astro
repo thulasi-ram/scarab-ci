@@ -1,0 +1,9 @@
+---
+// The method of an API operation, as a small coloured label.
+interface Props {
+  method: string;
+}
+const { method } = Astro.props;
+---
+
+<span class={`api-method ${method}`} {...Astro.props}>{method}</span>

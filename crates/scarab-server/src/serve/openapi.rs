@@ -84,9 +84,8 @@ use crate::step_up;
 
 /// The curated operation groups carried by the spec, in sidebar display order.
 ///
-/// The doc renderer (`starlight-openapi`) builds a page per operation and groups
-/// them by tag, so an untagged spec renders as a bare overview with no operation
-/// pages at all. Tagging happens here rather than on 53 `#[utoipa::path]`
+/// The docs site (`ui/scarab-docs-ui/src/lib/api.ts`) lists the operations by
+/// tag and fails its build on an untagged one. Tagging happens here rather than on 53 `#[utoipa::path]`
 /// annotations so the grouping is one curated list a reviewer can read, and a
 /// newly-added route inherits its group from its path instead of silently
 /// landing untagged (`operation_tags_cover_every_operation` asserts that).

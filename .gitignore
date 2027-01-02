@@ -68,8 +68,7 @@
 /AGENTS.md
 
 # Stale generated copy of the canonical `/openapi.json`. Nothing reads it — the
-# docs site points starlight-openapi at `../../openapi.json` in place
-# (ui/scarab-docs-ui/astro.config.mjs).
+# docs site reads `../../openapi.json` in place (ui/scarab-docs-ui/src/lib/api.ts).
 /ui/scarab-docs-ui/openapi.gen.json
 
 # Python bytecode (scripts/ are run directly, never imported in normal use).

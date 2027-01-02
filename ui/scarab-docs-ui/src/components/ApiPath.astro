@@ -1,0 +1,9 @@
+---
+// The path of an API operation, its parameters in another colour.
+interface Props {
+  path: string;
+}
+const parts = Astro.props.path.split(/(\{[^}]+\})/);
+---
+
+<span class="api-path">{parts.map((part) => (part.startsWith('{') ? <i>{part}</i> : part))}</span>
