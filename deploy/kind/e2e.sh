@@ -328,7 +328,9 @@ case restore in
     bash "$here/restore.sh" || pass_failed restore $? ;;
   *) echo "==> pass: restore skipped (the filter '$filter' is not part of its name)" ;;
 esac
-pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
+# --success-output: the log cases print how long the Step still had to print when
+# the fault was over, which says how short that log may become.
+pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1 --success-output immediate
 gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
 case signed-in in
   *"$filter"*)

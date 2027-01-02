@@ -25,7 +25,9 @@
 //! containerd restart on the node, the Run succeeds with one attempt, every
 //! number is stored in order within each part of the log, a gap or a repeat
 //! sits directly after a `source_restarted` marker, and the secret is in
-//! neither the raw download nor the log stream. `just test e2e` runs this
+//! neither the raw download nor the log stream. Each case first checks that the
+//! step still ran and printed once the fault was over: a step that had ended by
+//! then would prove nothing. `just test e2e` runs this
 //! binary with one test at a time, in name order.
 
 mod support;
@@ -601,6 +603,72 @@ async fn dispatch_counting_run(seeded: &LogRepo, settle: Duration) -> String {
     run
 }
 
+/// The highest `line N` the counting step has printed, read from the kubelet and
+/// not from Scarab. `None` when there is none or the kubelet does not answer,
+/// which it may not for a moment after its restart. The Pod's log holds the
+/// secret in the clear, so no message may quote it.
+fn last_printed_line(pod: &str) -> Option<u32> {
+    let out = std::process::Command::new("kubectl")
+        .env("KUBECONFIG", kubeconfig())
+        .args([
+            "logs",
+            "-n",
+            &step_namespace(),
+            pod,
+            "-c",
+            "step",
+            "--tail=5",
+            "--request-timeout=5s",
+        ])
+        .output()
+        .expect("kubectl runs");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim_end().strip_prefix("line ")?.parse().ok())
+        .max()
+}
+
+/// Once the fault is over: the step prints a line it had not printed yet, that
+/// line is not its last, and Scarab says the step runs. Without this a slow
+/// restart would outlast the step, and the log would be whole because nothing
+/// was left to follow. Prints the seconds of printing that were left.
+async fn assert_still_printing(run: &str, fault: &str) {
+    let pods = pods_of_run(run);
+    assert_eq!(pods.len(), 1, "{fault}: one Pod for the step: {pods:?}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut first = None;
+    let line = loop {
+        let now = last_printed_line(&pods[0]);
+        match (first, now) {
+            (None, Some(n)) => first = Some(n),
+            (Some(f), Some(n)) if n > f => break n,
+            _ => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{fault}: the step printed no new line in 30s after the fault \
+             (first read then: {first:?}, last: {now:?}, of {LOG_LINES})"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    assert!(
+        line < LOG_LINES,
+        "{fault}: the step was at its last line when the fault was over, \
+         so nothing of its log was left to follow"
+    );
+    // A new client: a fault can kill the old one's pooled connection.
+    let status = run_status(&client(), &base_url(), run).await;
+    assert_eq!(
+        status.step("count").status,
+        "running",
+        "{fault}: the step still runs at `line {line}`"
+    );
+    eprintln!(
+        "crash_resume: {fault}: run {run} at line {line} of {LOG_LINES} after the fault, {} s of printing left",
+        LOG_LINES - line
+    );
+}
+
 /// The marker text of a `source_restarted` row, as a raw download writes it.
 const RESTARTED: &str = "[scarab] the log source restarted";
 
@@ -760,6 +828,7 @@ async fn log_1_across_a_server_sigkill_is_whole_and_redacted() {
         "the last termination must be the SIGKILL: {last}"
     );
 
+    assert_still_printing(&run, "server SIGKILL").await;
     assert_log_whole_and_redacted(&run, &seeded.secret, "server SIGKILL").await;
 }
 
@@ -821,6 +890,8 @@ async fn log_2_across_a_kubelet_then_a_containerd_restart_is_whole_and_redacted(
     for unit in ["kubelet", "containerd"] {
         let run = dispatch_counting_run(&seeded, Duration::from_secs(20)).await;
         restart_on_node(unit).await;
-        assert_log_whole_and_redacted(&run, &seeded.secret, &format!("{unit} restart")).await;
+        let fault = format!("{unit} restart");
+        assert_still_printing(&run, &fault).await;
+        assert_log_whole_and_redacted(&run, &seeded.secret, &fault).await;
     }
 }
