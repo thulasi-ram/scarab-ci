@@ -722,7 +722,9 @@ async fn only_a_database_made_by_this_version_needs_no_repair() {
     };
     let url = swap_db(&pg.admin_url, &pg.dbname);
     let mut db = connect(&url, true).await.expect("a session");
-    let made_now = "UPDATE _sqlx_migrations SET installed_on = now()";
+    // Each a moment after the one before, as one start applies them.
+    let made_now =
+        "UPDATE _sqlx_migrations SET installed_on = now() + version * interval '1 ms'";
     for (sql, never) in [
         ("SELECT 1", true),
         (

@@ -41,7 +41,12 @@ const LOCK: &str = "hashtextextended('scarab test template', 0)";
 /// something "before the migration", or counts a week from it, passes or fails
 /// by the age of the template.
 pub const MIGRATED_AT: [(&str, &str, &str); 3] = [
-    ("_sqlx_migrations", "installed_on", "now()"),
+    // Moved together, as what lies between two of them counts too.
+    (
+        "_sqlx_migrations",
+        "installed_on",
+        "installed_on + (now() - (SELECT max(installed_on) FROM _sqlx_migrations))",
+    ),
     (
         "depot_borrow_tracking_epoch",
         "epoch",
@@ -62,6 +67,8 @@ pub async fn create_migrated(admin_url: &str, dbname: &str) -> PgPool {
     let mut admin = PgConnection::connect_with(&server)
         .await
         .expect("connect admin db");
+    // A builder takes some seconds. One that hangs must not hang every test.
+    run(&mut admin, "SET lock_timeout = '120s'").await;
     run(
         &mut admin,
         &format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"),
@@ -104,8 +111,9 @@ pub async fn create_migrated(admin_url: &str, dbname: &str) -> PgPool {
     // With fsync on and nothing else writing the two cost about the same (63 and
     // 41 ms alone, 25 and 30 with ten); a checkpoint also flushes what other
     // tests wrote, so expect more under a suite.
-    run(
+    run_alone(
         &mut admin,
+        &template,
         &format!("CREATE DATABASE {dbname} TEMPLATE {template} STRATEGY FILE_COPY"),
     )
     .await;
@@ -149,8 +157,9 @@ async fn build(admin: &mut PgConnection, server: &PgConnectOptions, template: &s
             &format!("ALTER DATABASE {building} ALLOW_CONNECTIONS false"),
         )
         .await;
-        run(
+        run_alone(
             admin,
+            &building,
             &format!("ALTER DATABASE {building} RENAME TO {template}"),
         )
         .await;
@@ -165,8 +174,12 @@ async fn migrate(pool: &PgPool) {
         .expect("migrate test db");
 }
 
+/// Of the migrations, and of the Rust code that applies them: `migrate()` does
+/// more than run the files, and so does [`build`].
 fn template_name() -> String {
     let mut hasher = DefaultHasher::new();
+    include_str!("../../scarab-db-postgres/src/lib.rs").hash(&mut hasher);
+    include_str!("postgres.rs").hash(&mut hasher);
     for m in MIGRATOR.iter() {
         (m.version, &m.checksum).hash(&mut hasher);
     }
@@ -179,6 +192,39 @@ async fn exists(admin: &mut PgConnection, dbname: &str) -> bool {
         .fetch_one(admin)
         .await
         .expect("read pg_database")
+}
+
+/// Run `sql`, for which nobody may be connected to `dbname`. Postgres waits 5 s
+/// for the others to go and then refuses. On a busy machine a session that was
+/// closed can need longer, and an autovacuum worker can come at any time.
+async fn run_alone(admin: &mut PgConnection, dbname: &str, sql: &str) {
+    const OBJECT_IN_USE: &str = "55006";
+    for _ in 0..6 {
+        sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE datname = $1 AND backend_type = 'client backend'",
+        )
+        .bind(dbname)
+        .execute(&mut *admin)
+        .await
+        .expect("end the sessions of a template");
+        match sqlx::raw_sql(sql).execute(&mut *admin).await {
+            Ok(_) => return,
+            Err(e)
+                if e.as_database_error()
+                    .is_some_and(|e| e.code().as_deref() == Some(OBJECT_IN_USE)) => {}
+            Err(e) => panic!("{sql}: {e}"),
+        }
+    }
+    let there: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', pid, backend_type, application_name, state, left(query, 80))
+         FROM pg_stat_activity WHERE datname = $1",
+    )
+    .bind(dbname)
+    .fetch_all(&mut *admin)
+    .await
+    .expect("read pg_stat_activity");
+    panic!("{sql}: others stay connected to {dbname}: {there:?}");
 }
 
 async fn run(admin: &mut PgConnection, sql: &str) {

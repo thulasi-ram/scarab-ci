@@ -62,9 +62,8 @@ if [ -n "$pg_container" ]; then
     printf '%s' "$leftovers" | pg_psql -q >/dev/null 2>&1 || true
   fi
   # And every template the tests copy their databases from
-  # (crates/scarab-testkit/src/postgres.rs): one of other migrations is of no
-  # use here, and the name of this one does not tell whether the Rust code of
-  # `migrate()` changed. Under the lock nobody builds or copies one. A suite
+  # (crates/scarab-testkit/src/postgres.rs): one of other migrations,
+  # or of other code that applies them, is of no use here. Under the lock nobody builds or copies one. A suite
   # running in another worktree builds its own again, which takes a second.
   pg_psql -q -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL' || echo "==> the template databases of earlier runs were not dropped"
 set lock_timeout = '60s';

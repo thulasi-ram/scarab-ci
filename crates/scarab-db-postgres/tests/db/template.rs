@@ -103,7 +103,8 @@ async fn a_copy_of_the_template_is_what_the_migrations_make() {
     let extra: Vec<_> = copied.difference(&made).collect();
     assert!(
         missing.is_empty() && extra.is_empty(),
-        "the copy is without {missing:#?}\nand has {extra:#?}"
+        "the copy is without {missing:#?}\nand has {extra:#?}\n\
+         (`just test` drops the templates of earlier runs, if this one is old)"
     );
     empty.cleanup().await;
     copy.cleanup().await;
@@ -123,7 +124,7 @@ async fn a_copy_is_as_if_migrated_just_now() {
     let copy = migrated_db().await.unwrap();
     let (log, depot, migration): (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT at FROM log_store_epoch), (SELECT epoch FROM depot_borrow_tracking_epoch),
-                (SELECT (extract(epoch FROM min(installed_on)) * 1000)::bigint
+                (SELECT (extract(epoch FROM max(installed_on)) * 1000)::bigint
                    FROM _sqlx_migrations)",
     )
     .fetch_one(&copy.pool)
