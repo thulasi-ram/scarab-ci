@@ -172,6 +172,8 @@ export default defineConfig({
             { slug: 'articles/deleting-the-deployment-tracker' },
             { slug: 'articles/the-leader-that-came-back' },
             { slug: 'articles/half-delivered-webhooks' },
+            { slug: 'articles/four-bugs-from-a-model-checker' },
+            { slug: 'articles/model-checking-a-race' },
             { slug: 'articles/ci-server-restart' },
             { slug: 'articles/forgejo-ci-on-kubernetes' },
           ],

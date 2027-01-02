@@ -78,5 +78,5 @@ then it assumes the first try is still running, and answers 409.)
 
 ---
 
-**Next in the chronicle:** we check a claim in our own README, and it is wrong.
-[What happens to a running build when the CI server restarts?](/scarab-ci/articles/ci-server-restart/)
+**Next in the chronicle:** we put five old bugs back to test a tool, and it finds four new ones.
+[A model checker found four bugs our tests missed](/scarab-ci/articles/four-bugs-from-a-model-checker/).

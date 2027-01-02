@@ -45,6 +45,16 @@ tries.\
 **22 November 2026.** A webhook is marked as done before it is, and pressing Redeliver does nothing.\
 → [The webhook that was only half delivered](/scarab-ci/articles/half-delivered-webhooks/)
 
+## Trying every order
+
+**1 December 2026.** Reviewers find five bugs in the same corner. We write a model of it, to see if a program would have
+found them.\
+→ [A model checker found four bugs our tests missed](/scarab-ci/articles/four-bugs-from-a-model-checker/)
+
+**25 December 2026.** The model has passed for three weeks. We split one of its moves in two and find what it was
+hiding.\
+→ [Model checking a race in 72 lines of Rust](/scarab-ci/articles/model-checking-a-race/)
+
 ## Checking our own claims
 
 **1 January 2027.** Our README says two other tools lose builds when they restart. We go and read the issues it links to.\

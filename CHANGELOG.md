@@ -106,9 +106,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **How Scarab compares** with Jenkins, Tekton, Argo Workflows, Drone, Woodpecker and Hatchet, and when it is the wrong choice.
   [Compare](https://thulasi-ram.github.io/scarab-ci/compare/).
-- **The chronicle**: how Scarab got to be the way it is, in order. Seven articles, on files between Pods, the cache rule, the
-  deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, CI server restarts and CI for Forgejo on
-  Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
+- **The chronicle**: how Scarab got to be the way it is, in order. Nine articles, on files between Pods, the cache rule, the
+  deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, four bugs a model checker found, how to model
+  check a race, CI server restarts and CI for Forgejo on Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.
