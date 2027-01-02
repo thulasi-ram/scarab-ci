@@ -195,8 +195,8 @@ scarab:
   uiUrl: ""
   # A header the proxy in front of the server writes the client's address
   # into (SCARAB_CLIENT_IP_HEADER), e.g. `X-Real-IP` from ingress-nginx or
-  # `X-Forwarded-For`. Per-client limits (the plugin frame routes) read the
-  # last entry of that header (a port and IPv6 brackets stripped) on a
+  # `X-Forwarded-For`. Per-client limits (the plugin frame routes) and
+  # audit.clientAddress below read the last entry of that header (a port and IPv6 brackets stripped) on a
   # connection from one of trustedProxies, and the connection's address when
   # it is missing or not an IP. Only name a header your proxy overwrites or
   # appends to. `Forwarded:` is not read. Empty => the connection's address,
@@ -212,6 +212,16 @@ scarab:
   # and pick its own address: list the ingress controller's range only.
   # A list, or one comma-separated string. Unused without clientIpHeader.
   trustedProxies: []
+  audit:
+    # Store the client address with each sign-in and each refused one, and put it
+    # in the access log's lines (SCARAB_AUDIT_CLIENT_ADDRESS). Off: it is written
+    # down nowhere. It is personal data in many countries: read "Client
+    # addresses" in the docs before you turn it on. Behind an ingress it needs
+    # clientIpHeader and trustedProxies, or every record has the ingress's.
+    clientAddress: false
+  # The https address of your company's own privacy notice, which the sign-in page
+  # then links to (SCARAB_PRIVACY_NOTICE_URL). Empty: no link.
+  privacyNoticeUrl: ""
   # Global default step deadline in seconds (ADR-0047). Empty => server
   # default (3600). Per-step `timeout:` always overrides.
   stepTimeoutSecs: ""

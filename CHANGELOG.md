@@ -62,7 +62,7 @@ release.yml uses that version's section as the GitHub Release text. See
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` out of the Helm values first: 0.37 does not know the key and does not start with it. An Environment's `refuse` does nothing
@@ -112,6 +112,10 @@ release.yml uses that version's section as the GitHub Release text. See
   a hash. It is on after the upgrade: about 400 bytes for each such read, so the server's log grows where a script downloads many artifacts.
   `scarab.accessLog: off` (`SCARAB_ACCESS_LOG`) turns it off. An older server image ignores the setting and writes nothing.
   [The access log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-access-log).
+- **Scarab can keep the client address of each sign-in.** It is off by default. With `scarab.audit.clientAddress: true` the sign-in records, those of refused sign-ins
+  and the lines of the access log have it, and nothing else does. In many countries it is personal data, so ask whoever handles privacy for you
+  first. `scarab.privacyNoticeUrl` puts a link to your company's own privacy notice on the sign-in page.
+  [Client addresses](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#client-addresses).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

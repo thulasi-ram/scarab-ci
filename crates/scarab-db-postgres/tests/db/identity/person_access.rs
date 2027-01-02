@@ -13,6 +13,7 @@ use scarab_identity::{
     IdentityError, IdentityStore, LoginKind, OAuthAuthorizationCode, OAuthGrant, OAuthStore,
     Passkey, PasskeyStore, Principal, PrincipalToken, PrincipalTokenKind, ProviderIdentity,
     RbacStore, Role, RoleChange, RoleChanger, Scope, SecurityEvent, Session, SessionStore,
+    SignInVia,
 };
 use sqlx::PgPool;
 
@@ -216,7 +217,7 @@ async fn a_removal_and_a_restore_reach_the_accounts_folded_into_a_person() {
     let listed = db.removed_people().await.unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!((listed[0].id.as_str(), listed[0].removed_at), ("ada", 100));
-    let as_old = SessionStore::put(&*db, &session("s9", "old"), None).await;
+    let as_old = SessionStore::put(&*db, &session("s9", "old"), SignInVia::default()).await;
     assert!(
         matches!(as_old, Err(IdentityError::AccessRemoved)),
         "{as_old:?}"
@@ -310,7 +311,7 @@ async fn what_an_older_server_writes_for_a_removed_person_does_not_work() {
     assert_eq!(db.get("late").await.unwrap(), None);
     assert!(db.restore_access(&change).await.unwrap().is_none());
     // She signs in again, with nothing.
-    SessionStore::put(&*db, &session("new", "ada"), None)
+    SessionStore::put(&*db, &session("new", "ada"), SignInVia::default())
         .await
         .unwrap();
     assert!(db.get("new").await.unwrap().is_some());
@@ -451,7 +452,7 @@ async fn nothing_is_written_for_a_removed_person() {
     for (what, done) in [
         (
             "a session",
-            SessionStore::put(&*db, &session("s9", "ada"), None).await,
+            SessionStore::put(&*db, &session("s9", "ada"), SignInVia::default()).await,
         ),
         (
             "a token",
@@ -534,7 +535,9 @@ const RACES: [Race; 3] = [Race::SignIn, Race::Mint, Race::Import];
 impl Race {
     async fn run(self, db: Arc<PostgresDb>) -> Result<(), IdentityError> {
         match self {
-            Race::SignIn => SessionStore::put(&*db, &session("race", "ada"), None).await,
+            Race::SignIn => {
+                SessionStore::put(&*db, &session("race", "ada"), SignInVia::default()).await
+            }
             Race::Mint => ApiTokenStore::put(&*db, &token("race", "ada", "ada"), "race").await,
             Race::Import => db
                 .import_seeds(

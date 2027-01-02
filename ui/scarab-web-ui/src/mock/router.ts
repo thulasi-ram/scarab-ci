@@ -263,6 +263,7 @@ export function route(pathname: string, search: string, method: string, body = "
     );
   }
   if (p === "/v1/auth/providers") return json(authProviders);
+  if (p === "/v1/auth/sign-in-page") return json({});
   // Linking: no provider to bounce through, so "authorize" straight back to
   // the Account page with the outcome a real callback would carry.
   if (p === "/v1/me/identities/link") {

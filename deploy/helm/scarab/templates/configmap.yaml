@@ -109,6 +109,23 @@ data:
   {{- with .Values.scarab.trustedProxies }}
   SCARAB_TRUSTED_PROXIES: {{ (kindIs "slice" .) | ternary (join "," .) (toString .) | quote }}
   {{- end }}
+  {{- /* `--reuse-values` from a chart without audit leaves it nil. */ -}}
+  {{- $keepsAddress := toString ((.Values.scarab.audit | default dict).clientAddress | default false) }}
+  {{- if not (has $keepsAddress (list "true" "false")) }}
+  {{- fail (printf "scarab.audit.clientAddress is %q: it takes true or false" $keepsAddress) }}
+  {{- end }}
+  {{- if eq $keepsAddress "true" }}
+  {{- if and .Values.ingress.enabled (not .Values.scarab.clientIpHeader) }}
+  {{- fail "scarab.audit.clientAddress is on and the clients come through the ingress, so every sign-in would be recorded with the ingress's own address. Set scarab.clientIpHeader to the header it writes the client's address into, and scarab.trustedProxies to its address ranges" }}
+  {{- end }}
+  SCARAB_AUDIT_CLIENT_ADDRESS: "true"
+  {{- end }}
+  {{- with .Values.scarab.privacyNoticeUrl }}
+  {{- if not (hasPrefix "https://" .) }}
+  {{- fail (printf "scarab.privacyNoticeUrl is %q: it takes an https:// address" .) }}
+  {{- end }}
+  SCARAB_PRIVACY_NOTICE_URL: {{ . | quote }}
+  {{- end }}
   {{- with .Values.scarab.stepTimeoutSecs }}
   SCARAB_STEP_TIMEOUT_SECS: {{ . | quote }}
   {{- end }}

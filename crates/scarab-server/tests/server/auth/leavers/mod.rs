@@ -96,7 +96,9 @@ async fn session(h: &Harness, pg: &PostgresDb, principal: Principal) -> Sess {
         created_at: now,
         login_kind: LoginKind::Browser,
     };
-    SessionStore::put(pg, &s, None).await.unwrap();
+    SessionStore::put(pg, &s, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     Sess { id: s.id, csrf }
 }
 

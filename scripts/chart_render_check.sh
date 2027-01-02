@@ -1074,4 +1074,14 @@ for wrong in all true; do
   refuses "scarab.accessLog=$wrong" "it takes sensitive or off" --set "scarab.accessLog=$wrong"
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics and the access log render as expected"
+# 21. The client address, kept only when asked, and the link to a privacy notice.
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
+grep -qE 'SCARAB_AUDIT_CLIENT_ADDRESS|SCARAB_PRIVACY_NOTICE_URL' <<<"$out" && fail "the client address is kept, or a privacy notice shown, by default"
+helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit=null >/dev/null || fail "the values of an older chart, without scarab.audit, do not render"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit.clientAddress=true --set ingress.enabled=true --set scarab.clientIpHeader=X-Real-IP --set 'scarab.trustedProxies={10.42.0.0/16}' --set scarab.privacyNoticeUrl=https://acme.example/privacy)
+[ "$(pick ConfigMap t-scarab '[.data.SCARAB_AUDIT_CLIENT_ADDRESS, .data.SCARAB_PRIVACY_NOTICE_URL]')" = '["true","https://acme.example/privacy"]' ] || fail "scarab.audit.clientAddress or scarab.privacyNoticeUrl does not reach the server"
+refuses "the ingress's address recorded for every client" "Set scarab.clientIpHeader" --set scarab.audit.clientAddress=true --set ingress.enabled=true
+refuses "scarab.audit.clientAddress=full" "it takes true or false" --set scarab.audit.clientAddress=full
+refuses "a privacy notice over http" "it takes an https:// address" --set scarab.privacyNoticeUrl=http://acme.example
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics, the access log and the client address render as expected"

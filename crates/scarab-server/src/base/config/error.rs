@@ -310,6 +310,19 @@ pub enum ConfigError {
     ClientIpHeaderWithoutTrustedProxies,
 
     #[error(
+        "SCARAB_AUDIT_CLIENT_ADDRESS={0:?} is not a switch: want `true` to record the client \
+         address of each sign-in, or `false` (the default)"
+    )]
+    InvalidAuditClientAddress(String),
+
+    /// Never with the value: an address with a password in it can be given.
+    #[error(
+        "SCARAB_PRIVACY_NOTICE_URL cannot be used: {0}. Want the https address of your \
+         company's privacy notice, which the sign-in page then links to"
+    )]
+    InvalidPrivacyNoticeUrl(String),
+
+    #[error(
         "SCARAB_UNSCHEDULABLE_GRACE_SECS is set but invalid (got {0:?}) — want 0 to 1800: \
          the seconds a k8s step Pod the scheduler calls Unschedulable waits for a node \
          before it fails; 0 fails it at once. The engine fails an attempt that has not \

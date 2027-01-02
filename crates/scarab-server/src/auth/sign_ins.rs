@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use scarab_identity::{LoginKind, SignInLog, SignInRecord, SignInRefusal};
+use scarab_identity::{LoginKind, SignInLog, SignInRecord, SignInRefusal, SignInVia};
 
 /// How long a [`Window`] is open.
 const WINDOW_MS: i64 = 60 * 60 * 1000;
@@ -46,15 +46,16 @@ impl SignIns {
     }
 
     /// Count a sign-in refused at `now`, with a row of its own when the
-    /// window has one left. `provider` is a configured provider's id.
+    /// window has one left. The provider in `via` is a configured one's id.
+    /// Only a row of its own has the address: the others come from many.
     pub(crate) async fn refused(
         &self,
         reason: SignInRefusal,
-        provider: Option<&str>,
+        via: SignInVia<'_>,
         login_kind: LoginKind,
         now: i64,
     ) {
-        let key = (reason, provider.map(str::to_string), login_kind);
+        let key = (reason, via.provider.map(str::to_string), login_kind);
         let mut rows = Vec::new();
         {
             let mut windows = self.windows.lock().expect("sign-in windows");
@@ -70,7 +71,10 @@ impl SignIns {
             });
             if window.written < ROWS_PER_WINDOW {
                 window.written += 1;
-                rows.push(SignInRecord::refused(reason, provider, login_kind, 1, now));
+                rows.push(SignInRecord {
+                    client_address: via.client_address.map(str::to_string),
+                    ..SignInRecord::refused(reason, via.provider, login_kind, 1, now)
+                });
             } else {
                 window.counted = window.counted.saturating_add(1);
                 window.last = now;

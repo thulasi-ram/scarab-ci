@@ -517,7 +517,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
                     created_at: T0,
                     login_kind: LoginKind::Api,
                 },
-                None,
+                scarab_identity::SignInVia::default(),
             )
             .await
             .unwrap();

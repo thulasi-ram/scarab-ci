@@ -63,9 +63,9 @@ impl scarab_identity::SessionStore for PostgresDb {
     async fn put(
         &self,
         session: &scarab_identity::Session,
-        provider: Option<&str>,
+        via: scarab_identity::SignInVia<'_>,
     ) -> Result<(), scarab_identity::IdentityError> {
-        sign_ins::start_session(self.pool(), session, provider).await
+        sign_ins::start_session(self.pool(), session, via).await
     }
 
     async fn get(

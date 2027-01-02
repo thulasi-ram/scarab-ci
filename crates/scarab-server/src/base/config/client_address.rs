@@ -1,5 +1,6 @@
 //! `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`: which address a
-//! per-client limit counts a request against.
+//! per-client limit counts a request against, and
+//! `SCARAB_AUDIT_CLIENT_ADDRESS`: whether it is written down.
 //!
 //! By default it is the connection's peer IP. Behind a proxy or an ingress
 //! that is the proxy's address, so every viewer shares it. An operator whose
@@ -27,6 +28,8 @@ pub struct ClientAddresses {
     header: Option<HeaderName>,
     /// The peers whose `header` is read: the proxy's address ranges.
     trusted_proxies: Vec<AddressRange>,
+    /// Whether sign-ins and sensitive reads are recorded with the address.
+    recorded: bool,
 }
 
 /// An address range in CIDR notation (`10.0.0.0/8`, `2001:db8::/32`, or one
@@ -97,17 +100,39 @@ impl ClientAddresses {
         Some(Self {
             header: Some(header),
             trusted_proxies,
+            recorded: false,
         })
+    }
+
+    /// The same, with the address written down.
+    pub fn recorded(self) -> Self {
+        Self {
+            recorded: true,
+            ..self
+        }
     }
 
     /// `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`. The header
     /// unset or blank is the peer IP. A value that is not a header name, a
     /// range that is not CIDR notation, or a header with no trusted proxy
     /// refuses the boot. Trusted proxies with no header are not used.
+    /// `recorded` is `SCARAB_AUDIT_CLIENT_ADDRESS`: unset or blank is off.
     pub(super) fn resolve(
         header: Option<String>,
         trusted_proxies: Option<String>,
+        recorded: Option<String>,
     ) -> Result<Self, ConfigError> {
+        let recorded = match recorded
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "0" | "false" | "no" | "off" => false,
+            "1" | "true" | "yes" | "on" => true,
+            other => return Err(ConfigError::InvalidAuditClientAddress(other.to_string())),
+        };
         let trusted_proxies = trusted_proxies
             .as_deref()
             .unwrap_or_default()
@@ -119,7 +144,12 @@ impl ClientAddresses {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let header = match header.filter(|v| !v.trim().is_empty()) {
-            None => return Ok(Self::default()),
+            None => {
+                return Ok(Self {
+                    recorded,
+                    ..Self::default()
+                })
+            }
             Some(v) => HeaderName::from_bytes(v.trim().as_bytes())
                 .map_err(|_| ConfigError::InvalidClientIpHeader(v))?,
         };
@@ -129,6 +159,7 @@ impl ClientAddresses {
         Ok(Self {
             header: Some(header),
             trusted_proxies,
+            recorded,
         })
     }
 
@@ -144,16 +175,30 @@ impl ClientAddresses {
     /// no peer IP either (a test that calls the router with no connection).
     /// An IPv6 address is given as its /64 (see [`counted_as`]).
     pub fn of(&self, headers: &HeaderMap, extensions: &Extensions) -> String {
+        self.address(headers, extensions)
+            .map_or_else(|| "unknown".to_string(), counted_as)
+    }
+
+    /// The same address whole, to be written down; `None` unless the operator
+    /// asked for that (`SCARAB_AUDIT_CLIENT_ADDRESS`).
+    pub(crate) fn to_record(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<String> {
+        if !self.recorded {
+            return None;
+        }
+        let address = self.address(headers, extensions)?;
+        Some(address.to_canonical().to_string())
+    }
+
+    fn address(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {
         let peer = extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(a)| a.ip().to_canonical());
-        let address = match (&self.header, peer) {
+        match (&self.header, peer) {
             (Some(name), Some(peer)) if self.trusted_proxies.iter().any(|r| r.contains(peer)) => {
                 Some(header_address(name, headers).unwrap_or(peer))
             }
             _ => peer,
-        };
-        address.map_or_else(|| "unknown".to_string(), counted_as)
+        }
     }
 }
 
@@ -171,7 +216,7 @@ fn header_address(name: &HeaderName, headers: &HeaderMap) -> Option<IpAddr> {
         UNPARSABLE_HEADER_WARNED.call_once(|| {
             tracing::warn!(
                 header = %name,
-                "the client-IP header's last entry is not an IP address; counting the \
+                "the client-IP header's last entry is not an IP address; using the \
                  connection's address (warned once per process)"
             )
         });
@@ -212,6 +257,10 @@ fn counted_as(ip: IpAddr) -> String {
 /// What the startup report says.
 impl std::fmt::Display for ClientAddresses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.recorded {
+            true => "recorded with sign-ins and sensitive reads; ",
+            false => "not recorded; ",
+        })?;
         match &self.header {
             Some(h) => {
                 let ranges: Vec<String> =

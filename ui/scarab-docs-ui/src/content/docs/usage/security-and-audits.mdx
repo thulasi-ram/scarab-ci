@@ -54,7 +54,8 @@ Through your login provider. Scarab keeps no password and asks for no passkey at
 `scarab.sessions.maxHours`, used or not.
 
 **Evidence:** [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) at `/v1/sign-ins`, for an owner. A refused sign-in names no person, and several can share
-one record. A wrong password is only in the provider's log. No record has a client address.
+one record. A wrong password is only in the provider's log. The client address is in a
+record only if you [turn that on](/scarab-ci/get-started/deploy-helm/#client-addresses), from then on.
 
 **Helps with:** SOC 2 CC6.1 (authentication). ISO A.8.5 (sign-in).
 
@@ -190,6 +191,7 @@ An audit often looks back over months, so set these before that period starts. N
 | `scarab.sessions.maxHours` | what your policy says, such as 12 | 24 |
 | `scarab.tokens.maxDays` | what your policy says, such as 90 | 365 |
 | `scarab.accessLog` | `sensitive`, and the server's log sent to your log store | `sensitive`; the lines are only in the server's log |
+| `scarab.audit.clientAddress` | `true` if your auditor wants to know from where people signed in. [Ask whoever handles privacy for you](/scarab-ci/get-started/deploy-helm/#client-addresses) first | `false`: no address is kept |
 | `events.webhook.url` and `secrets.eventsWebhookSecret` | your log store, or a service in front of it, and a signing key | none: nothing is sent |
 | `prometheusRule.enabled`, with `serviceMonitor.enabled` or a `selector` | `true` | `false` |
 | `metrics.port` | leave it set | `9090`, which the chart opens only inside the cluster. `/metrics` asks for no credential |
@@ -211,7 +213,7 @@ Then do these once, and keep what comes out: an access review, a list of reposit
 | Runs, their Steps, events, approvals and Policy decisions | for good |
 | Security events | for good |
 | People: name, handle, linked accounts. A handle can be an email address | for good |
-| Sign-in records | 400 days (`retention.signInDays`) |
+| Sign-in records, with the client address if you turned that on | 400 days (`retention.signInDays`) |
 | Sessions, as a hash | until they end |
 | API tokens, as a hash | 30 days after they ended |
 | Passkeys, the public key only | until removed |

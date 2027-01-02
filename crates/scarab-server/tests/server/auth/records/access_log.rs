@@ -2,8 +2,10 @@
 //! each sensitive read. In memory, with the log caught by the test.
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use axum::extract::connect_info::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -11,7 +13,7 @@ use tower::ServiceExt;
 use scarab_engine::stores::*;
 use scarab_engine::{Attempt, AttemptId, AttemptOutcome, RunId, RunStatus, StepId, Timestamp};
 use scarab_identity::{Role, Scope};
-use scarab_server::config::AccessLog;
+use scarab_server::config::{AccessLog, ClientAddresses};
 use scarab_server::route_table;
 use scarab_server::step_up::ops::Access;
 
@@ -251,6 +253,31 @@ async fn a_head_of_a_sensitive_route_has_its_line() {
     assert_eq!(wrote[0]["method"], "HEAD");
     assert_eq!(wrote[0]["op"], "run.artifacts.read");
     assert_eq!(wrote[0]["principal"], "amy");
+}
+
+/// Kills: the client's address in a line although nobody asked for it, or
+/// missing when somebody did.
+#[tokio::test]
+async fn a_line_has_the_client_address_only_when_asked() {
+    for keep in [false, true] {
+        let (lines, _guard) = Lines::catch();
+        let h = harness_with(|st| {
+            st.with_access_log(AccessLog::Sensitive)
+                .with_client_addresses(match keep {
+                    true => ClientAddresses::default().recorded(),
+                    false => ClientAddresses::default(),
+                })
+        });
+        let amy = h.browser_session(owner("amy")).await;
+        let mut req = cookie_req("GET", "/v1/sign-ins", None, &amy);
+        let peer = SocketAddr::from(([203, 0, 113, 9], 41234));
+        req.extensions_mut().insert(ConnectInfo(peer));
+        open(&h, req).await;
+        let wrote = lines.take();
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        let want = keep.then(|| Value::from("203.0.113.9"));
+        assert_eq!(wrote[0].get("client_address"), want.as_ref(), "{wrote:?}");
+    }
 }
 
 /// Kills: a stream opened again after a drop that looks like another reader.

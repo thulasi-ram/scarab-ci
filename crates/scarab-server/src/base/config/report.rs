@@ -194,7 +194,7 @@ impl Config {
                 self.log_automata_budget_mib
             ),
             format!(
-                "client address (per-client limits): {}",
+                "client address: {}",
                 self.client_addresses
             ),
             format!("public url: {} (run deep-links, ADR-0046)", self.public_url),

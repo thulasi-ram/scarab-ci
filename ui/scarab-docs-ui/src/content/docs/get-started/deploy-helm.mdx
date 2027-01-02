@@ -817,7 +817,7 @@ with `limit`; pass `next_before` as `before` for the next page.
 - Each replica writes at most 10 refusals an hour one by one for each reason, provider and kind of login. The rest
   become one record with their number in `count` once the hour is over. Sign-ins and sign-outs have no
   such limit, so where anyone can have an account at your login provider, anyone can add records.
-- No client address is kept. Behind an OIDC provider a person's handle can be their email address: a
+- No client address is kept, unless you [turn it on](#client-addresses). Behind an OIDC provider a person's handle can be their email address: a
   record holds only their id, and the handle is looked up when you read it.
 - A session that ends after its time leaves no record, nor does one that ends because two accounts
   were linked; the link itself is in the security event log.
@@ -831,6 +831,47 @@ with `limit`; pass `next_before` as `before` for the next page.
 
 Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
 [Sending events](/scarab-ci/usage/sending-events/) can pass them on before that.
+
+#### Client addresses
+
+Scarab keeps no client address by default. To have it with each sign-in:
+
+```yaml
+scarab:
+  audit:
+    clientAddress: true
+  clientIpHeader: X-Real-IP           # the header your ingress writes it into
+  trustedProxies: [10.42.0.0/16]      # where your ingress connects from
+```
+
+- A `signed_in` record, and a refused sign-in that has a record of its own, then has `client_address`. The record that counts several refusals has
+  none, since they can come from many clients. Nor has a sign-out, or a session that was ended.
+- Each line of the [access log](#the-access-log) has `client_address` too, except where a plugin read something for a person.
+- It is in no security event, [event that is sent](/scarab-ci/usage/sending-events/), metric or page of an org. To find it for a security event, take its
+  `session_hash` and look for the sign-in with the same one. An API token has no sign-in, so its address is only in the access log.
+- Without an ingress, leave out `clientIpHeader` and `trustedProxies`: the address is that of the connection. A Service of type `LoadBalancer`
+  needs `externalTrafficPolicy: Local`, or Kubernetes puts a node's address in its place.
+- Scarab takes the last entry of the header. With a CDN in front of the ingress, that is the CDN's address: have the ingress copy the header in which the
+  CDN names the client into one of its own, and name that one.
+- Outside Helm the setting is `SCARAB_AUDIT_CLIENT_ADDRESS`. The chart does not render with the setting on, `ingress.enabled` and no `clientIpHeader`.
+
+In many countries the address is personal data. The company that runs Scarab is responsible for it, and it usually belongs in the company's privacy
+notice for its staff. Before you turn it on, ask whoever handles privacy for you. Scarab deletes the address with the sign-in record, after
+`retention.signInDays` (400 by default); in the access log it stays for as long as your log store keeps the lines. After you turn
+the setting off, no new address is kept, and the old ones stay until then. To erase them at once, run this on Scarab's database, and mind your backups:
+
+```sql
+UPDATE sign_ins SET client_address = NULL WHERE client_address IS NOT NULL;
+```
+
+The sign-in page can link to your company's own privacy notice. Without the setting it shows nothing:
+
+```yaml
+scarab:
+  privacyNoticeUrl: https://intranet.example.com/privacy
+```
+
+The address must start with `https://`. Outside Helm it is `SCARAB_PRIVACY_NOTICE_URL`.
 
 ### The access log
 
@@ -875,6 +916,7 @@ A line looks like this, on one line:
   no line.
 - A stream has one line, when it is opened. When a browser opens it again after a break there is another, with `resumed: true` if the
   client said where to go on. That is only what the client says, and a line with `resumed: true` is a read like any other.
+- `client_address` is in a line only if you [turned it on](#client-addresses).
 - No query string, no content and no token is in a line.
 - An email address is not in a line in clear. Where an id or a name has one in it, the line has `<address:…>` with the first 12 hex digits
   of its SHA-256. To find a person's lines, compute it from their id: `printf %s 'oidc:amy@example.com' | shasum -a 256 | cut -c1-12`.

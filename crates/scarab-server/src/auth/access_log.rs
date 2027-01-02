@@ -55,6 +55,9 @@ pub(crate) struct SensitiveRead {
     /// It goes on after an event it already has: a stream opened again.
     pub(crate) resumed: bool,
     pub(crate) request_id: Option<String>,
+    /// Where it came from, if the operator asked to keep that
+    /// (`SCARAB_AUDIT_CLIENT_ADDRESS`).
+    pub(crate) client_address: Option<String>,
 }
 
 /// What was found while the request was answered.
@@ -196,6 +199,7 @@ fn write(read: &SensitiveRead, noted: Noted, status: StatusCode) {
         caller,
         resumed = read.resumed || noted.resumed,
         request_id,
+        client_address = read.client_address.as_deref(),
         "sensitive read"
     );
     span.with_subscriber(|(id, log)| log.enter(id));

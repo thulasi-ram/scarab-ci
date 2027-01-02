@@ -173,11 +173,12 @@ fn reading_needs_a_role(registry: Arc<InMemoryDb>, people: &[&str]) -> Harness {
 /// Reads that name no org, repository or Run: what a person with no role gets
 /// is their own account, or is the same for everybody. Add a route here only
 /// when that holds for its answer.
-const OF_EVERYONE_SIGNED_IN: [&str; 12] = [
+const OF_EVERYONE_SIGNED_IN: [&str; 13] = [
     "/v1/about",
     "/v1/auth/callback",
     "/v1/auth/login",
     "/v1/auth/providers",
+    "/v1/auth/sign-in-page",
     "/v1/cloud-identities/trust",
     "/v1/me",
     "/v1/me/connected-apps",

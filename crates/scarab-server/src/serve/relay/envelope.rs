@@ -600,7 +600,8 @@ fn security_event(event: SecurityEvent) -> Sent {
 }
 
 /// Without the session's hash, which ties the rows of one session together and
-/// is of use only beside the other logs.
+/// is of use only beside the other logs. Without the client's address, which
+/// Scarab could not delete from where it is sent.
 fn sign_in(kind: SignInKind, record: SignInRecord) -> Sent {
     let mut data = json!({
         "person": null,
@@ -823,8 +824,10 @@ mod tests {
             count: 1,
             session_hash: Some("5e55104".into()),
             ended_by: None,
+            client_address: Some("203.0.113.9".into()),
         });
-        // This person's handle is an email address.
+        // This person's handle is an email address. Neither it nor the
+        // client's address is sent.
         assert_eq!(
             sent(EventLog::SignIns, signed_in).unwrap(),
             envelope(

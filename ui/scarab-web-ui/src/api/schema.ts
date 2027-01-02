@@ -261,6 +261,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/sign-in-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the operator put on the sign-in page */
+        get: operations["sign_in_page"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cloud-identities/trust": {
         parameters: {
             query?: never;
@@ -11081,6 +11098,12 @@ export interface components {
              */
             at: number;
             /**
+             * @description The address the sign-in came from, in a `signed_in` record or one
+             *     `refused` sign-in. Absent unless the operator turned it on
+             *     (`scarab.audit.clientAddress`).
+             */
+            client_address?: string | null;
+            /**
              * Format: int32
              * @description How many sign-ins the row stands for: more than 1 when refusals were
              *     counted together.
@@ -11113,6 +11136,14 @@ export interface components {
             seq: number;
             /** @description SHA-256 of the session id, as in the security event log. */
             session_hash?: string | null;
+        };
+        /** @description What the operator wants on the sign-in page. */
+        SignInPageDto: {
+            /**
+             * @description The `https` address of the company's own privacy notice, for a link.
+             *     Absent: show none.
+             */
+            privacy_notice_url?: string | null;
         };
         /** @description A page of the log, newest first. */
         SignInsResponse: {
@@ -12670,6 +12701,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthProviderDto"][];
+                };
+            };
+        };
+    };
+    sign_in_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInPageDto"];
                 };
             };
         };

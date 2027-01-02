@@ -903,6 +903,28 @@
         "security": []
       }
     },
+    "/v1/auth/sign-in-page": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "What the operator put on the sign-in page",
+        "operationId": "sign_in_page",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPageDto"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
     "/v1/cloud-identities/trust": {
       "get": {
         "tags": [
@@ -40490,6 +40512,13 @@
             "format": "int64",
             "description": "Unix ms. Of the last one, in a row that counts several."
           },
+          "client_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the sign-in came from, in a `signed_in` record or one\n`refused` sign-in. Absent unless the operator turned it on\n(`scarab.audit.clientAddress`)."
+          },
           "count": {
             "type": "integer",
             "format": "int32",
@@ -40553,6 +40582,19 @@
               "null"
             ],
             "description": "SHA-256 of the session id, as in the security event log."
+          }
+        }
+      },
+      "SignInPageDto": {
+        "type": "object",
+        "description": "What the operator wants on the sign-in page.",
+        "properties": {
+          "privacy_notice_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `https` address of the company's own privacy notice, for a link.\nAbsent: show none."
           }
         }
       },

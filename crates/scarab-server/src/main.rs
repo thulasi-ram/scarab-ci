@@ -1192,7 +1192,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Which header the proxy writes the client's address into
     // (SCARAB_CLIENT_IP_HEADER), read from SCARAB_TRUSTED_PROXIES peers only;
     // unset, per-client limits count the peer IP.
-    state = state.with_client_addresses(config.client_addresses.clone());
+    state = state
+        .with_client_addresses(config.client_addresses.clone())
+        .with_privacy_notice(config.privacy_notice_url.clone());
     // Where Plugin frames are served from (SCARAB_PLUGIN_FRAME_ORIGIN); unset,
     // the UI's own origin.
     if let Some(origin) = config.plugins.frame_origin.clone() {

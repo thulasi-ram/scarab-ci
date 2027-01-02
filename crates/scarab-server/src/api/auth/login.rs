@@ -2,13 +2,13 @@
 //! the list of sign-in providers.
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use scarab_identity::{IdentityError, LoginKind, SignInRefusal};
+use scarab_identity::{IdentityError, LoginKind, SignInRefusal, SignInVia};
 
 use crate::api::auth::identities::link_callback;
 use crate::api::auth::session::{
@@ -52,19 +52,23 @@ pub struct LoginResponse {
     pub csrf: String,
 }
 
-/// Record a sign-in refused for `reason`. `provider` is kept only when it
+/// Record a sign-in refused for `reason`. Its provider is kept only when it
 /// names a configured one: the callback reads it from a cookie the caller can
 /// write.
 async fn record_refused(
     st: &AppState,
     reason: SignInRefusal,
-    provider: Option<&str>,
+    via: SignInVia<'_>,
     login_kind: LoginKind,
 ) {
     let Some(sign_ins) = &st.sign_ins else { return };
-    let configured = provider
-        .and_then(|id| st.oauth_provider(id).ok())
-        .map(|p| p.provider_id());
+    let configured = SignInVia {
+        provider: via
+            .provider
+            .and_then(|id| st.oauth_provider(id).ok())
+            .map(|p| p.provider_id()),
+        ..via
+    };
     let now = st.clock.now().await.0;
     sign_ins.refused(reason, configured, login_kind, now).await;
 }
@@ -73,10 +77,10 @@ async fn record_refused(
 async fn refused_exchange(
     st: &AppState,
     error: &IdentityError,
-    provider: Option<&str>,
+    via: SignInVia<'_>,
     login_kind: LoginKind,
 ) -> ApiError {
-    record_refused(st, SignInRefusal::of(error), provider, login_kind).await;
+    record_refused(st, SignInRefusal::of(error), via, login_kind).await;
     match error {
         IdentityError::AccessRemoved => ApiError::Denied(ACCESS_REMOVED.into()),
         _ => ApiError::Unauthorized,
@@ -92,11 +96,11 @@ const ACCESS_REMOVED: &str = "Your access to this Scarab was removed. Ask an Own
 async fn not_started(
     st: &AppState,
     error: IdentityError,
-    provider: Option<&str>,
+    via: SignInVia<'_>,
     login_kind: LoginKind,
 ) -> ApiError {
     if matches!(error, IdentityError::AccessRemoved) {
-        return refused_exchange(st, &error, provider, login_kind).await;
+        return refused_exchange(st, &error, via, login_kind).await;
     }
     tracing::warn!(%error, "sign-in: could not store the new session");
     ApiError::Unauthorized
@@ -123,16 +127,21 @@ const SPENT_STATE_COOKIE: &str =
     "scarab_oauth_state=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0";
 
 /// The provider `named` signs people in through ([`AppState::sign_in_provider`]).
-/// Naming a link-only one is a refused sign-in.
+/// Naming a link-only one is a refused sign-in, `from` that client address.
 async fn provider_to_sign_in_with<'s>(
     st: &'s AppState,
     named: Option<&str>,
+    from: Option<&str>,
     login_kind: LoginKind,
 ) -> Result<Option<&'s std::sync::Arc<oauth::OAuthAuthenticator>>, ApiError> {
     let found = st.sign_in_provider(named);
     let link_only = |id: &str| st.oauth_provider(id).is_ok_and(|p| !p.login());
     if found.is_err() && named.is_some_and(link_only) {
-        record_refused(st, SignInRefusal::LinkOnlyProvider, named, login_kind).await;
+        let via = SignInVia {
+            provider: named,
+            client_address: from,
+        };
+        record_refused(st, SignInRefusal::LinkOnlyProvider, via, login_kind).await;
     }
     found
 }
@@ -143,11 +152,15 @@ async fn provider_to_sign_in_with<'s>(
 #[utoipa::path(post, path = "/v1/auth/login", summary = "Exchange an OAuth credential for a session (API/CLI)", request_body = LoginRequest, responses((status = 200, body = LoginResponse), (status = 401, description = "bad credential"), (status = 403, description = "the person's access to this Scarab was removed"), (status = 404, description = "login not configured"), (status = 422, description = "a field of the body is missing, or has the wrong type")))]
 pub(crate) async fn login(
     State(st): State<AppState>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
     let (Some(auth), Some(sessions)) = (st.auth.as_ref(), st.sessions.as_ref()) else {
         return Err(ApiError::NotFound); // login not configured
     };
+    let from = st.client_addresses.to_record(&headers, &extensions);
+    let from = from.as_deref();
     // A client that carries a verifier gets it replayed at the token endpoint;
     // otherwise this is exactly the pre-PKCE port call.
     let verifier = req.code_verifier.as_deref().filter(|v| !v.is_empty());
@@ -159,7 +172,7 @@ pub(crate) async fn login(
     // composition root wires to the default sign-in provider (and whose
     // `exchange` refuses a link-only provider in any case).
     let named = req.provider.as_deref().filter(|p| !p.is_empty());
-    let oauth = provider_to_sign_in_with(&st, named, LoginKind::Api).await?;
+    let oauth = provider_to_sign_in_with(&st, named, from, LoginKind::Api).await?;
     let exchanged = match oauth {
         None if named.is_some() => return Err(ApiError::NotFound),
         Some(oauth) if named.is_some() || verifier.is_some() || redirect_uri.is_some() => {
@@ -169,12 +182,15 @@ pub(crate) async fn login(
         }
         _ => auth.authenticate(&req.credential).await,
     };
-    let provider = oauth.map(|p| p.provider_id());
+    let via = SignInVia {
+        provider: oauth.map(|p| p.provider_id()),
+        client_address: from,
+    };
     let principal = match exchanged {
         Ok(principal) => principal,
         Err(e) => {
             tracing::warn!(error = %e, "API login: credential exchange failed");
-            return Err(refused_exchange(&st, &e, provider, LoginKind::Api).await);
+            return Err(refused_exchange(&st, &e, via, LoginKind::Api).await);
         }
     };
     let principal = signed_in(&st, principal);
@@ -187,8 +203,8 @@ pub(crate) async fn login(
         LoginKind::Api,
         st.credential_limits.session_ms(),
     );
-    if let Err(e) = sessions.put(&session, provider).await {
-        return Err(not_started(&st, e, provider, LoginKind::Api).await);
+    if let Err(e) = sessions.put(&session, via).await {
+        return Err(not_started(&st, e, via, LoginKind::Api).await);
     }
 
     let mut resp = (
@@ -264,6 +280,7 @@ pub(crate) async fn oauth_login_redirect(
 pub(crate) async fn oauth_callback(
     State(st): State<AppState>,
     headers: HeaderMap,
+    extensions: Extensions,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
     let (Some(auth), Some(sessions)) = (st.auth.as_ref(), st.sessions.as_ref()) else {
@@ -277,11 +294,16 @@ pub(crate) async fn oauth_callback(
     // Someone who links an account is signed in already: what is refused then
     // is no sign-in.
     let linking = flow.as_ref().is_some_and(|f| !f.link.is_empty());
-    let provider = flow.as_ref().map(|f| f.provider.as_str());
+    let from = st.client_addresses.to_record(&headers, &extensions);
+    let from = from.as_deref();
+    let via = SignInVia {
+        provider: flow.as_ref().map(|f| f.provider.as_str()),
+        client_address: from,
+    };
     let server = &st;
     let refused = move |reason: SignInRefusal| async move {
         if !linking {
-            record_refused(server, reason, provider, LoginKind::Browser).await;
+            record_refused(server, reason, via, LoginKind::Browser).await;
         }
         ApiError::Unauthorized
     };
@@ -307,8 +329,12 @@ pub(crate) async fn oauth_callback(
     // flow naming a link-only provider with no link is refused here, before
     // the code is sent anywhere.
     let oauth =
-        provider_to_sign_in_with(&st, Some(flow.provider.as_str()), LoginKind::Browser).await?;
-    let provider = oauth.map(|p| p.provider_id());
+        provider_to_sign_in_with(&st, Some(flow.provider.as_str()), from, LoginKind::Browser)
+            .await?;
+    let via = SignInVia {
+        provider: oauth.map(|p| p.provider_id()),
+        client_address: from,
+    };
     let exchanged = match oauth {
         Some(oauth) => {
             let redirect_uri = oauth_callback_url(&st);
@@ -322,7 +348,7 @@ pub(crate) async fn oauth_callback(
         Ok(principal) => principal,
         Err(e) => {
             tracing::warn!(provider = %flow.provider, error = %e, "OAuth callback: code exchange failed");
-            let refused = refused_exchange(&st, &e, provider, LoginKind::Browser).await;
+            let refused = refused_exchange(&st, &e, via, LoginKind::Browser).await;
             return refused_in_browser(refused);
         }
     };
@@ -334,8 +360,8 @@ pub(crate) async fn oauth_callback(
         LoginKind::Browser,
         st.credential_limits.session_ms(),
     );
-    if let Err(e) = sessions.put(&session, provider).await {
-        let refused = not_started(&st, e, provider, LoginKind::Browser).await;
+    if let Err(e) = sessions.put(&session, via).await {
+        let refused = not_started(&st, e, via, LoginKind::Browser).await;
         return refused_in_browser(refused);
     }
 
@@ -397,6 +423,24 @@ pub(crate) async fn auth_providers(State(st): State<AppState>) -> Json<Vec<AuthP
             })
             .collect(),
     )
+}
+
+/// What the operator wants on the sign-in page.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SignInPageDto {
+    /// The `https` address of the company's own privacy notice, for a link.
+    /// Absent: show none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy_notice_url: Option<String>,
+}
+
+/// What the operator put on the sign-in page. Readable before anybody signs
+/// in, like the list of providers.
+#[utoipa::path(get, path = "/v1/auth/sign-in-page", summary = "What the operator put on the sign-in page", responses((status = 200, body = SignInPageDto)))]
+pub(crate) async fn sign_in_page(State(st): State<AppState>) -> Json<SignInPageDto> {
+    Json(SignInPageDto {
+        privacy_notice_url: st.privacy_notice_url.clone(),
+    })
 }
 
 /// `POST /v1/auth/logout` (ADR-0049): revoke the presented session server-side

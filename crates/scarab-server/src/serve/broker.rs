@@ -191,11 +191,12 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
             |State(st): State<AppState>, req: Request, next: Next| {
                 let table = crate::serve::routes::route_table();
                 // Around the check of the handle, so that a read it refuses
-                // has its line too.
+                // has its line too. It has no client address: the connection
+                // is the plugin's, which does not say where its caller is.
                 let read = st.access_log.is_on().then(|| {
                     let matched = req.extensions().get::<MatchedPath>();
                     route_entry(table, req.method(), matched.map(|m| m.as_str()))
-                        .and_then(|entry| sensitive_read(entry, &req))
+                        .and_then(|entry| sensitive_read(entry, &req, None))
                 });
                 recorded(
                     read.flatten(),

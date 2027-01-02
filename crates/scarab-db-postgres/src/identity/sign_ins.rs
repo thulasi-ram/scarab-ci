@@ -9,7 +9,7 @@ use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use scarab_identity::{
     session_id_hash, EndSessions, IdentityError, LoginKind, Session, SignInFilter, SignInLog,
-    SignInRecord,
+    SignInRecord, SignInVia,
 };
 
 use super::refuse_removed;
@@ -34,8 +34,8 @@ pub(super) async fn append(
     sqlx::query(
         "INSERT INTO sign_ins
              (at, kind, principal_id, provider, login_kind, reason, count, session_hash,
-              ended_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+              ended_by, client_address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(row.at)
     .bind(&row.kind)
@@ -46,6 +46,7 @@ pub(super) async fn append(
     .bind(row.count)
     .bind(&row.session_hash)
     .bind(&row.ended_by)
+    .bind(&row.client_address)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -83,7 +84,7 @@ async fn append_or_log(
 pub(super) async fn start_session(
     pool: &PgPool,
     session: &Session,
-    provider: Option<&str>,
+    via: SignInVia<'_>,
 ) -> Result<(), IdentityError> {
     let principal = serde_json::to_value(&session.principal)
         .map_err(|e| IdentityError::Issuance(e.to_string()))?;
@@ -108,7 +109,7 @@ pub(super) async fn start_session(
     .execute(&mut *tx)
     .await
     .map_err(identity_err)?;
-    append_or_log(&mut tx, &SignInRecord::signed_in(session, provider))
+    append_or_log(&mut tx, &SignInRecord::signed_in(session, via))
         .await
         .map_err(identity_err)?;
     tx.commit().await.map_err(identity_err)

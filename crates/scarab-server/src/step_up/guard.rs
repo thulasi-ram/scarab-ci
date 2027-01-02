@@ -78,8 +78,12 @@ pub(crate) fn path_params(pattern: &str, path: &str) -> Vec<(String, String)> {
 }
 
 /// What the access log says of `req` on the route `entry`, if reading it is
-/// sensitive ([`Access`]).
-pub(crate) fn sensitive_read(entry: &RouteEntry, req: &Request) -> Option<SensitiveRead> {
+/// sensitive ([`Access`]). `client_address` is the one to write down, if any.
+pub(crate) fn sensitive_read(
+    entry: &RouteEntry,
+    req: &Request,
+    client_address: Option<String>,
+) -> Option<SensitiveRead> {
     if entry.op.access != Access::Sensitive {
         return None;
     }
@@ -90,6 +94,7 @@ pub(crate) fn sensitive_read(entry: &RouteEntry, req: &Request) -> Option<Sensit
         params: path_params(entry.path, req.uri().path()),
         resumed: req.headers().contains_key("last-event-id"),
         request_id: req.extensions().get::<RequestId>().map(|id| id.0.clone()),
+        client_address,
     })
 }
 

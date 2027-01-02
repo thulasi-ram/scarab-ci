@@ -34,11 +34,14 @@ async fn the_0178_and_0179_reverts_run_twice_and_the_migrations_run_again() {
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
-    // 0183 adds a column to `sign_ins`, so it has to run again as well.
-    sqlx::raw_sql(include_str!("../../../../rollback/0183_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
+    // 0183 and 0193 add a column to `sign_ins`, so they have to run again as
+    // well.
+    for later in [
+        include_str!("../../../../rollback/0193_revert.sql"),
+        include_str!("../../../../rollback/0183_revert.sql"),
+    ] {
+        sqlx::raw_sql(later).execute(&tdb.pool).await.unwrap();
+    }
     for (version, table, revert) in REVERTS {
         for _ in 0..2 {
             sqlx::raw_sql(revert).execute(&tdb.pool).await.unwrap();

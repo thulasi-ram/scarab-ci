@@ -326,6 +326,7 @@ async fn a_receiver_down_for_a_week_gets_every_event() {
         count: 1,
         session_hash: None,
         ended_by: None,
+        client_address: None,
     };
     w.pg.append_refused(&refused).await.unwrap();
 
