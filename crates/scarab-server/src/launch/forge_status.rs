@@ -1,7 +1,7 @@
 //! Commit statuses on the forge: the outbox drain that posts a Run's status,
 //! its Check lanes' and a refusal's, and what each post says.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use scarab_engine::{
@@ -17,8 +17,12 @@ use crate::launch::origin::{origin_sha, run_id_for};
 /// How long one `set_status` may take, token mint included, before the drain
 /// counts it as failed. Shorter than the shortest stall cutoff an operator may
 /// give the driver (30 s), so a forge that does not answer costs its post and
-/// not the driver's cycle.
+/// not the pass.
 const POST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A post that fails after this long was not answered: below the adapters'
+/// connect timeout (10 s), above what a forge needs to refuse.
+const UNANSWERED_AFTER: Duration = Duration::from_secs(5);
 
 /// How long a message stays claimed from just before its post: longer than
 /// [`POST_TIMEOUT`] and the reads around it, so no other replica takes the
@@ -185,6 +189,15 @@ pub(crate) fn refusal_status_message(
 ///
 /// Of several messages for one status in a batch, only the newest is posted.
 ///
+/// **A forge that does not answer costs a batch one post for each owner it
+/// has there**, not one for each status, so the statuses for another forge
+/// wait seconds behind it. Once a post fails after [`UNANSWERED_AFTER`], the
+/// batch posts nothing more to repositories of that owner. Those messages wait
+/// for their next delivery. It does not count as a failed one, since nothing
+/// was sent: only posts the forge did not take dead-letter a message. An owner
+/// stands for a connection, which the drain does not see; taking two
+/// connections for one only makes a status wait for the next delivery.
+///
 /// Cost, beyond what a post needs to say: one update by primary key per
 /// message for the claim, and before and after each post one read of the
 /// commit's refusals and one of its Runs, each by an index, of the trigger of each Run of the pipeline down
@@ -282,6 +295,8 @@ pub(crate) async fn drain_forge_statuses_telling(
         progress,
     };
     let mut posted = 0;
+    // Owners whose forge left a post of this batch without an answer.
+    let mut unanswered = HashSet::new();
     for msg in &msgs {
         // The claim was taken for the whole batch; the posts before this one
         // may have outlasted it.
@@ -293,7 +308,7 @@ pub(crate) async fn drain_forge_statuses_telling(
             db.mark_dispatched(msg.id).await?;
             continue;
         }
-        let delivery = match drain.deliver(msg, &subject, owner).await {
+        let delivery = match drain.deliver(msg, &subject, owner, &unanswered).await {
             Ok(delivery) => delivery,
             Err(e) => {
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
@@ -304,12 +319,15 @@ pub(crate) async fn drain_forge_statuses_telling(
         match delivery.end {
             End::Retired => db.mark_dispatched(msg.id).await?,
             // Back to the pause every redelivery has.
-            End::StillChanging => {
+            End::StillChanging | End::NotSent => {
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
             }
-            End::Failed(repo, sha, e) => {
-                count_failed_post(db, msg, &repo, &sha, &e).await?;
+            End::Failed(failed) => {
+                count_failed_post(db, msg, &failed).await?;
                 db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
+                if failed.after >= UNANSWERED_AFTER {
+                    unanswered.insert(failed.repo.owner);
+                }
             }
         }
     }
@@ -327,10 +345,11 @@ pub(crate) async fn drain_forge_statuses_telling(
 async fn count_failed_post(
     db: &dyn Db,
     msg: &OutboxMessage,
-    repo: &scarab_forge::RepoRef,
-    sha: &str,
-    e: &ForgeError,
+    failed: &FailedPost,
 ) -> Result<(), DbError> {
+    let FailedPost {
+        repo, sha, error, ..
+    } = failed;
     let failures = db.record_outbox_failure(msg.id).await?;
     crate::base::metrics::record_forge_status_failure();
     tracing::warn!(
@@ -339,7 +358,7 @@ async fn count_failed_post(
         repo = %format!("{}/{}", repo.owner, repo.name),
         sha = %sha,
         failures,
-        error = %e,
+        error = %error,
         "forge set_status failed; left on outbox for redelivery"
     );
     if failures >= MAX_DELIVERY_ATTEMPTS {
@@ -351,7 +370,7 @@ async fn count_failed_post(
             repo = %format!("{}/{}", repo.owner, repo.name),
             sha = %sha,
             failures,
-            error = %e,
+            error = %error,
             "forge set_status dead-lettered as poison — status will NOT be \
              posted; check the forge App's statuses:write permission"
         );
@@ -710,8 +729,18 @@ enum End {
     Retired,
     /// The status changed under every post.
     StillChanging,
-    /// The forge did not take the post to this repository and commit.
-    Failed(scarab_forge::RepoRef, String, ForgeError),
+    /// Not tried: the forge answered no post to this owner in this batch.
+    NotSent,
+    Failed(FailedPost),
+}
+
+/// A post to this repository and commit the forge did not take.
+struct FailedPost {
+    repo: scarab_forge::RepoRef,
+    sha: String,
+    error: ForgeError,
+    /// How long it took to fail.
+    after: Duration,
 }
 
 struct Drain<'a> {
@@ -725,18 +754,24 @@ struct Drain<'a> {
 impl Drain<'_> {
     /// Bring each name `subject` may change up to date, until one post is not
     /// taken or never settles ([`drain_forge_statuses`]): the redelivery then
-    /// does them all again. The caller holds the claim.
+    /// does them all again. Nothing is sent to an owner in `unanswered`. The
+    /// caller holds the claim.
     async fn deliver(
         &self,
         msg: &OutboxMessage,
         subject: &Subject,
         owner: &str,
+        unanswered: &HashSet<String>,
     ) -> Result<Delivery, DbError> {
         let mut delivery = Delivery {
             posted: 0,
             end: End::Retired,
         };
         for name in self.names_of(msg, subject).await? {
+            if unanswered.contains(&name.of.repo.owner) {
+                delivery.end = End::NotSent;
+                break;
+            }
             delivery.end = self
                 .post_until_current(msg, &name, owner, &mut delivery.posted)
                 .await?;
@@ -772,6 +807,7 @@ impl Drain<'_> {
                     .await?;
             }
             (self.progress)();
+            let sent = tokio::time::Instant::now();
             let answer =
                 tokio::time::timeout(POST_TIMEOUT, self.forge.set_status(&repo, &commit, status))
                     .await
@@ -781,8 +817,13 @@ impl Drain<'_> {
                             POST_TIMEOUT.as_secs()
                         )))
                     });
-            if let Err(e) = answer {
-                return Ok(End::Failed(repo, commit.sha, e));
+            if let Err(error) = answer {
+                return Ok(End::Failed(FailedPost {
+                    repo,
+                    sha: commit.sha,
+                    error,
+                    after: sent.elapsed(),
+                }));
             }
             *posted += 1;
             standing = self.standing(name).await?;

@@ -12,6 +12,8 @@ use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{drain_forge_statuses, trigger_run_from_event};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryIdentities};
 
+use super::World;
+
 const CI_YAML: &str = r#"
 on:
   push: {}
@@ -426,6 +428,53 @@ async fn a_redelivered_start_post_never_lands_after_the_runs_verdict() {
     assert_eq!(states, vec![StatusState::Success; 2]);
     drain_followups_once(healthy.as_ref(), &db, &clock).await;
     assert_eq!(db.outbox_depth().await.unwrap(), 0, "and never redelivered");
+}
+
+/// git-bug 31b826c: of two forges, one takes no packets. Its two statuses
+/// cost the batch one post, and the other forge's status goes out in the same
+/// batch. Only the post that was tried counts as a failed delivery: the other
+/// status is posted once the forge answers, after more batches than a message
+/// has attempts.
+#[tokio::test(start_paused = true)]
+async fn a_forge_that_does_not_answer_costs_a_batch_one_post() {
+    let w = World::new(&[(".scarab/ci.yaml", CI_YAML)]);
+    let mut runs = Vec::new();
+    for (owner, name) in [("dark", "one"), ("dark", "two"), ("acme", "app")] {
+        let mut event = push();
+        if let Event::Push { repo, .. } = &mut event {
+            (repo.owner, repo.name) = (owner.into(), name.into());
+        }
+        let run = w.trigger(&event).await.pop().expect("push starts a run");
+        w.exec.script_outcome(ExecState::Succeeded);
+        drive(&w.db, &w.clock, &w.exec, &run).await;
+        runs.push(run);
+    }
+    let posted = |run: &RunId| {
+        let mut posted = w.forge.statuses();
+        posted.retain(|s| s.target_url.ends_with(&run.0));
+        posted.iter().map(|s| s.state).collect::<Vec<_>>()
+    };
+    let [tried, waits, other] = &runs[..] else {
+        panic!("three Runs, not {runs:?}");
+    };
+
+    w.forge.set_unanswered_owner(Some("dark"));
+    let start = tokio::time::Instant::now();
+    w.drain_as("drainer").await;
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "the batch waited for more than one post: {took:?}"
+    );
+    assert_eq!(posted(other), vec![StatusState::Success]);
+
+    for _ in 1..scarab_engine::MAX_DELIVERY_ATTEMPTS {
+        w.drain_as("drainer").await;
+    }
+    w.forge.set_unanswered_owner(None);
+    w.drain().await;
+    assert!(posted(tried).is_empty(), "given up after its last attempt");
+    assert_eq!(posted(waits), vec![StatusState::Success]);
 }
 
 const GATED_YAML: &str = r#"

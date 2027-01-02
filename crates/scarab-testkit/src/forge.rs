@@ -89,6 +89,9 @@ pub struct FakeForge {
     /// When set, [`set_status`](ForgePort::set_status) fails — models a forge
     /// rejecting the post (e.g. an App missing `statuses:write` → HTTP 403).
     fail_status: Mutex<bool>,
+    /// A post to a repository of this owner gets no answer, ever
+    /// ([`set_unanswered_owner`](Self::set_unanswered_owner)).
+    unanswered_owner: Mutex<Option<String>>,
     /// The next status posted under each of these contexts is held
     /// ([`hold_next_status`](FakeForge::hold_next_status)).
     held_statuses: Mutex<HashMap<String, HeldPost>>,
@@ -420,6 +423,13 @@ impl FakeForge {
     /// Make [`set_status`](ForgePort::set_status) fail (`true`) or work again.
     pub fn set_failing_status(&self, failing: bool) {
         *self.fail_status.lock().unwrap() = failing;
+    }
+
+    /// Leave each [`set_status`](ForgePort::set_status) to a repository of
+    /// `owner` without an answer, or answer all of them again: one of several
+    /// forges whose packets are dropped.
+    pub fn set_unanswered_owner(&self, owner: Option<&str>) {
+        *self.unanswered_owner.lock().unwrap() = owner.map(str::to_string);
     }
 
     /// Hold the next status posted under `context` until the test lands it:
@@ -1194,10 +1204,14 @@ impl ForgePort for FakeForge {
 
     async fn set_status(
         &self,
-        _repo: &RepoRef,
+        repo: &RepoRef,
         commit: &Commit,
         status: Status,
     ) -> Result<(), ForgeError> {
+        let unanswered = self.unanswered_owner.lock().unwrap().as_ref() == Some(&repo.owner);
+        if unanswered {
+            std::future::pending::<()>().await;
+        }
         if *self.fail_status.lock().unwrap() {
             return Err(ForgeError::Api(
                 "resource not accessible by integration".into(),

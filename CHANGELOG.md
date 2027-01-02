@@ -118,6 +118,13 @@ release.yml uses that version's section as the GitHub Release text. See
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
 
+### Bug Fixes
+
+- **A forge that does not answer no longer holds up Runs.** The scheduler posted commit statuses itself, one after the other. When
+  a firewall dropped the packets to the forge, each post waited 10 seconds for a connection, and no Step started meanwhile, also in
+  repositories on another forge. Statuses are now posted beside the scheduler. After one post with no answer, the other statuses for
+  the same owner wait 30 seconds for their next try, so those for another forge go out within seconds.
+
 ### Tests
 
 - **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
