@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
 use scarab_engine::{
-    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, StepId, REFUSAL_STATUS,
+    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, StepId, Timestamp,
+    REFUSAL_STATUS,
 };
 
 use super::{InMemoryDb, InMemoryState};
