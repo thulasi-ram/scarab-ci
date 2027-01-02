@@ -25,6 +25,9 @@
 # Idempotent: re-running rebuilds the binary and rolls the Pods only when the
 # binary changed. `just stack reload` is the short path for that alone.
 #
+# SCARAB_KIND_BUILD_ONLY=1 stops after step 1 and starts nothing
+# (deploy/kind/e2e-build.sh).
+#
 # What it does, in order:
 #   1. build scarab-server, scarab-wsfetch and scarab-credential-server for
 #      Linux on the host
@@ -181,6 +184,10 @@ fi
 [ -x "$mount/bin/scarab-server" ] || die "no staged binary at $mount/bin/scarab-server"
 [ -x "$mount/bin/scarab-wsfetch" ] || die "no staged binary at $mount/bin/scarab-wsfetch"
 [ -x "$mount/bin/scarab-credential-server" ] || die "no staged binary at $mount/bin/scarab-credential-server"
+if [ "${SCARAB_KIND_BUILD_ONLY:-0}" = 1 ]; then
+  echo "==> SCARAB_KIND_BUILD_ONLY=1: the binaries are staged; stopping here"
+  exit 0
+fi
 
 # The web UI: built when it is missing or older than its sources, then staged.
 # Without node the stack runs API-only (the server serves the UI only when

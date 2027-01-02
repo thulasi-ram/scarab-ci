@@ -684,6 +684,9 @@ pinned kind, kubectl, Helm 4 and zig from `.github/actions/kind-tools`, and
 `cargo-zigbuild`. With `cargo-zigbuild` installed, `up.sh` builds for
 `x86_64-unknown-linux-gnu.2.36` there too: a plain `cargo build` on
 ubuntu-latest links a newer glibc than the runtime image's (bookworm, 2.36).
+`.github/workflows/e2e-cache.yml` compiles the same dependencies on main
+(`e2e-build.sh`, no cluster) when their cache entry is missing, and the e2e job
+only reads that entry.
 On a Linux runner the kind network's gateway is a host address, so the
 Pod-side probe in `test-env.sh` finds it.
 
@@ -693,6 +696,7 @@ Pod-side probe in `test-env.sh` finds it.
 |---|---|---|
 | `SCARAB_KIND_PROFILE` | `dev` | cargo profile for the binaries (`release` for a faster drain, slower build) |
 | `SCARAB_KIND_SKIP_BUILD` | `0` | `1` uses the binaries already in `.mount/bin` |
+| `SCARAB_KIND_BUILD_ONLY` | `0` | `1` builds and stages the server, wsfetch and credential-server, then stops: no image, no cluster |
 | `SCARAB_KIND_SKIP_UI` | `0` | `1` builds no web UI and stages none; the server runs API-only and the web-ui pass fails |
 | `SCARAB_KIND_FORCE_SWITCH` | `0` | `1` switches modes while step Pods are running (their Attempts fail on resume) |
 | `SCARAB_KIND_RECREATE` | `0` | `1` deletes and recreates a `scarab-dev` cluster that does not fit (its data goes with it) |
