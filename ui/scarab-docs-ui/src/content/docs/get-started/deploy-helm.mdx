@@ -790,6 +790,30 @@ The next request with an ended session gets 401. What ending sessions does not d
 Neither can be done with an API token. Each session that ends leaves a [record](#sign-in-records) with who
 ended it.
 
+#### Ending everybody's sessions and tokens
+
+After you restored the database from a backup, a session or token that somebody ended since the backup works again. This command ends all of
+them, in the server's Pod:
+
+```sh
+kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+  scarab-server admin end-access --reason "restored the backup of 1 March" --dry-run
+```
+
+It prints how many it would end. Run it again without `--dry-run` to end them: sessions, people's API tokens, the tokens of service accounts,
+and connected apps. `--only` with `sessions`, `api-tokens`, `service-account-tokens` or `connected-apps` ends one kind. A running server refuses
+what ended from the next request on.
+
+The install-wide security log has it as `access.operator_ended`, with the counts, your reason, the host and the OS user. When the record cannot be
+written, nothing ends. People sign in again, and whoever needs a token makes a new one.
+
+It does not end or change:
+
+- roles, and the people, groups and service accounts themselves. Somebody whose access was removed after the backup can sign in again, with the roles they
+  had, until you [remove them](/scarab-ci/usage/access-reviews/#remove-a-person) again;
+- passkeys, secrets, webhook secrets and forge connections;
+- Runs and plugins. A Step that runs goes on with the credentials it was given.
+
 ### Sign-in records
 
 Scarab keeps a record of each sign-in, each sign-out, each refused sign-in and each session that was

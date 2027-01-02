@@ -791,6 +791,10 @@ pub mod security_event_kind {
         /// put on the owners list (caller `server:owners_list`). They hold
         /// nothing until somebody gives them a role.
         PERSON_RESTORED = "person.restored";
+        /// `scarab-server admin end-access`: an operator ended the sessions and
+        /// tokens of everybody, or one kind of them, as after a restore. The
+        /// detail holds which, how many, the host, the OS user and the reason.
+        ACCESS_OPERATOR_ENDED = "access.operator_ended";
         /// Someone read or exported who has access: to an org, or without one to
         /// the whole install. The detail holds the format and how many rows.
         ACCESS_REVIEW_READ = "access_review.read";
@@ -912,8 +916,8 @@ pub struct SecurityEvent {
     /// The human/principal the event is about.
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
-    /// `agent_token:<id>`, `service_account_token:<id>` or
-    /// `operator:break-glass`.
+    /// `agent_token:<id>`, `service_account_token:<id>`,
+    /// `operator:break-glass` or `operator:end-access`.
     pub caller: String,
     pub op: Option<String>,
     pub target: Option<String>,

@@ -158,6 +158,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // End every session and token after a restore. Same shape as above.
+    if let Some(scarab_server::config::ServerCommand::Admin {
+        command:
+            scarab_server::config::AdminCommand::EndAccess {
+                only,
+                reason,
+                dry_run,
+            },
+    }) = &cli.command
+    {
+        std::process::exit(
+            scarab_server::step_up::admin::end_access::run(&cli, *only, reason, *dry_run).await,
+        );
+    }
+
     // Operator grant: seed a role binding straight in the database (a fresh
     // install's first members). Same shape as the break-glass above.
     if let Some(scarab_server::config::ServerCommand::Admin {

@@ -78,6 +78,10 @@ release.yml uses that version's section as the GitHub Release text. See
   until an owner restores them. An open debug shell or followed log closes within about 30 seconds, as it now does after a sign-out or a
   lost role too. Service accounts go on.
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
+- **End every session and token after a restore.** `scarab-server admin end-access --reason "…"`, run in the server's Pod, ends sessions, API tokens,
+  service accounts' tokens and connected apps, or one kind with `--only`. `--dry-run` counts them first. It is recorded as
+  `access.operator_ended`.
+  [Ending everybody's sessions and tokens](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens).
 - **An Environment can keep people from approving their own Runs.** Clear **Whoever started a run may approve it** on its page, or set
   `approval_gate.self_approval: refuse`, also in Helm. The approval of whoever started or reran the Run, or retried a rejected gate, then does not count, and a Run whose starter Scarab does not
   know needs two different approvers, or the usual ones with `approval_gate.unknown_starter: usual_approvals`. It is off until you set it. Turn it on after every server is upgraded: an older server beside a new one

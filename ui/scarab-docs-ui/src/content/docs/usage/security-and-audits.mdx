@@ -63,7 +63,8 @@ record only if you [turn that on](/scarab-ci/get-started/deploy-helm/#client-add
 
 Those to roles and secrets, and those that loosen a rule. One confirmation holds for 5 minutes, and the most sensitive changes ask each time. A person adds the first
 passkey within 5 minutes of a sign-in, so it is as safe as that sign-in. Passkeys synced between devices are accepted. An operator with the database login can
-reset somebody's passkeys with `scarab-server admin reset-passkeys`, which is recorded.
+reset somebody's passkeys with `scarab-server admin reset-passkeys`, and end everybody's sessions and tokens with
+[`scarab-server admin end-access`](/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens). Both are recorded.
 
 **Evidence:** **Organization settings › Security**, the row **Passkeys**: **Admins without one** names them, or it says that every admin has one. Owners without a passkey are
 named only to an owner. The API is `GET /v1/orgs/{org}/security/summary`.

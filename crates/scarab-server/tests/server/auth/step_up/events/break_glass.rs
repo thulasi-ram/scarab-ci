@@ -610,6 +610,102 @@ async fn the_grant_command_exits_3_for_someone_who_never_signed_in() {
     tdb.cleanup().await;
 }
 
+/// `scarab-server admin end-access`, as an operator runs it in the server's
+/// Pod after a restore.
+/// Kills: a command that ends something in a dry run, without a reason, or
+/// without a record of who and why; one that does not say what it ended; and
+/// one that starts on a database it does not fit.
+#[tokio::test]
+async fn end_access_says_what_it_ended_and_records_who_and_why() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let alice = signed_in(&pg, "alice", "7").await;
+    let session = scarab_identity::Session {
+        id: "s1".into(),
+        principal: scarab_identity::Principal::unpinned(&alice, None, vec![]),
+        // The command reads the real clock.
+        expires_at: i64::MAX,
+        csrf_hash: String::new(),
+        created_at: 1,
+        login_kind: scarab_identity::LoginKind::Browser,
+    };
+    let via = scarab_identity::SignInVia::default();
+    scarab_identity::SessionStore::put(pg.as_ref(), &session, via)
+        .await
+        .unwrap();
+    let signed_in = || async {
+        scarab_identity::SessionStore::get(pg.as_ref(), "s1")
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let url = tdb.url();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_scarab-server"))
+            .env("SCARAB_DATABASE_URL", &url)
+            .env("HOSTNAME", "ops-1")
+            .args(["admin", "end-access"])
+            .args(args)
+            .output()
+            .expect("run scarab-server");
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    };
+    let events = || async {
+        let filter = SecurityEventFilter {
+            kinds: vec!["access.operator_ended".into()],
+            limit: 10,
+            ..Default::default()
+        };
+        OrgSecurityEventLog::list(pg.as_ref(), &filter)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(run(&[]).0, Some(2), "no reason");
+    assert_eq!(run(&["--reason", " "]).0, Some(1), "a blank reason");
+    let (code, said) = run(&["--reason", "restored", "--dry-run"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("would end 1 session(s), 0 API"), "{said}");
+    let (code, said) = run(&["--reason", "restored", "--only", "api-tokens"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("ended 0 API token(s);"), "{said}");
+    assert!(signed_in().await);
+
+    let (code, said) = run(&["--reason", "restored"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("ended 1 session(s), 0 API"), "{said}");
+    assert!(!signed_in().await);
+    let recorded = events().await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let last = &recorded[0];
+    assert_eq!(
+        (last.org.as_deref(), last.caller.as_str()),
+        (None, "operator:end-access")
+    );
+    for (field, want) in [
+        ("reason", json!("restored")),
+        ("host", json!("ops-1")),
+        ("only", json!(null)),
+        ("sessions", json!(1)),
+    ] {
+        assert_eq!(last.detail[field], want, "{last:?}");
+    }
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 193")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let (code, said) = run(&["--reason", "restored"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("never migrates"), "{said}");
+    tdb.cleanup().await;
+}
+
 /// A database never migrated at all is refused too.
 #[tokio::test]
 async fn the_break_glass_refuses_an_unmigrated_database() {

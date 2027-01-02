@@ -32,6 +32,8 @@ use scarab_identity::{
 use super::event;
 use crate::config::Cli;
 
+/// `scarab-server admin end-access`, for after a restore.
+pub mod end_access;
 /// `scarab-server admin repair` (git-bug 38f1443).
 pub mod repair;
 

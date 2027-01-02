@@ -9,6 +9,8 @@ mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
 /// protection rules, and what ends it.
 pub(crate) mod environment_maintainers;
+/// Ending everybody's sessions and tokens at once.
+pub(crate) mod everyone;
 /// `ForgeGroupStore` (ADR-0098 §4): forge teams and the copies of their
 /// members.
 mod forge_groups;

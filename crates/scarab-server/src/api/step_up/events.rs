@@ -100,13 +100,15 @@ pub struct SecurityEventDto {
     /// `forge_group.added|members_changed`,
     /// `chart_item.applied|taken_over|released|approver_confirmed`,
     /// `plugin_address.set|stopped`,
-    /// `diagnosis.move_requested`, `repair.applied|refused`.
+    /// `diagnosis.move_requested`, `repair.applied|refused`,
+    /// `access.operator_ended`.
     pub kind: String,
     /// The handle of the human/principal it is about.
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
     /// `agent_token:<id>` (an API token made for an agent),
     /// `service_account_token:<id>`, `operator:break-glass`, `operator:grant`,
+    /// `operator:end-access`,
     /// `server:forge_membership` (the forge said the person left the org),
     /// `server:identity_link` (two accounts became one) or `server:chart` (the
     /// Helm chart's values, at a server's start).

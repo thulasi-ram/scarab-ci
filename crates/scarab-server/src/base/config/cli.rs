@@ -330,6 +330,25 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: RepairCommand,
     },
+    /// End every session, API token, service account token and connected app,
+    /// for use after the database was restored from a backup: what was ended
+    /// since the backup works again. Needs only `--database-url` /
+    /// `SCARAB_DATABASE_URL`; never migrates. Recorded in the
+    /// OrgSecurityEventLog as `access.operator_ended` with the counts, this
+    /// host, OS user and reason, in the same transaction. Ends no role,
+    /// passkey or service account, and removes no person: people can sign in
+    /// again.
+    EndAccess {
+        /// End only this kind. Without it, all four.
+        #[arg(long, value_enum)]
+        only: Option<EndAccessOnly>,
+        /// Why — recorded with what ended.
+        #[arg(long)]
+        reason: String,
+        /// Print how many would end, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove EVERY passkey of a principal and revoke its standing
     /// step-ups, for when no Owner can step up to reset them. Needs only
     /// `--database-url` / `SCARAB_DATABASE_URL`; never migrates (refuses a
@@ -345,6 +364,19 @@ pub enum AdminCommand {
         #[arg(long)]
         reason: Option<String>,
     },
+}
+
+/// One kind of access `scarab-server admin end-access` can end on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EndAccessOnly {
+    /// Sessions, in a browser or on the command line.
+    Sessions,
+    /// People's API tokens, those made for an agent included.
+    ApiTokens,
+    /// The tokens of service accounts.
+    ServiceAccountTokens,
+    /// Connected apps, with their tokens.
+    ConnectedApps,
 }
 
 /// `scarab-server admin repair <command>`.

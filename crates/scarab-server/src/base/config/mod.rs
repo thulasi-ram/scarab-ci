@@ -136,8 +136,8 @@ mod sandbox_notice;
 mod stores;
 
 pub use cli::{
-    AdminCommand, Cli, ConfigCommand, DepotCommand, ExecutorKind, IdentityCommand, RepairCommand,
-    RepairMode, Role, ServerCommand,
+    AdminCommand, Cli, ConfigCommand, DepotCommand, EndAccessOnly, ExecutorKind, IdentityCommand,
+    RepairCommand, RepairMode, Role, ServerCommand,
 };
 pub use client_address::ClientAddresses;
 pub use cloud_identity::{

@@ -96,6 +96,7 @@ pub use identity::access::{
     AccessChange, AccessEnded, AccessHeld, AccessRemoval, NamedIn, OrgAccessEnded, Place,
     RemovedPerson,
 };
+pub use identity::everyone::{AccessKind, EndEveryonesAccess, EveryonesAccessEnded};
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
