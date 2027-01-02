@@ -202,10 +202,15 @@ async fn a_move_whose_facts_changed_is_refused_with_nothing_written() {
         let id = opened(&db, &moved(7), 1).await;
         match what {
             "B assigned to another Org" => {
-                db.assign_connection_org("gh-2", "globex", &|_| None)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                db.assign_connection_org(
+                    "gh-2",
+                    "globex",
+                    scarab_forge::ConnectionChange { by: "test", at: 0 },
+                    &|_| None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
             }
             "B serves another account" => db
                 .set_connection_account("gh-2", Some(8), "other")
@@ -215,7 +220,10 @@ async fn a_move_whose_facts_changed_is_refused_with_nothing_written() {
                 .set_connection_github_app("gh-2", None, "github-app")
                 .await
                 .unwrap(),
-            "B deleted" => db.delete_connection("gh-2").await.unwrap(),
+            "B deleted" => db
+                .delete_connection("gh-2", scarab_forge::ConnectionChange { by: "test", at: 0 })
+                .await
+                .unwrap(),
             _ => db.unbind_repo("gh-1", &app()).await.unwrap(),
         }
         let refused = db.apply(&id, &admin(), &event(), 5).await.unwrap();
@@ -381,7 +389,9 @@ async fn the_sweep_expires_a_day_old_move_and_closes_one_whose_target_is_gone() 
         Some(ClearedBecause::Expired)
     );
     let again = opened(&db, &moved(7), 2 * DAY).await;
-    db.delete_connection("gh-2").await.unwrap();
+    db.delete_connection("gh-2", scarab_forge::ConnectionChange { by: "test", at: 0 })
+        .await
+        .unwrap();
     assert_eq!(
         db.sweep(2 * DAY + 1).await.unwrap(),
         vec![(again, ClearedBecause::ConditionGone)]
@@ -495,5 +505,140 @@ async fn a_move_to_an_app_another_org_registered_or_unconfirmed_is_blocked() {
     );
     assert_eq!(bound(&db).await, ("gh-1".into(), Some(11)));
     assert!(events(&tdb).await.is_empty());
+    tdb.cleanup().await;
+}
+
+/// Acme's two connections are deleted at once: the first delete has not
+/// committed when the second begins.
+/// Kills: a last-connection check without the Org's lock: each delete sees the
+/// other's connection still there, and the roles outlive both.
+#[tokio::test]
+async fn two_connections_deleted_at_once_still_end_the_roles() {
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    for id in ["one", "two"] {
+        db.put_connection(&scarab_forge::ForgeConnection {
+            id: id.into(),
+            kind: scarab_forge::ForgeKind::GitHub,
+            base_url: "https://api.github.com".into(),
+            credential_ref: "github-app".into(),
+            org: Some("acme".into()),
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+         VALUES ('ada', 'acme', 'web', 'member', 'import')",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+
+    // What a delete of `one` holds before it commits.
+    let mut first = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('scarab:org:acme', 0))")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM forge_connections WHERE id = 'one'")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        async move {
+            let change = scarab_forge::ConnectionChange { by: "bob", at: 1 };
+            db.delete_connection("two", change).await
+        }
+    });
+    wait_until_blocked(&tdb.pool, "%pg_advisory_xact_lock%").await;
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+    assert!(db.given_roles("acme").await.unwrap().given.is_empty());
+    tdb.cleanup().await;
+}
+
+/// A re-sync read the forge, and acme's only connection is being deleted when
+/// it comes to write.
+/// Kills: an import that writes after the connection's roles ended: nothing
+/// would end these again.
+#[tokio::test]
+async fn an_import_that_comes_after_the_last_connection_went_writes_nothing() {
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    scarab_testkit::serve_org(&db, "acme").await;
+    let mut delete = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('scarab:org:acme', 0))")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM forge_connections")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    let import = tokio::spawn({
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        async move {
+            let web = scarab_identity::Scope::Project {
+                org: "acme".into(),
+                name: "web".into(),
+            };
+            let seeds = [("ada".to_string(), scarab_identity::Role::Member)];
+            scarab_identity::RbacStore::import_seeds(&db, &web, "github", &seeds, true).await
+        }
+    });
+    wait_until_blocked(&tdb.pool, "%pg_advisory_xact_lock%").await;
+    delete.commit().await.unwrap();
+    let refused = import.await.unwrap();
+    assert!(
+        matches!(refused, Err(scarab_identity::IdentityError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert!(db.given_roles("acme").await.unwrap().given.is_empty());
+    tdb.cleanup().await;
+}
+
+/// A connection that is assigned to no Org, as servers before migration 0076
+/// left them, holds acme/web. A re-sync reads the people of that repository
+/// through it.
+/// Kills: an import that counts only the connections assigned to the Org.
+#[tokio::test]
+async fn a_re_sync_works_through_a_connection_that_is_assigned_to_no_org() {
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    scarab_testkit::serve_org(&db, "acme").await;
+    sqlx::query("UPDATE forge_connections SET org = NULL")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let import = || async {
+        let web = scarab_identity::Scope::Project {
+            org: "acme".into(),
+            name: "web".into(),
+        };
+        let seeds = [("ada".to_string(), scarab_identity::Role::Member)];
+        scarab_identity::RbacStore::import_seeds(&db, &web, "github", &seeds, true).await
+    };
+    // It holds no repository of acme yet.
+    assert!(import().await.is_err());
+    let web = scarab_forge::RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    };
+    db.bind_repo("serves-acme", &web, "acme", "web")
+        .await
+        .unwrap();
+    import().await.unwrap();
+    assert_eq!(db.given_roles("acme").await.unwrap().given.len(), 1);
     tdb.cleanup().await;
 }

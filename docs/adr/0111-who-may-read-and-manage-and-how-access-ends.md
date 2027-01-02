@@ -13,7 +13,7 @@
   - a person who administers an org only through the role on all orgs cannot name themselves there (section 2; reverse by deleting one
     check in four places);
   - a refused visit still puts the person on the org's "Signed in, no role" list (section 1; reverse by deleting one call)
-- **Built:** sections 1 to 6.
+- **Built:** sections 1 to 7.
 
 ## Context
 
@@ -262,6 +262,39 @@ their own display name and a spreadsheet would run it as a formula. JSON has the
 - `scarab.sessions.maxHours`: 1 to 24, default 24. The length of a new session. Sessions that exist end within the 24 hours they were given.
 
 There is no idle limit, and no session longer than 24 hours.
+
+### 7. An org with nobody to check its members
+
+Section 4 and the sign-in check ask the forge through a connection of the org. An org can end up with none that works, and what the forge gave there then
+outlived the people who left.
+
+| How | What happens to the roles the forge gave |
+|-----|------------------------------------------|
+| The last connection is deleted, or assigned to another org | They end in the same transaction, one `forge_role.ended` event each |
+| A connection leaves the Helm values | Nothing: the connection stays, and goes on checking |
+| The App is suspended or uninstalled, its key cannot be read, its installation is not recorded, a token expired | Nothing. The Members page says that nobody checks, and since when |
+| The login provider that gave them is on a forge no connection of the org is on | Nothing. The Members page says so |
+| The last connection went on an older version | Nothing. The Members page says so, with no date |
+
+Deleting a connection is a decision a person makes, with the number in front of them. A connection that stopped working is not: it can be back within the
+hour, and taking roles by itself would lock a whole org out because of a wrong key.
+
+**Less than for somebody who left.** These people are still in the forge's org as far as anybody knows. Only the roles go. An API token can do no more than
+its person's role, an approval counts only from somebody with Writer or more, and a maintainer needs a role in the org, so none of them works without one. Keeping them
+means that a new connection and a re-sync put everything back. Revoking a token cannot be undone.
+
+**An org never loses its last Admin by this.** If no Admin or Owner of the org was made by hand, the org-wide Admin and Owner roles the forge gave stay, each with a
+`forge_role.kept` event, and the dialog counts them. Somebody made an Admin by hand as whom nobody can sign in does not count, as for the last Owner.
+
+**Since when** is one time for each org, `orgs.members_unchecked_since`: the first failed check in a row. Only the connection or the forge sets it: no working
+credential, an error of the forge, no answer. A person's own token or login that the forge refuses says nothing about the org, and neither does a rate limit. A
+full listing clears it, and so does a sign-in at which the forge answered and could have said that the person left.
+
+**A re-sync under way.** It reads the forge, and writes later. It takes the same lock on the org as the removal, and writes nothing once no connection serves the
+org.
+
+**Not covered.** The API does not ask for a confirmation: the number is in `GET /v1/orgs/{org}/forge-roles`. The server's own GitHub App does not come back to an
+org that no connection serves, because nothing shows that the account of that name is still the same one. The way back there is an App the org registers.
 
 ## Consequences
 

@@ -38,8 +38,7 @@ impl InMemoryState {
                     && self.outbox.iter().any(|e| {
                         &e.msg.run == holder
                             && scarab_engine::STEP_TEARDOWNS.contains(&e.msg.kind.as_str())
-                            && !e.dispatched
-                            && !e.dead_lettered
+                            && e.pending()
                     })
             }
         }

@@ -356,6 +356,13 @@ export interface paths {
          *         the one `github-app` handle, so deleting one installation must not pull
          *         the material out from under the others. The secret is removed only when
          *         no remaining connection references that handle.
+         *
+         *     With an Org's last connection go the roles its forge gave there, each with
+         *     a `forge_role.ended` event: nobody would notice any more when one of those
+         *     people leaves the forge account. Roles an admin gave stay, and so do API
+         *     tokens and places on approver lists and in groups, which do nothing while
+         *     their person holds no role. `GET /v1/orgs/{org}/forge-roles` counts the
+         *     people beforehand.
          */
         delete: operations["delete_connection"];
         options?: never;
@@ -440,6 +447,9 @@ export interface paths {
          *     is not the Org's, or when an Org of that name already exists and is
          *     served by another forge or host, or by no connection at all: the same
          *     rule the installation delivery applies.
+         *
+         *     When it was the last connection of the Org it served before, that Org loses
+         *     the roles its forge gave, as when the connection is deleted.
          */
         put: operations["assign_connection_org"];
         post?: never;
@@ -1461,6 +1471,23 @@ export interface paths {
         put?: never;
         /** Let approvers name a forge team */
         post: operations["add_forge_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/forge-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count the roles the forge gave in an org */
+        get: operations["org_forge_roles"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8369,6 +8396,27 @@ export interface components {
             /** @description Who last wrote it (a Principal's handle). */
             updated_by: string;
         };
+        /** @description `GET /v1/orgs/{org}/forge-roles` body. */
+        OrgForgeRolesDto: {
+            /**
+             * @description How many admins would keep the role the forge gave them, because nobody
+             *     was made an admin of the org by hand.
+             */
+            admins_kept: number;
+            /** @description Whether the caller is one of them. */
+            including_you: boolean;
+            /**
+             * @description The org's connection when it has exactly one: the one whose removal
+             *     ends these roles.
+             */
+            only_connection?: string | null;
+            /**
+             * @description How many people would lose a role if the org's last connection were
+             *     removed or given to another org.
+             */
+            people: number;
+            unchecked?: null | components["schemas"]["UncheckedRolesDto"];
+        };
         /** @description One registered GitHub App, as the org's Connections settings show it. */
         OrgGithubAppDto: {
             /**
@@ -11189,6 +11237,7 @@ export interface components {
              *     `secret.match_checked`, `secret.match_limits_changed`,
              *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
+             *     `forge_role.ended|kept`,
              *     `member_group.created|renamed|deleted|member_added|member_removed`,
              *     `environment_maintainer.granted|moved|revoked|rules_changed`,
              *     `forge_group.added|members_changed`,
@@ -12010,6 +12059,24 @@ export interface components {
             /** Format: int64 */
             trusted_at: number;
             trusted_by: string;
+        };
+        /**
+         * @description Why nobody checks the people a role from the forge names.
+         * @enum {string}
+         */
+        UncheckedReason: "no_connection" | "other_forge" | "no_answer";
+        /**
+         * @description People who keep a role from the forge although nobody checks any more
+         *     whether they are still in the org's forge account.
+         */
+        UncheckedRolesDto: {
+            people: number;
+            reason: components["schemas"]["UncheckedReason"];
+            /**
+             * Format: int64
+             * @description Since when, in milliseconds. Absent when it is not known.
+             */
+            since?: number | null;
         };
         /** @description What an uninstall removed. */
         UninstalledPluginDto: {
@@ -17626,6 +17693,51 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+        };
+    };
+    org_forge_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgForgeRolesDto"];
+                };
+            };
+            400: components["responses"]["Unreadable"];
+            401: components["responses"]["NotSignedIn"];
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description no connection registry wired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_forge_teams: {
@@ -25123,7 +25235,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
-            /** @description no login provider is associated with this repo's forge */
+            /** @description no login provider is associated with this repo's forge, or the org's last connection was removed meanwhile */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -310,6 +310,7 @@ async fn linking_proves_and_merges_an_imported_account_without_email() {
     assert_eq!(imported.handle, "ada-gh");
     // What bindings and approver lists store is the id (ADR-0080).
     let ada_gh = imported.id;
+    scarab_testkit::serve_org(pg.as_ref(), "acme").await;
     pg.import_seeds(&web(), "default", &[(ada_gh.clone(), Role::Admin)], false)
         .await
         .unwrap();
@@ -636,6 +637,7 @@ async fn a_link_only_provider_links_accounts_and_signs_nobody_in() {
         .await
         .unwrap()
         .id;
+    scarab_testkit::serve_org(pg.as_ref(), "acme").await;
     pg.import_seeds(&api(), "default", &[(ada_gh.clone(), Role::Member)], false)
         .await
         .unwrap();

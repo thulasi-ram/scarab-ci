@@ -33,6 +33,7 @@ async fn scoped_roles_inherit_and_origins_respect_authority() {
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
+    scarab_testkit::serve_org(&db, "acme").await;
 
     let app = project("acme", "app");
     let web = project("acme", "web");
@@ -164,6 +165,7 @@ async fn import_seeds_prune_only_what_this_provider_seeded_here() {
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
+    scarab_testkit::serve_org(&db, "acme").await;
     let app = project("acme", "app");
     let other = project("acme", "api");
 
@@ -252,6 +254,7 @@ async fn max_role_is_the_highest_live_role_in_any_scope() {
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
+    scarab_testkit::serve_org(&db, "initech").await;
 
     assert_eq!(db.max_role("amy").await.unwrap(), None);
     db.grant(

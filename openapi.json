@@ -1358,7 +1358,7 @@
           "Forge Connections"
         ],
         "summary": "Delete a forge connection and its unreferenced credential",
-        "description": "Two deliberate safeties:\n\n 1. **Bound repos block the delete** unless `unbind_repos=true`. A Project\n    *is* a repo binding, so deleting a connection disables its Projects,\n    as unbinding each would: the bindings go, and the overlays, privilege\n    grants, secrets and role bindings keyed by their names stay, and apply\n    again if a repo of that name is bound later (flow audit M6). The\n    forge-side hooks stay too.\n 2. **A shared credential survives.** Every GitHub App installation points at\n    the one `github-app` handle, so deleting one installation must not pull\n    the material out from under the others. The secret is removed only when\n    no remaining connection references that handle.",
+        "description": "Two deliberate safeties:\n\n 1. **Bound repos block the delete** unless `unbind_repos=true`. A Project\n    *is* a repo binding, so deleting a connection disables its Projects,\n    as unbinding each would: the bindings go, and the overlays, privilege\n    grants, secrets and role bindings keyed by their names stay, and apply\n    again if a repo of that name is bound later (flow audit M6). The\n    forge-side hooks stay too.\n 2. **A shared credential survives.** Every GitHub App installation points at\n    the one `github-app` handle, so deleting one installation must not pull\n    the material out from under the others. The secret is removed only when\n    no remaining connection references that handle.\n\nWith an Org's last connection go the roles its forge gave there, each with\na `forge_role.ended` event: nobody would notice any more when one of those\npeople leaves the forge account. Roles an admin gave stay, and so do API\ntokens and places on approver lists and in groups, which do nothing while\ntheir person holds no role. `GET /v1/orgs/{org}/forge-roles` counts the\npeople beforehand.",
         "operationId": "delete_connection",
         "parameters": [
           {
@@ -1819,7 +1819,7 @@
           "Forge Connections"
         ],
         "summary": "Assign a forge connection to an org (global admins)",
-        "description": "Refused (409, with the reason) when a repo bound through the connection\nis not the Org's, or when an Org of that name already exists and is\nserved by another forge or host, or by no connection at all: the same\nrule the installation delivery applies.",
+        "description": "Refused (409, with the reason) when a repo bound through the connection\nis not the Org's, or when an Org of that name already exists and is\nserved by another forge or host, or by no connection at all: the same\nrule the installation delivery applies.\n\nWhen it was the last connection of the Org it served before, that Org loses\nthe roles its forge gave, as when the connection is deleted.",
         "operationId": "assign_connection_org",
         "parameters": [
           {
@@ -9294,6 +9294,85 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/forge-roles": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Count the roles the forge gave in an org",
+        "operationId": "org_forge_roles",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgForgeRolesDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Unreadable"
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "not an org admin",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no connection registry wired",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "414": {
+            "$ref": "#/components/responses/UrlTooLong"
           }
         },
         "security": [
@@ -22957,7 +23036,7 @@
             "$ref": "#/components/responses/NotHere"
           },
           "409": {
-            "description": "no login provider is associated with this repo's forge",
+            "description": "no login provider is associated with this repo's forge, or the org's last connection was removed meanwhile",
             "content": {
               "text/plain": {
                 "schema": {
@@ -36786,6 +36865,49 @@
           }
         }
       },
+      "OrgForgeRolesDto": {
+        "type": "object",
+        "description": "`GET /v1/orgs/{org}/forge-roles` body.",
+        "required": [
+          "people",
+          "including_you",
+          "admins_kept"
+        ],
+        "properties": {
+          "admins_kept": {
+            "type": "integer",
+            "description": "How many admins would keep the role the forge gave them, because nobody\nwas made an admin of the org by hand.",
+            "minimum": 0
+          },
+          "including_you": {
+            "type": "boolean",
+            "description": "Whether the caller is one of them."
+          },
+          "only_connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The org's connection when it has exactly one: the one whose removal\nends these roles."
+          },
+          "people": {
+            "type": "integer",
+            "description": "How many people would lose a role if the org's last connection were\nremoved or given to another org.",
+            "minimum": 0
+          },
+          "unchecked": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UncheckedRolesDto",
+                "description": "Absent while somebody checks."
+              }
+            ]
+          }
+        }
+      },
       "OrgGithubAppDto": {
         "type": "object",
         "description": "One registered GitHub App, as the org's Connections settings show it.",
@@ -42097,7 +42219,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`op.completed` (a change was made, or a confirmed one failed with\n`detail.status`: `op` says which, `target` to what),\n`op.authorised` (it was confirmed, before it was made),\n`step_up.confirmed`, `step_up.refused`,\n`request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_added|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`,\n`access.operator_ended`."
+            "description": "`op.completed` (a change was made, or a confirmed one failed with\n`detail.status`: `op` says which, `target` to what),\n`op.authorised` (it was confirmed, before it was made),\n`step_up.confirmed`, `step_up.refused`,\n`request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`forge_role.ended|kept`,\n`member_group.created|renamed|deleted|member_added|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`,\n`access.operator_ended`."
           },
           "op": {
             "type": [
@@ -43555,6 +43677,40 @@
           },
           "trusted_by": {
             "type": "string"
+          }
+        }
+      },
+      "UncheckedReason": {
+        "type": "string",
+        "description": "Why nobody checks the people a role from the forge names.",
+        "enum": [
+          "no_connection",
+          "other_forge",
+          "no_answer"
+        ]
+      },
+      "UncheckedRolesDto": {
+        "type": "object",
+        "description": "People who keep a role from the forge although nobody checks any more\nwhether they are still in the org's forge account.",
+        "required": [
+          "people",
+          "reason"
+        ],
+        "properties": {
+          "people": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UncheckedReason"
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Since when, in milliseconds. Absent when it is not known."
           }
         }
       },

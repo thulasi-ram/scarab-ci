@@ -88,6 +88,14 @@ struct OutboxEntry {
     dead_lettered: bool,
 }
 
+impl OutboxEntry {
+    /// Still to be delivered: what a claim, the depth and the age of the
+    /// outbox count.
+    fn pending(&self) -> bool {
+        !self.dispatched && !self.dead_lettered
+    }
+}
+
 /// A step's in-memory row: status, durable spec, dependency edges, and attempts.
 #[derive(Default)]
 struct StepRec {

@@ -1,14 +1,63 @@
 //! The `ForgeConnectionStore`: forge connections, the orgs they serve, the
 //! repos bound to them, and the webhook delivery tries they receive.
 
+use super::given_roles;
 use crate::delivery;
+use crate::identity::lock_org;
 use crate::{reg_err, PostgresDb};
 use async_trait::async_trait;
 use scarab_forge::{
-    ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, OrgAssignView, RegistryError,
-    RepoRef, ResolvedRepo,
+    ConnectionChange, ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, OrgAssignView,
+    OrgGivenRoles, RegistryError, RepoRef, ResolvedRepo,
 };
 use sqlx::Row;
+
+/// How often [`PostgresDb::hold_connection`] starts over when the connection
+/// goes to another Org while it waits.
+const HOLD_ATTEMPTS: usize = 3;
+
+impl PostgresDb {
+    /// A transaction that holds connection `id`, the Org it serves and
+    /// `also`: no other connection of either Org comes or goes until it ends.
+    /// `None` when there is no such connection. The Orgs are locked before the
+    /// row, as every other writer does, and in one order.
+    async fn hold_connection(
+        &self,
+        id: &str,
+        also: Option<&str>,
+    ) -> Result<Option<(sqlx::Transaction<'_, sqlx::Postgres>, ForgeConnection)>, RegistryError>
+    {
+        for _ in 0..HOLD_ATTEMPTS {
+            let Some(seen) = self.get_connection(id).await? else {
+                return Ok(None);
+            };
+            let mut tx = self.pool().begin().await.map_err(reg_err)?;
+            let orgs: std::collections::BTreeSet<&str> =
+                seen.org.as_deref().into_iter().chain(also).collect();
+            for org in orgs {
+                lock_org(&mut tx, org).await.map_err(reg_err)?;
+            }
+            let held = sqlx::query(
+                "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login
+                 FROM forge_connections WHERE id = $1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(reg_err)?
+            .map(connection_from_row)
+            .transpose()?;
+            match held {
+                None => return Ok(None),
+                Some(conn) if conn.org == seen.org => return Ok(Some((tx, conn))),
+                Some(_) => {}
+            }
+        }
+        Err(RegistryError::Store(format!(
+            "connection `{id}` keeps going to another org; try again"
+        )))
+    }
+}
 
 #[async_trait]
 impl ForgeConnectionStore for PostgresDb {
@@ -50,14 +99,36 @@ impl ForgeConnectionStore for PostgresDb {
         rows.into_iter().map(connection_from_row).collect()
     }
 
-    async fn delete_connection(&self, id: &str) -> Result<(), RegistryError> {
+    async fn delete_connection(
+        &self,
+        id: &str,
+        change: ConnectionChange<'_>,
+    ) -> Result<(), RegistryError> {
+        let Some((mut tx, conn)) = self.hold_connection(id, None).await? else {
+            return Ok(());
+        };
         // Repo bindings go with it (ON DELETE CASCADE).
         sqlx::query("DELETE FROM forge_connections WHERE id = $1")
             .bind(id)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await
             .map_err(reg_err)?;
-        Ok(())
+        if let Some(org) = &conn.org {
+            given_roles::end_with_last_connection(&mut tx, org, id, change).await?;
+        }
+        tx.commit().await.map_err(reg_err)
+    }
+
+    async fn given_roles(&self, org: &str) -> Result<OrgGivenRoles, RegistryError> {
+        given_roles::of_org(self.pool(), org).await
+    }
+
+    async fn note_members_checked(
+        &self,
+        org: &str,
+        failed_at: Option<i64>,
+    ) -> Result<(), RegistryError> {
+        given_roles::note_checked(self.pool(), org, failed_at).await
     }
 
     async fn upsert_repo_binding(
@@ -546,27 +617,19 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(())
     }
 
-    /// One transaction: the Org's advisory lock, then the connection row
+    /// One transaction: the locks of both Orgs, then the connection row
     /// `FOR UPDATE`, then the reads `decide` is asked about, then the write.
     async fn assign_connection_org(
         &self,
         id: &str,
         org: &str,
+        change: ConnectionChange<'_>,
         decide: &(dyn for<'v> Fn(&'v OrgAssignView) -> Option<String> + Send + Sync),
     ) -> Result<Result<ForgeConnection, String>, RegistryError> {
-        let mut tx = self.pool().begin().await.map_err(reg_err)?;
-        lock_org(&mut tx, org).await?;
-        let conn = sqlx::query(
-            "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login
-             FROM forge_connections WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(reg_err)?
-        .map(connection_from_row)
-        .transpose()?
-        .ok_or_else(|| RegistryError::Store(format!("no connection `{id}`")))?;
+        let (mut tx, conn) = self
+            .hold_connection(id, Some(org))
+            .await?
+            .ok_or_else(|| RegistryError::Store(format!("no connection `{id}`")))?;
         let bindings = sqlx::query(
             "SELECT owner, name, org FROM forge_repos WHERE connection_id = $1
              ORDER BY owner, name",
@@ -586,16 +649,13 @@ impl ForgeConnectionStore for PostgresDb {
             )
         })
         .collect();
-        let servers = sqlx::query(
+        let servers = sqlx::query(&format!(
             "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login
              FROM forge_connections c
-             WHERE c.id <> $1
-               AND (c.org = $2
-                    OR (c.org IS NULL AND EXISTS (
-                        SELECT 1 FROM forge_repos r
-                         WHERE r.connection_id = c.id AND r.org = $2)))
+             WHERE c.id <> $1 AND {}
              ORDER BY id",
-        )
+            super::serves("c", "$2")
+        ))
         .bind(id)
         .bind(org)
         .fetch_all(&mut *tx)
@@ -642,6 +702,12 @@ impl ForgeConnectionStore for PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(reg_err)?;
+        if let Some(before) = view.conn.org.as_deref().filter(|before| *before != org) {
+            given_roles::end_with_last_connection(&mut tx, before, id, change).await?;
+        }
+        // Something can check its members again; whether it does shows at the
+        // next check.
+        given_roles::note_checked(&mut *tx, org, None).await?;
         tx.commit().await.map_err(reg_err)?;
         Ok(Ok(scarab_forge::reassigned(view.conn, org)))
     }
@@ -780,7 +846,7 @@ pub(super) async fn bind_repo(
     // connection's Org is read under the row lock, so a bind cannot land
     // a repo of another owner on a connection being assigned
     // (git-bug 19b0a45).
-    lock_org(tx, org).await?;
+    lock_org(tx, org).await.map_err(reg_err)?;
     let conn_org: Option<Option<String>> =
         sqlx::query_scalar("SELECT org FROM forge_connections WHERE id = $1 FOR SHARE")
             .bind(connection_id)
@@ -882,21 +948,5 @@ pub(super) async fn bind_repo(
             connection: holder,
         });
     }
-    Ok(())
-}
-
-/// The transaction-scoped advisory lock every change to who serves `org`
-/// takes (git-bug 19b0a45): an assign of a connection to it and a bind of a
-/// repo into it. They then run one after the other, so a check one of them
-/// makes cannot be undone by the other before it writes.
-pub(super) async fn lock_org(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    org: &str,
-) -> Result<(), RegistryError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("scarab:org:{org}"))
-        .execute(&mut **tx)
-        .await
-        .map_err(reg_err)?;
     Ok(())
 }

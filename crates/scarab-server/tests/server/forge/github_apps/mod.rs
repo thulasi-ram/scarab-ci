@@ -915,7 +915,12 @@ async fn an_app_in_use_is_kept_and_the_list_leaks_nothing() {
 
     let delete = || api("DELETE", "/v1/orgs/acme/github-apps/42", None);
     assert_eq!(status_of(&app, delete()).await, StatusCode::CONFLICT);
-    s.db.delete_connection("github-install-5").await.unwrap();
+    s.db.delete_connection(
+        "github-install-5",
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
     assert_eq!(status_of(&app, delete()).await, StatusCode::NO_CONTENT);
     let scope = SecretScope::Org {
         org: FORGE_CREDENTIALS_ORG.into(),
@@ -1434,7 +1439,15 @@ impl GithubAppStore for AssignedMeanwhile {
         id: &str,
         app_id: u64,
     ) -> Result<bool, scarab_forge::RegistryError> {
-        let assigned = self.0.assign_connection_org(id, "acme", &|_| None).await?;
+        let assigned = self
+            .0
+            .assign_connection_org(
+                id,
+                "acme",
+                scarab_forge::ConnectionChange { by: "test", at: 0 },
+                &|_| None,
+            )
+            .await?;
         assert!(assigned.is_ok(), "the admin's assignment goes through");
         self.0.delete_unassigned_app_connection(id, app_id).await
     }

@@ -81,7 +81,7 @@ impl DriverHealth {
     /// How long ago the cycle last made progress, while this replica holds
     /// the scheduler lease; `None` while another one does, or none.
     pub(crate) fn leader_idle(&self) -> Option<Duration> {
-        self.cycle.pulse.held().then(|| self.cycle.observe())
+        self.cycle.holds_lease().then(|| self.cycle.observe())
     }
 
     /// Why the driver counts as stalled, or `None`: one of its loops has made
@@ -91,7 +91,7 @@ impl DriverHealth {
     pub fn stalled(&self, stalled_after: Duration) -> Option<String> {
         let idle = self.cycle.observe();
         if idle > stalled_after {
-            let role = if self.cycle.pulse.held() {
+            let role = if self.cycle.holds_lease() {
                 "holds the scheduler lease"
             } else {
                 "does not hold the scheduler lease"
@@ -138,8 +138,14 @@ impl LoopHealth {
         self.legs_entered.load(Ordering::Relaxed) > 0
     }
 
+    /// What the scheduler of this loop records each ask for the lease in.
     pub(crate) fn pulse(&self) -> Arc<LeaderPulse> {
         self.pulse.clone()
+    }
+
+    /// Whether this replica held the scheduler lease when the loop last asked.
+    fn holds_lease(&self) -> bool {
+        self.pulse.held()
     }
 
     /// Count a pass that was cut off.

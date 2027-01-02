@@ -74,6 +74,27 @@ each time, and goes on with the rest 6 hours later. An admin does nothing for th
 admin gave in Scarab stays. The App needs the permission **Members: read**; without it the connection's page says that Scarab cannot tell who left.
 On Forgejo, and with a GitHub connection that uses a token, Scarab notices at the person's next sign-in only.
 
+### When nobody checks who left
+
+Scarab can see who left only through a connection of the org.
+
+**The last connection is removed, or assigned to another org.** The roles the forge gave in the org end at once. The Remove dialog says how many people lose
+them, and `GET /v1/orgs/{org}/forge-roles` says it for a script, which gets no question. Each role is a `forge_role.ended` event in the org's security log.
+
+- Roles that an admin gave stay.
+- API tokens and places on approver lists, in groups and as a maintainer stay too, because nobody left. They do nothing for a person who holds no role.
+- If the forge gave the org its only Admin, that one role stays, with the event `forge_role.kept`. Make somebody Admin by hand, then revoke it.
+- To give the roles back, connect the org again, enable the repositories and use **Re-sync collaborators** on each one's Access page. With the server's own
+  GitHub App that does not work, as Scarab cannot tell that the account is still the same one: [register a GitHub App](/scarab-ci/usage/github-apps/) of the org
+  first. With a GitHub App of the org, **Find installations** connects it again.
+
+**A connection stopped working**: its App is suspended or uninstalled, its key cannot be read, or its token expired. Nothing is taken away, since it may work again soon. The Members page
+says that nobody checks these roles, for how many people, and since when if Scarab knows. It learns this from the listing every 6 hours, or on
+Forgejo and with a token from the next sign-in. A person whose own token the forge refuses does not count. Repair the connection, or revoke the roles of those who left. The page says the same
+for an org whose last connection went before this version, and for people whose login provider is on a forge that no connection of the org is on.
+
+A connection that leaves the Helm values stays on the server and goes on checking.
+
 ## List who has access
 
 **Download access review**, on an org's Members page, saves a CSV file with one row for each thing that gives somebody access.

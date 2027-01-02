@@ -8,8 +8,8 @@ use scarab_identity::{AllOrgsRole, IdentityError, Role};
 use sqlx::{PgPool, Row};
 
 use super::environment_maintainers::{self, EndedBy, MaintainerEnd};
-use super::lock_org_roles;
 use super::refuse_removed;
+use super::{lock_org, lock_org_roles};
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
 /// The orgs a role on all orgs counts in, as `o.name`: those on record. The
@@ -157,24 +157,19 @@ where
 }
 
 /// Whether someone other than `subject` is an Owner of `org`. A Principal
-/// that nobody has signed in as and that has no account to sign in with (a
-/// placeholder migration 0093 made for a binding that named nobody) is not
-/// one: it cannot administer the Org.
+/// nobody can act as is not one ([`super::nobody_can_act_as`]).
 pub(super) async fn has_another_owner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
     subject: &str,
 ) -> Result<bool, scarab_identity::IdentityError> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT EXISTS (
              SELECT 1 FROM rbac_bindings b
              WHERE b.org = $1 AND b.project = '' AND b.role = $3 AND b.subject <> $2
-               AND NOT EXISTS (
-                   SELECT 1 FROM principals p
-                   WHERE p.id = b.subject AND p.claimed_at IS NULL
-                     AND NOT EXISTS (SELECT 1 FROM principal_identities i
-                                     WHERE i.principal_id = p.id)))",
-    )
+               AND NOT {})",
+        super::nobody_can_act_as("b.subject")
+    ))
     .bind(org)
     .bind(subject)
     .bind(role_str(scarab_identity::Role::Owner))
@@ -446,6 +441,26 @@ impl scarab_identity::RbacStore for PostgresDb {
     ) -> Result<u64, scarab_identity::IdentityError> {
         let (org, project) = scope_cols(scope);
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // The removal of the Org's last connection holds the same lock while it
+        // ends what imports gave. So either that comes after these rows and
+        // takes them, or there is no connection to import through any more.
+        lock_org(&mut tx, org).await.map_err(identity_err)?;
+        // One with no Org counts too while it holds a repository of this one: it
+        // reads who may use that repository. It does not check who is a member,
+        // so it does not keep these roles when the Org's own connection goes.
+        let served: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM forge_connections c WHERE {})",
+            crate::forge::serves("c", "$1")
+        ))
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        if !served {
+            return Err(scarab_identity::IdentityError::Conflict(format!(
+                "no forge connection serves org `{org}` any more, so nothing was imported"
+            )));
+        }
         // Everyone listed but who was removed, each held until this commits.
         let subjects: Vec<&str> = seeds.iter().map(|(s, _)| s.as_str()).collect();
         let removed: std::collections::HashSet<String> =

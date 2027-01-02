@@ -57,10 +57,10 @@ pub use registry::declared::{
     NotApplied, RegisteredConnection, WebhookSecretStore,
 };
 pub use registry::{
-    derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryIds, DeliveryPins,
-    DeliveryRecord, DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead,
-    OrgAssignView, RegistryError, RepoHook, ResolvedRepo, SharedHookCutoff, UnprovenReach,
-    SHARED_HOOK_GRACE_MS,
+    derived_orgs, installation_id_of, is_reserved_org, reassigned, ConnectionChange, DeliveryIds,
+    DeliveryPins, DeliveryRecord, DeliveryTry, ForgeAdapters, ForgeConnection,
+    ForgeConnectionStore, ForgeIdRead, GivenRoles, OrgAssignView, OrgGivenRoles, RegistryError,
+    RepoHook, ResolvedRepo, SharedHookCutoff, UnprovenReach, SHARED_HOOK_GRACE_MS,
 };
 pub use registry::{
     github_app_credential_ref, github_app_of, github_app_of_credential_ref, GithubAppDelete,

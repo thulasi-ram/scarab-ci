@@ -74,7 +74,15 @@ release.yml uses that version's section as the GitHub Release text. See
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0198_revert.sql`, `0197_revert.sql`, `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **Removing an org's last forge connection ends the roles the forge gave there.** They stayed for good, also for people who left the forge org later,
+  because nothing could notice. Assigning the last connection to another org does the same. The Remove dialog says how many people it is.
+  - Roles an admin gave stay, and so does an org's only Admin. API tokens, approver lists and groups are not changed.
+  - A script that deletes connections gets no question: read `GET /v1/orgs/{org}/forge-roles` first.
+  - A connection that only stopped working takes nothing away. The Members page then says that nobody checks these roles, and since when.
+  - An org that lost its last connection before the upgrade keeps its roles, and its Members page says so: revoke those of people who left.
+
+  [When nobody checks who left](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#when-nobody-checks-who-left).
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run each script from `0199_revert.sql` down to `0189_revert.sql`, the highest number first, in
   `crates/scarab-db-postgres/rollback/`. `0198_revert.sql` and `0197_revert.sql` stop while files of a Run are still being deleted early, and say what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An

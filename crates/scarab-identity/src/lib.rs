@@ -327,7 +327,8 @@ pub trait RbacStore: Send + Sync {
     /// provenance was recorded) whose subject is absent from `seeds` are
     /// deleted: leaving the forge leaves Scarab. Returns how many were pruned.
     ///
-    /// The caller must only prune on a COMPLETE listing.
+    /// The caller must only prune on a COMPLETE listing. `Conflict`, with nothing
+    /// written, when no forge connection serves the Org any more.
     async fn import_seeds(
         &self,
         scope: &Scope,

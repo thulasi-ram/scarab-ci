@@ -95,6 +95,7 @@ pub struct SecurityEventDto {
     /// `secret.match_checked`, `secret.match_limits_changed`,
     /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
     /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
+    /// `forge_role.ended|kept`,
     /// `member_group.created|renamed|deleted|member_added|member_removed`,
     /// `environment_maintainer.granted|moved|revoked|rules_changed`,
     /// `forge_group.added|members_changed`,

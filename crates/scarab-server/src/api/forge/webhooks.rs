@@ -961,10 +961,15 @@ async fn register_installation(
     };
     if org.is_none() {
         let account_id = sync.account_id;
+        // It serves no Org yet, so no role ends with this.
+        let change = scarab_forge::ConnectionChange {
+            by: "server:installation_delivery",
+            at: st.clock.now().await.0,
+        };
         let outcome = match org_name_problem(account) {
             Some(problem) => Err(problem),
             None => connections
-                .assign_connection_org(&conn_id, account, &|view| {
+                .assign_connection_org(&conn_id, account, change, &|view| {
                     delivery_assign_refusal(view, account, account_id)
                 })
                 .await

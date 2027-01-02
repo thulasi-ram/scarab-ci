@@ -218,7 +218,8 @@ function Details(props: {
       <Show when={!managed()}>
         <DangerPanel label="Remove" action="Remove connection" onAction={() => setRemoving(true)}>
           Disables the repositories it serves. Their environment overlays, privilege grants, secrets and
-          role bindings are kept, and apply again if a repository of the same name is enabled later.
+          roles an admin gave are kept, and apply again if a repository of the same name is enabled later.
+          The org's last connection takes the roles the forge gave with it.
         </DangerPanel>
       </Show>
 

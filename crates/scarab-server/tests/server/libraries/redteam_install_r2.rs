@@ -608,7 +608,9 @@ async fn org_rule_a_recreated_connection_id_does_not_inherit_the_old_binding() {
     let a = api(FakeForge::new().with_file("deploy.yaml", DEPLOY));
     connect(&a.db, "c1", ForgeKind::Forgejo, "https://git.example.com").await;
     bind(&a.db, "c1", "acme-tools", "libs", "acme").await;
-    a.db.delete_connection("c1").await.unwrap();
+    a.db.delete_connection("c1", scarab_forge::ConnectionChange { by: "test", at: 0 })
+        .await
+        .unwrap();
     connect(&a.db, "c1", ForgeKind::GitHub, "https://api.github.com").await;
     let (st, b) = call(
         &a.app,
