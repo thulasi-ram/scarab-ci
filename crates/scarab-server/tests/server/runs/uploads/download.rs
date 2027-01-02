@@ -34,7 +34,7 @@ use crate::step_up_harness::*;
 /// One CAS tier: blobs and trees in memory, a way to lose them all, and a
 /// way to make every read fail as a store that does not answer.
 #[derive(Default)]
-pub(super) struct MemTier {
+pub(crate) struct MemTier {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
     trees: Mutex<HashMap<String, Vec<TreeEntry>>>,
     down: Mutex<Option<String>>,

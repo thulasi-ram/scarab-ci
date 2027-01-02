@@ -573,6 +573,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         retention_sign_in_days: 400,
         retention_run_days: 400,
         run_expiry: Default::default(),
+        run_file_deletion: true,
         retention_config_file: None,
         cas_concurrency: 4,
         connections: None,

@@ -116,6 +116,7 @@ pub async fn spawn_retention(
             .clone()
             .unwrap_or_else(|| workspace_cas.clone()),
         store: Arc::clone(store),
+        file_deletions: pg.clone(),
         clock: clock.clone(),
         owner: replica_id.to_string(),
         cfg: retention_config(config, &profiles),

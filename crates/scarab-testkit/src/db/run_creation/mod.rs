@@ -701,6 +701,11 @@ impl RunFileStore for InMemoryDb {
         rows: &[RunFileRoot],
         _now: Timestamp,
     ) -> Result<(), DbError> {
+        for source in rows.iter().filter_map(|r| r.from_run.as_ref()) {
+            if self.uploaded_files_deleted(source) {
+                return Err(DbError::SourceFilesDeleted);
+            }
+        }
         self.state().insert_run_file_roots(run, rows)
     }
 

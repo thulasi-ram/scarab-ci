@@ -628,6 +628,7 @@ async fn the_retention_task_deletes_expired_sessions_and_old_tokens() {
         db: db.clone(),
         cas: storage.clone(),
         store: storage,
+        file_deletions: db.clone(),
         clock: Arc::new(FakeClock::new(now)),
         owner: "server-1".into(),
         cfg: RetentionConfig {

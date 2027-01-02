@@ -317,6 +317,7 @@ async fn debug_pod_plan(
         .map_err(|reason| {
             ApiError::BadRequest(format!("the step's image does not render: {reason}"))
         })?;
+    super::browse::refuse_closed_output(db, run, step, None).await?;
     let snapshot = db.step_output(run, step).await?;
     Ok((sr, spec.image, spec.resources, snapshot, spec.org))
 }
@@ -361,6 +362,13 @@ mod tests {
             panic!("the debug Pod plan failed");
         };
         assert_eq!(image, "busybox:1.36-linux");
+
+        // A debug Pod starts with the Step's stored output.
+        db.delete_run_files(&run, &[scarab_engine::RunFileKind::Logs]);
+        assert!(debug_pod_plan(&db, &run, &step).await.is_ok());
+        db.delete_run_files(&run, &[scarab_engine::RunFileKind::Outputs]);
+        let closed = debug_pod_plan(&db, &run, &step).await;
+        assert!(matches!(closed, Err(ApiError::Gone(_))));
 
         // An image that does not render is refused, not started as text.
         let bad = StepId("bad".into());

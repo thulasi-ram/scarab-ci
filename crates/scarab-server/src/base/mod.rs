@@ -6,6 +6,8 @@
 pub(crate) mod approvers;
 /// The wall clock production wires.
 pub mod clock;
+/// Files of a Run that an admin has had deleted early: what every read asks first.
+pub(crate) mod closed_files;
 pub mod config;
 /// The error every handler answers with.
 pub mod error;

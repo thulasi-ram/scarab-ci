@@ -236,6 +236,12 @@ pub enum ConfigError {
     InvalidRunExpiry(String),
 
     #[error(
+        "SCARAB_RUN_FILE_DELETION={0:?} is not a mode: want `on` (an admin of an org can delete \
+         the files of one Run early) or `off`."
+    )]
+    InvalidRunFileDeletion(String),
+
+    #[error(
         "SCARAB_ACCESS_LOG={0:?} is not a mode of the access log: want `sensitive` (a line for \
          each read of a log, a file or a security record) or `off`."
     )]

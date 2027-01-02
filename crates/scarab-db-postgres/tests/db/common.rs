@@ -136,13 +136,18 @@ pub async fn blocked_count(pool: &PgPool, like: &str) -> i64 {
 /// and panics, naming the pattern, after 5 s. Row locks do not show in
 /// `pg_locks`, so a query waiting on a lock is the condition a test can see.
 pub async fn wait_until_blocked(pool: &PgPool, like: &str) {
+    wait_until_n_blocked(pool, like, 1).await;
+}
+
+/// [`wait_until_blocked`], for `n` backends.
+pub async fn wait_until_n_blocked(pool: &PgPool, like: &str, n: i64) {
     for _ in 0..200 {
-        if blocked_count(pool, like).await > 0 {
+        if blocked_count(pool, like).await >= n {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    panic!("no query like {like:?} blocked on a lock in this database within 5 s");
+    panic!("fewer than {n} queries like {like:?} blocked on a lock in this database within 5 s");
 }
 
 /// The scripts of `rollback/` from the newest down to the one of `version`, in
