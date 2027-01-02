@@ -168,6 +168,29 @@ async fn a_maintainer_confirms_every_change_of_the_rules() {
         changes(&b),
         ["lets the person who started a Run approve it"]
     );
+
+    // And what an unknown starter needs, both ways.
+    let unknown = |setting: &str| {
+        Some(json!({
+            "approvers": ["ada"], "wait_timer_s": 60,
+            "approval_gate": { "unknown_starter": setting },
+        }))
+    };
+    let (st, b) = put_rules(&w, unknown("usual_approvals"), &bob).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        changes(&b),
+        ["no longer needs two approvals when it is not known who started a Run"]
+    );
+    w.h.answer(&bob, &mut key, &b["challenge"]).await;
+    let (st, b) = put_rules(&w, unknown("usual_approvals"), &bob).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let (st, b) = put_rules(&w, unknown("two_approvals"), &bob).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(
+        changes(&b),
+        ["needs two approvals when it is not known who started a Run"]
+    );
 }
 
 /// Bob confirms adding vic; amy adds rita before he sends it again. His body

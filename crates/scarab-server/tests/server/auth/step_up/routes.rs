@@ -37,6 +37,7 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/v1/auth/login", "server.read", "READ", "NO"),
     ("GET", "/v1/auth/callback", "server.read", "READ", "NO"),
     ("GET", "/v1/auth/providers", "server.read", "READ", "NO"),
+    ("GET", "/v1/auth/sign-in-page", "server.read", "READ", "NO"),
     ("POST", "/v1/auth/logout", "auth.logout", "NG", "SIGN"),
     ("GET", "/v1/me", "account.read", "READ", "NO"),
     ("GET", "/v1/about", "server.read", "READ", "NO"),

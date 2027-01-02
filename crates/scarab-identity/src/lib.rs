@@ -65,7 +65,7 @@ pub use service_accounts::{
 };
 /// The log of sign-ins and sign-outs.
 mod sign_in;
-pub use sign_in::{SignInFilter, SignInKind, SignInLog, SignInRecord, SignInRefusal};
+pub use sign_in::{SignInFilter, SignInKind, SignInLog, SignInRecord, SignInRefusal, SignInVia};
 mod step_up;
 pub use step_up::{
     security_event_kind, ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind,
@@ -479,11 +479,10 @@ pub struct EndSessions {
 /// one it was asked for (git-bug 51d6bcb).
 #[async_trait]
 pub trait SessionStore: Send + Sync {
-    /// Store a session and write the sign-in to the [`SignInLog`], through
-    /// `provider` (the configured login provider's id; `None` without one). A
-    /// row that cannot be written is logged by the server and keeps nobody
+    /// Store a session and write the sign-in to the [`SignInLog`], with what
+    /// `via` says of it. A row that cannot be written is logged by the server and keeps nobody
     /// out: the session is stored without it.
-    async fn put(&self, session: &Session, provider: Option<&str>) -> Result<(), IdentityError>;
+    async fn put(&self, session: &Session, via: SignInVia<'_>) -> Result<(), IdentityError>;
     async fn get(&self, id: &str) -> Result<Option<Session>, IdentityError>;
     /// Who is signed in with the session whose id hashes to `id_hash`
     /// ([`session_id_hash`]), and until when: what a record that holds only

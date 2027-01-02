@@ -261,6 +261,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/sign-in-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the operator put on the sign-in page */
+        get: operations["sign_in_page"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cloud-identities/trust": {
         parameters: {
             query?: never;
@@ -4637,6 +4654,12 @@ export interface components {
              *     an approver of it.
              */
             self_approval: components["schemas"]["SelfApprovalSettingDto"];
+            /**
+             * @description `two_approvals` (default) or `usual_approvals`: what a Run needs when
+             *     Scarab does not know who started it. It matters only where
+             *     `self_approval` is `refuse`.
+             */
+            unknown_starter: components["schemas"]["UnknownStarterDto"];
         };
         /**
          * @description `POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval
@@ -9857,6 +9880,7 @@ export interface components {
              */
             required_approvals?: number | null;
             self_approval?: null | components["schemas"]["SelfApprovalSettingDto"];
+            unknown_starter?: null | components["schemas"]["UnknownStarterDto"];
         };
         /**
          * @description A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -10917,6 +10941,7 @@ export interface components {
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
              *     `agent_token:<id>` (an API token made for an agent),
              *     `service_account_token:<id>`, `operator:break-glass`, `operator:grant`,
+             *     `operator:end-access`,
              *     `server:forge_membership` (the forge said the person left the org),
              *     `server:identity_link` (two accounts became one) or `server:chart` (the
              *     Helm chart's values, at a server's start).
@@ -10942,7 +10967,8 @@ export interface components {
              *     `forge_group.added|members_changed`,
              *     `chart_item.applied|taken_over|released|approver_confirmed`,
              *     `plugin_address.set|stopped`,
-             *     `diagnosis.move_requested`, `repair.applied|refused`.
+             *     `diagnosis.move_requested`, `repair.applied|refused`,
+             *     `access.operator_ended`.
              */
             kind: string;
             op?: string | null;
@@ -10990,10 +11016,16 @@ export interface components {
              */
             nobody_left: boolean;
             /**
-             * @description Scarab does not know who started the Run, or a Run it follows: two
-             *     different people must approve, also where one is enough otherwise.
+             * @description Scarab does not know who started the Run, or a Run it follows. Whoever
+             *     approves may be that person.
              */
             starter_unknown: boolean;
+            /**
+             * @description Because of that, two different people must approve, also where one is
+             *     enough otherwise. `false` where the Environment's `unknown_starter` is
+             *     `usual_approvals`.
+             */
+            two_people_needed: boolean;
             /** @description Whoever reads this answer is one of them, by any account of theirs. */
             you_asked: boolean;
         };
@@ -11124,6 +11156,12 @@ export interface components {
              */
             at: number;
             /**
+             * @description The address the sign-in came from, in a `signed_in` record or one
+             *     `refused` sign-in. Absent unless the operator turned it on
+             *     (`scarab.audit.clientAddress`).
+             */
+            client_address?: string | null;
+            /**
              * Format: int32
              * @description How many sign-ins the row stands for: more than 1 when refusals were
              *     counted together.
@@ -11156,6 +11194,14 @@ export interface components {
             seq: number;
             /** @description SHA-256 of the session id, as in the security event log. */
             session_hash?: string | null;
+        };
+        /** @description What the operator wants on the sign-in page. */
+        SignInPageDto: {
+            /**
+             * @description The `https` address of the company's own privacy notice, for a link.
+             *     Absent: show none.
+             */
+            privacy_notice_url?: string | null;
         };
         /** @description A page of the log, newest first. */
         SignInsResponse: {
@@ -11742,6 +11788,12 @@ export interface components {
         UninstalledPluginDto: {
             name: string;
         };
+        /**
+         * @description What a Run needs when Scarab does not know who started it, where
+         *     `self_approval` is `refuse`.
+         * @enum {string}
+         */
+        UnknownStarterDto: "two_approvals" | "usual_approvals";
         /** @description A connection of the org that could not list its repositories, and why. */
         UnlistedConnectionDto: {
             connection_id: string;
@@ -12713,6 +12765,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthProviderDto"][];
+                };
+            };
+        };
+    };
+    sign_in_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInPageDto"];
                 };
             };
         };

@@ -162,6 +162,64 @@ async fn a_slow_writer_holds_only_its_own_log() {
     tdb.cleanup().await;
 }
 
+/// What a stray statement, a clean-up of one's own and a later removal of one
+/// Run get, and that the rollback takes the guard away.
+/// Kills: no guard; one that UPDATE, or a DELETE of several Runs at once, gets
+/// past; a name that opens the whole table, or stays for the next transaction;
+/// a revert that leaves the trigger, or does not run twice.
+#[tokio::test]
+async fn a_run_event_cannot_be_rewritten() {
+    let Some(tdb) = world().await else { return };
+    let pool = &tdb.pool;
+    for run in ["run-1", "run-1", "run-2"] {
+        write(pool, run, 1).await;
+    }
+    let left = || async {
+        let runs = "SELECT string_agg(run_id, ' ' ORDER BY seq) FROM events";
+        let left: Option<String> = sqlx::query_scalar(runs).fetch_one(pool).await.unwrap();
+        left.unwrap_or_default()
+    };
+    let naming = |run: &str, sql: &str| format!("SET LOCAL scarab.removing_run = '{run}'; {sql}");
+    let one = "DELETE FROM events WHERE run_id = 'run-1'";
+    // One connection, so what a transaction named would still be there.
+    let mut conn = pool.acquire().await.unwrap();
+    for refused in [
+        "UPDATE events SET at = 2 WHERE run_id = 'run-1'".to_string(),
+        one.to_string(),
+        naming("run-2", one),
+        naming("run-1", "DELETE FROM events"),
+        naming("run-1", "UPDATE events SET at = 2 WHERE run_id = 'run-1'"),
+    ] {
+        let said = sqlx::raw_sql(&refused).execute(&mut *conn).await;
+        let said = said.expect_err(&refused).to_string();
+        assert!(said.contains("events is append-only"), "{refused}: {said}");
+    }
+    assert_eq!(left().await, "run-1 run-1 run-2");
+
+    sqlx::raw_sql(&naming("run-1", one))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(left().await, "run-2");
+    let later = "DELETE FROM events WHERE run_id = 'run-2'";
+    assert!(sqlx::raw_sql(later).execute(&mut *conn).await.is_err());
+
+    for _ in 0..2 {
+        sqlx::raw_sql(include_str!("../../rollback/0195_revert.sql"))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(later).execute(&mut *conn).await.unwrap();
+    assert_eq!(left().await, "");
+    drop(conn);
+    PostgresDb::with_pool(pool.clone())
+        .migrate()
+        .await
+        .expect("0195 runs again");
+    tdb.cleanup().await;
+}
+
 /// A failover to a standby that was behind: the last rows are gone, their
 /// numbers are handed out again, and the writers the mark waited for have
 /// ended. Kills: a mark that is known by its number only. It would read past
@@ -181,7 +239,9 @@ async fn a_mark_does_not_outlive_numbers_that_are_handed_out_again() {
 
     lost.rollback().await.unwrap();
     sqlx::raw_sql(
-        "DELETE FROM events WHERE seq > 2;
+        // A standby that was behind never ran a DELETE, so no trigger saw one.
+        "ALTER TABLE events DISABLE TRIGGER events_append_only;
+         DELETE FROM events WHERE seq > 2;
          SELECT setval(pg_get_serial_sequence('events', 'seq'), 2)",
     )
     .execute(pool)

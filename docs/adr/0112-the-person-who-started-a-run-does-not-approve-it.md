@@ -6,9 +6,9 @@
 - **Builds on:** 0075 (Policies), 0078 (the Environment approval gate), 0098 (member groups), 0101 (settings from Helm), 0103 (maintainers),
   0110 (service accounts)
 - **Changes in 0078:** an approval by the person who asked for the Run can be left out of the count
-- **Assumed, not yet confirmed by the owner:** a Run whose starter is unknown needs two approvers (section 2). Reverse it in one place, where
-  the three kinds of starter are told apart. The setting is off by default.
-- **Built:** the setting (migration 0191), who asked for a Run, the count on the approve route, in the lists of waiting gates, after the wait
+- **Confirmed by the owner, 2027-01-02:** a Run whose starter is unknown needs two approvers (section 2). That is the default, and a second
+  setting changes it: `unknown_starter`.
+- **Built:** both settings (migrations 0191 and 0194), who asked for a Run, the count on the approve route, in the lists of waiting gates, after the wait
   timer and at a launch, the gate panel and the Environment page. Not built: a service account as the starter, which waits for stage 2 of ADR 0110 §7.
 
 ## Context
@@ -47,6 +47,9 @@ It is set for the Environment and holds for every repository; a repository canno
 `replace_waiting_runs` (migration 0140), and it is in `scarab config export`. Changing `refuse` to `allow` is a loosening and asks for a passkey. A
 maintainer confirms the change with a passkey in both directions, as their other changes (ADR 0103).
 
+Beside it is `unknown_starter`, for a Run that somebody started and Scarab does not know who: `two_approvals` (default) or `usual_approvals`. It is
+set in the same places. Changing it to `usual_approvals` is a loosening. It is read only where `self_approval` is `refuse`.
+
 ### 2. Who asked for a Run
 
 - the person who started it: by hand, by API, by a push or pull request of a linked account, or through a connected app or their own token;
@@ -67,14 +70,14 @@ the same way counts for the Runs that then follow it once more.
 | Case | With `refuse` |
 |---|---|
 | A schedule started it | no person asked; anyone on the list approves |
-| The account that started it is not linked, or the trigger record names nobody | the approvals of two different people are needed, or more if the count says so. With one approver on the list the gate waits until a second is added |
-| A service account started it | it cannot today, as it is a Reader at most. When stage 2 of ADR 0110 §7 is built, its mark is the unknown case here |
+| The account that started it is not linked, or the trigger record names nobody | the approvals of two different people are needed, or more if the count says so. With one approver on the list the gate waits until a second is added. With `unknown_starter: usual_approvals`, the approvals the Environment asks for anyway, and at least one |
+| A service account started it | it cannot today, as it is a Reader at most. When stage 2 of ADR 0110 §7 is built, its mark gives the unknown case here. ADR 0110 §7 has its own rule for who may turn the two approvals off for such a Run, and `unknown_starter` does not decide it |
 | One approver, and they started it | the gate waits, and says who started it and that no other approver exists |
 | A group | its members count, except those who asked |
 | The Environment has no approvers, and a gate all the same | any Writer but the ones who asked |
 
 For an unknown starter, two approvals mean that at least one person is not the starter. It also closes the way around: pushing from an account that
-is not linked.
+is not linked. `usual_approvals` opens it again: an approver who pushes from such an account can approve that Run alone.
 
 ### 3. How it is counted
 
@@ -104,14 +107,15 @@ An org-wide rule, or one with an exception, is still a Policy. Both can be on. T
 
 - `refuse` gives an auditor one field to look at, also in Git when the Environment is in Helm.
 - An org where many people have not linked their GitHub account gets two approvals on most push Runs. The gate says why, and the docs say to
-  link accounts before turning it on.
+  link accounts before turning it on, or to set `unknown_starter: usual_approvals`.
 - An Admin can turn it off, with a passkey and an event. Keep the Environment in Helm where that is not acceptable.
-- **Cost:** one column. With `refuse`, the approve route and the list of waiting gates each add one read of the journals, of the events that say who
+- **Cost:** two columns. With `refuse`, the approve route and the list of waiting gates each add one read of the journals, of the events that say who
   asked, and one of the accounts linked to those people, however many gates are listed. A launch adds the trigger record, and the accounts once
   for each gate in front of the Step. With `allow`, nothing.
 - **A schedule is a way around** for an approver who can land a commit alone: they add or change a schedule that deploys, and approve its Run. A required
   review on the default branch closes it. The docs say so.
-- **Migration:** `ALTER TABLE org_environments ADD COLUMN self_approval TEXT NOT NULL DEFAULT 'allow'` with a CHECK. No rewrite. The table is small.
+- **Migration:** `ALTER TABLE org_environments ADD COLUMN self_approval TEXT NOT NULL DEFAULT 'allow'` with a CHECK, and `unknown_starter` the same
+  way with `two_approvals`. No rewrite. The table is small. A server that does not know `unknown_starter` asks for two people.
 - **Old and new servers together:** an old server ignores the field and would count the approval. New servers check again at launch, but an old one
   may launch. A follow-up Run that an old server creates does not say who asked, so it counts as unknown and needs two people. An old server that saves
   the Environment leaves the column as it is. Turn it on after every server is upgraded. After a rollback self-approval works again: the
@@ -127,4 +131,5 @@ An org-wide rule, or one with an exception, is still a Policy. Both can be on. T
   a copy.
 - **On for every Environment.** What an auditor wants. A team of one could no longer deploy after an upgrade.
 - **Refuse an unknown starter.** Simple. A push from an unlinked account could then never be deployed.
-- **Let an unknown starter pass, and say so.** No extra approvals. Anyone can avoid the rule by unlinking an account.
+- **Let an unknown starter pass, and say so.** No extra approvals. Anyone can avoid the rule by unlinking an account. This is
+  `unknown_starter: usual_approvals`, for an org that decides to accept it, and not the default.

@@ -92,9 +92,12 @@ pub async fn guard_with(table: &[RouteEntry], st: AppState, req: Request, next: 
         id: e.op.id,
         label: e.op.label,
     });
-    let read = entry
-        .filter(|_| st.access_log.is_on())
-        .and_then(|entry| sensitive_read(entry, &req));
+    let read = entry.filter(|_| st.access_log.is_on()).and_then(|entry| {
+        let from = st
+            .client_addresses
+            .to_record(req.headers(), req.extensions());
+        sensitive_read(entry, &req, from)
+    });
     // Boxed: a confirmed request runs the router, and so this guard, again
     // inside the first request's, and each level's futures would sit on one
     // stack.

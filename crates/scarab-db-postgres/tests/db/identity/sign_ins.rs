@@ -10,7 +10,7 @@ use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     session_id_hash, EndSessions, LoginKind, Principal, Session, SessionStore, SignInFilter,
-    SignInKind, SignInLog, SignInRecord, SignInRefusal,
+    SignInKind, SignInLog, SignInRecord, SignInRefusal, SignInVia,
 };
 
 async fn world() -> Option<(TestDb, PostgresDb)> {
@@ -34,9 +34,19 @@ fn session(id: &str, subject: &str, created_at: i64) -> Session {
     }
 }
 
+fn github() -> SignInVia<'static> {
+    SignInVia {
+        provider: Some("github"),
+        client_address: Some("2001:db8::17"),
+    }
+}
+
 fn refused(at: i64) -> SignInRecord {
     let reason = SignInRefusal::CodeRefused;
-    SignInRecord::refused(reason, Some("github"), LoginKind::Api, 7, at)
+    SignInRecord {
+        client_address: Some("203.0.113.9".into()),
+        ..SignInRecord::refused(reason, Some("github"), LoginKind::Api, 7, at)
+    }
 }
 
 async fn log(db: &PostgresDb, filter: SignInFilter) -> Vec<SignInRecord> {
@@ -55,7 +65,8 @@ async fn all(db: &PostgresDb) -> Vec<SignInRecord> {
         .collect()
 }
 
-/// Kills: a sign-out that does not name the person or its session, a row for a
+/// Kills: a sign-out that does not name the person or its session, or that has
+/// an address; an address that is not stored; a row for a
 /// logout with an id nobody has or of a session that expired before, and a
 /// filter or a page that loses a row.
 #[tokio::test]
@@ -63,14 +74,14 @@ async fn a_session_leaves_a_row_when_it_starts_and_when_it_ends() {
     let Some((tdb, db)) = world().await else {
         return;
     };
-    db.put(&session("sid-1", "amy", 1_000), Some("github"))
+    db.put(&session("sid-1", "amy", 1_000), github())
         .await
         .unwrap();
     db.delete("sid-1", 2_000).await.unwrap();
     db.delete("sid-1", 3_000).await.unwrap();
     db.delete("never-issued", 3_000).await.unwrap();
     let expired = session("sid-old", "amy", 1_000);
-    db.put(&expired, Some("github")).await.unwrap();
+    db.put(&expired, github()).await.unwrap();
     sqlx::query("DELETE FROM sign_ins WHERE session_hash = $1")
         .bind(session_id_hash("sid-old"))
         .execute(&tdb.pool)
@@ -79,7 +90,9 @@ async fn a_session_leaves_a_row_when_it_starts_and_when_it_ends() {
     db.delete("sid-old", expired.expires_at).await.unwrap();
     assert_eq!(db.get("sid-old").await.unwrap(), None);
     db.append_refused(&refused(4_000)).await.unwrap();
-    db.put(&session("sid-2", "bob", 5_000), None).await.unwrap();
+    db.put(&session("sid-2", "bob", 5_000), SignInVia::default())
+        .await
+        .unwrap();
 
     let row = |at, kind: SignInKind, principal: &str, sid: &str| SignInRecord {
         seq: 0,
@@ -92,11 +105,13 @@ async fn a_session_leaves_a_row_when_it_starts_and_when_it_ends() {
         count: 1,
         session_hash: Some(session_id_hash(sid)),
         ended_by: None,
+        client_address: None,
     };
     let bob = row(5_000, SignInKind::SignedIn, "bob", "sid-2");
     let out = row(2_000, SignInKind::SignedOut, "amy", "sid-1");
     let amy = SignInRecord {
         provider: Some("github".into()),
+        client_address: Some("2001:db8::17".into()),
         ..row(1_000, SignInKind::SignedIn, "amy", "sid-1")
     };
     assert_eq!(
@@ -137,7 +152,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
         return;
     };
     let old = session("sid-old", "amy", 1_000);
-    db.put(&old, None).await.unwrap();
+    db.put(&old, SignInVia::default()).await.unwrap();
     let written = all(&db).await;
     let lost = EventLog::SignIns.lost();
 
@@ -150,7 +165,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     let row = refused(2_000);
     let all_four = async {
         tokio::join!(
-            db.put(&new, None),
+            db.put(&new, SignInVia::default()),
             db.delete("sid-old", 2_000),
             db.append_refused(&row),
             db.delete_sign_ins_before(2_000, 10)
@@ -174,7 +189,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
         .execute(&tdb.pool)
         .await
         .unwrap();
-    db.put(&old, None).await.unwrap();
+    db.put(&old, SignInVia::default()).await.unwrap();
     db.delete("sid-new", 3_000).await.unwrap();
     assert_eq!(db.get("sid-old").await.unwrap(), Some(old));
     assert_eq!(db.get("sid-new").await.unwrap(), None);
@@ -237,7 +252,7 @@ async fn ending_sessions_leaves_a_row_for_each_one_that_was_live() {
         ("expired", "amy", -5_000),
         ("bob", "bob", 1_000),
     ] {
-        db.put(&session(id, subject, created_at), None)
+        db.put(&session(id, subject, created_at), SignInVia::default())
             .await
             .unwrap();
     }
@@ -273,7 +288,9 @@ async fn no_session_ends_when_its_record_cannot_be_written() {
         return;
     };
     for id in ["one", "two"] {
-        db.put(&session(id, "amy", 1_000), None).await.unwrap();
+        db.put(&session(id, "amy", 1_000), SignInVia::default())
+            .await
+            .unwrap();
     }
     let mut holder = tdb.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE sign_ins IN ACCESS EXCLUSIVE MODE")

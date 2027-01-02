@@ -330,6 +330,23 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: RepairCommand,
     },
+    /// End every session, API token, service account token and connected app,
+    /// for use after the database was restored from a backup: what was ended
+    /// since the backup works again. Needs only `--database-url` /
+    /// `SCARAB_DATABASE_URL`; never migrates. Recorded in the
+    /// OrgSecurityEventLog as `access.operator_ended` with the counts, this
+    /// host, OS user and reason, in the same transaction. Ends no role,
+    /// passkey or service account, and removes no person: people can sign in
+    /// again.
+    EndAccess {
+        /// Why, and who runs this: recorded with what ended. The host and the
+        /// OS user are those of the Pod, the same for everybody.
+        #[arg(long)]
+        reason: String,
+        /// Print how many would end, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove EVERY passkey of a principal and revoke its standing
     /// step-ups, for when no Owner can step up to reset them. Needs only
     /// `--database-url` / `SCARAB_DATABASE_URL`; never migrates (refuses a

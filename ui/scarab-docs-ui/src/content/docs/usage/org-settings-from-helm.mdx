@@ -57,7 +57,7 @@ shows it.
 | `approvers` | required; `[]` is no approvers |
 | `protection.allowed_refs` | required; `[]` is any ref |
 | `protection.wait_timer_s`, `protection.require_reason` | no wait, no reason |
-| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`), `self_approval` (`allow` or `refuse`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
+| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`), `self_approval` (`allow` or `refuse`), `unknown_starter` (`two_approvals` or `usual_approvals`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
 | `eligibility`: `all_projects: true`, or a list of `projects` | no Project may use it |
 | `display_name`, `description` | none |
 | `privileges`: a list with `project`, `permit_k8s_overlay` and `privileged_images` | no grants |
@@ -280,16 +280,16 @@ in the values; it has no effect on an item the chart owns.
 
 ### To 0.37
 
-Scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in this order. They are in
+Scale the servers to zero, back up the database and run `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in this order. They are in
 `crates/scarab-db-postgres/rollback/`. With one of them left out, 0.37 does not start.
 
 On 0.37 an admin of a repository can again replace the org's secret for an Environment.
 
-Take every `self_approval` out of the values before you go back to 0.37. That version does not know the key and does not start with it: the
-new Pods stop with an error that names it. `helm rollback` to a release made with 0.37 brings back its values, which do not have it.
+Take every `self_approval` and `unknown_starter` out of the values before you go back to 0.37. That version does not know these keys and does
+not start with them: the new Pods stop with an error that names the key. `helm rollback` to a release made with 0.37 brings back its values, which do not have them.
 
-On 0.37 an Environment that refused it lets people approve their own Runs. Put the key back in the values of the next
-upgrade. Without it, the chart then sets its Environments to `allow`.
+On 0.37 an Environment with `self_approval: refuse` lets people approve their own Runs. Put the keys back in the values of the next
+upgrade. Without them, the chart then sets its Environments to `allow` and `two_approvals`.
 
 ### To 0.27
 

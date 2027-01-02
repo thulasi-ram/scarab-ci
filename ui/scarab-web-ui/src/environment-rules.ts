@@ -60,6 +60,7 @@ function approversText(form: EnvironmentEditForm, entries: readonly Entry[]): Ru
   const required = form.gate.requiredApprovals.trim();
   const note = [`${required === "" ? "All" : required} required`, rosterHeading(entries)];
   if (others) note.push("not by whoever started the run");
+  if (others && form.gate.unknownStarter === "usual_approvals") note.push("no second approval when that is unknown");
   return { value: named(entries.map((e) => ({ text: e.name }))), note: note.join(" · ") };
 }
 
@@ -141,7 +142,8 @@ export function changedRules(stored: EnvironmentEditForm, form: EnvironmentEditF
     approvers:
       sameNames(b[0].approvers, b[1].approvers) &&
       sameNumber(g[0].requiredApprovals, g[1].requiredApprovals, null) &&
-      g[0].selfApproval === g[1].selfApproval,
+      g[0].selfApproval === g[1].selfApproval &&
+      g[0].unknownStarter === g[1].unknownStarter,
     refs: sameNames(b[0].allowedRefs, b[1].allowedRefs),
     wait:
       b[0].requireReason === b[1].requireReason &&

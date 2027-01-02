@@ -478,7 +478,10 @@ impl Harness {
             created_at: now,
             login_kind,
         };
-        self.sessions.put(&s, None).await.unwrap();
+        self.sessions
+            .put(&s, scarab_identity::SignInVia::default())
+            .await
+            .unwrap();
         Sess { id: s.id, csrf }
     }
 

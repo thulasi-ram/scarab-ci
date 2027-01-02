@@ -5,13 +5,16 @@
 //! 1. [`before_the_dump`] and [`after_the_dump`], against the e2e release;
 //! 2. [`the_copy_holds_what_the_dump_held`], against the copy, which schedules
 //!    nothing (`role: api`) and has login on;
-//! 3. [`the_copy_goes_on`], against the copy, which schedules (`converged`)
+//! 3. [`every_access_of_the_copy_ended`], after `scarab-server admin end-access`
+//!    in that copy;
+//! 4. [`the_copy_goes_on`], against the copy, which schedules (`converged`)
 //!    and has no login.
 //!
 //! Each runs in a process of its own. What the next one needs is in
 //! `SCARAB_RESTORE_DIR`, a directory of this user alone: `kept.json`, and the
-//! credentials in `token` and `session`. `SCARAB_E2E_URL` is the release under
-//! test, and `SCARAB_E2E_DATABASE_URL` its database.
+//! credentials in `token` and `session`, which are ended after the dump, and in
+//! `token-kept` and `session-kept`, which are not. `SCARAB_E2E_URL` is the
+//! release under test, and `SCARAB_E2E_DATABASE_URL` its database.
 
 mod support;
 
@@ -26,7 +29,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_forge::{ForgeConnectionStore as _, ForgeKind};
 use scarab_identity::{
     ApiTokenStore, IdentityStore, LoginKind, Placeholder, Principal, ProviderIdentity, RbacStore,
-    Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope, Session, SessionStore,
+    Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope, Session, SessionStore, SignInVia,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -283,12 +286,12 @@ async fn person(db: &PostgresDb, name: &str) -> (String, String) {
 }
 
 /// A session of that person, as `scarab login` gets one: its id.
-async fn session(db: &PostgresDb, (id, handle): (String, String), roles: Vec<Role>) -> String {
+async fn session(db: &PostgresDb, (id, handle): &(String, String), roles: Vec<Role>) -> String {
     let session = Session {
         id: random_hex() + &random_hex(),
         principal: Principal {
-            subject: id,
-            handle,
+            subject: id.clone(),
+            handle: handle.clone(),
             display_name: None,
             roles,
         },
@@ -297,7 +300,7 @@ async fn session(db: &PostgresDb, (id, handle): (String, String), roles: Vec<Rol
         created_at: now_ms(),
         login_kind: LoginKind::Api,
     };
-    SessionStore::put(db, &session, None)
+    SessionStore::put(db, &session, SignInVia::default())
         .await
         .expect("store the session");
     session.id
@@ -372,17 +375,22 @@ async fn before_the_dump() {
     assert!(log.contains(&used), "the log of `use`: {log}");
 
     // The person has a role, a token and a session, all three to be ended
-    // after the dump.
+    // after the dump, and a token and a session that stay.
     let db = db().await;
     let someone = self::person(&db, &format!("restore-{}", random_hex())).await;
     let person = someone.0.clone();
     change_role(&db, &person, &org, Some(Role::Admin)).await;
-    let (token, plain) = (api_token(&person, &org, Role::Admin, "restore"), secret());
-    ApiTokenStore::put(&db, &token, &token.stored_hash(&plain))
-        .await
-        .expect("store the token");
-    write("token", &plain);
-    write("session", &session(&db, someone, vec![]).await);
+    let mut tokens = Vec::new();
+    for kept in ["", "-kept"] {
+        let (token, plain) = (api_token(&person, &org, Role::Admin, "restore"), secret());
+        ApiTokenStore::put(&db, &token, &token.stored_hash(&plain))
+            .await
+            .expect("store the token");
+        write(&format!("token{kept}"), &plain);
+        let session = session(&db, &someone, vec![]).await;
+        write(&format!("session{kept}"), &session);
+        tokens.push(token.id);
+    }
 
     // Last, so that they still run at the dump.
     let retries = dispatch(&http, &org, &repo, "retries").await;
@@ -401,7 +409,7 @@ async fn before_the_dump() {
     Kept {
         org,
         person,
-        token: token.id,
+        token: tokens.swap_remove(0),
         finished,
         left,
         used,
@@ -498,7 +506,7 @@ async fn the_copy_holds_what_the_dump_held() {
     // copy's `scarab.oauth.owners`, and an inline Run needs no forge.
     let db = db().await;
     let owner = person(&db, "nobody").await;
-    let owner = as_holder_of(&self::session(&db, owner, vec![Role::Owner]).await);
+    let owner = as_holder_of(&self::session(&db, &owner, vec![Role::Owner]).await);
     // As an owner: anybody else gets 403 for a Run that is not there too.
     let later = kept.later.as_ref().expect("the Run after the dump");
     let (status, _) = get(&owner, &format!("/v1/runs/{later}")).await;
@@ -522,7 +530,7 @@ async fn the_copy_holds_what_the_dump_held() {
     kept.store();
 
     // That the reads above rested on the role: without it the token reads
-    // nothing. Then the token is revoked, as the guide says.
+    // nothing.
     let (path, _) = kept.left.first_key_value().expect("something to read");
     change_role(&db, &kept.person, &kept.org, None).await;
     let (status, _) = get(&http, path).await;
@@ -532,10 +540,39 @@ async fn the_copy_holds_what_the_dump_held() {
     );
     change_role(&db, &kept.person, &kept.org, Some(Role::Admin)).await;
     assert_eq!(get(&http, path).await.0, StatusCode::OK, "{path}");
-    assert!(ApiTokenStore::revoke(&db, &kept.token, now_ms(), None)
+}
+
+/// The release has no login, so what still works there is read in its database.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a part of `just test e2e restore`"]
+async fn every_access_of_the_copy_ended() {
+    let kept = Kept::load();
+    let (path, _) = kept.left.first_key_value().expect("something to read");
+    for (credential, path) in [
+        ("token", path.as_str()),
+        ("token-kept", path),
+        ("session", "/v1/me"),
+        ("session-kept", "/v1/me"),
+    ] {
+        let (status, _) = get(&as_holder_of(&read(credential)), path).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{credential} in the copy");
+    }
+
+    let release = PostgresDb::connect(&env("SCARAB_RESTORE_SOURCE_DATABASE_URL"))
         .await
-        .expect("revoke the token in the copy"));
-    assert_eq!(get(&http, path).await.0, StatusCode::UNAUTHORIZED);
+        .expect("connect to the release's database");
+    let session = SessionStore::get(&release, &read("session-kept")).await;
+    assert!(session.unwrap().is_some(), "the session in the release");
+    let plain = read("token-kept");
+    let (full, restricted) = (
+        scarab_identity::api_token_hash(&plain),
+        scarab_identity::restricted_api_token_hash(&plain),
+    );
+    let token = release.by_hash(&full, &restricted).await.unwrap();
+    assert!(
+        token.is_some_and(|t| t.is_live(now_ms())),
+        "the token in the release"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

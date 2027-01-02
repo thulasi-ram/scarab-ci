@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ApiTokenStore, LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost,
@@ -618,7 +618,7 @@ async fn a_principal_s_grants_are_listed_newest_first(
 }
 contract_test!(listing, a_principal_s_grants_are_listed_newest_first);
 
-/// Reverting 0143 and then 0113 revokes every `oauth` token (a server
+/// Reverting down to 0113 revokes every `oauth` token (a server
 /// before 0113 cannot tell their audience apart) and drops the four tables.
 #[tokio::test]
 async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
@@ -632,209 +632,7 @@ async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
         .await
         .unwrap();
     put_token(&db, "t1", "g1").await;
-    // Back past the packs' dedup scope, the link connections, the gate
-    // connections, the connection suspend, the named plugin connections,
-    // the Run file inputs, the uploads and the loopback-redirect switch first.
-    sqlx::raw_sql(include_str!("../../../rollback/0192_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0191_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0190_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0189_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0188_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0187_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0186_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0185_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0184_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0183_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0182_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0181_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0180_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0179_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0178_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0177_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0176_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0175_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0174_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0173_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0172_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0171_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0170_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0169_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0168_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0167_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0166_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0165_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0164_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0163_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0162_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0161_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0160_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0159_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0158_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0157_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0156_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0155_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0154_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0153_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0152_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0151_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0150_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0148_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0147_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0146_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0145_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0144_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0143_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../rollback/0113_revert.sql"))
-        .execute(&tdb.pool)
-        .await
-        .unwrap();
+    revert_down_to(&tdb.pool, 113).await;
     let revoked_at: Option<i64> =
         sqlx::query_scalar("SELECT revoked_at FROM api_tokens WHERE id = 't1'")
             .fetch_one(&tdb.pool)

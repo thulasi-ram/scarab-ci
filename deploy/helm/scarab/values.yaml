@@ -168,8 +168,8 @@ scarab:
   addr: "0.0.0.0:8080"
   # Write a line to the server's log for each read of a log, an artifact, a
   # workspace file, a file input, the security events and a few more
-  # (SCARAB_ACCESS_LOG): `sensitive` or `off`. Empty uses the server's default.
-  accessLog: ""
+  # (SCARAB_ACCESS_LOG): `sensitive`, or `off` for none.
+  accessLog: sensitive
   # Extra plain (non-secret) env vars, e.g. RUST_LOG. The server gets all of
   # them; the Data Depot gets its own settings, RUST_*, MALLOC_*,
   # GLIBC_TUNABLES, AWS_*, PG*, SSL_CERT_*, TZ and the proxy variables.
@@ -195,8 +195,8 @@ scarab:
   uiUrl: ""
   # A header the proxy in front of the server writes the client's address
   # into (SCARAB_CLIENT_IP_HEADER), e.g. `X-Real-IP` from ingress-nginx or
-  # `X-Forwarded-For`. Per-client limits (the plugin frame routes) read the
-  # last entry of that header (a port and IPv6 brackets stripped) on a
+  # `X-Forwarded-For`. Per-client limits (the plugin frame routes) and
+  # audit.clientAddress below read the last entry of that header (a port and IPv6 brackets stripped) on a
   # connection from one of trustedProxies, and the connection's address when
   # it is missing or not an IP. Only name a header your proxy overwrites or
   # appends to. `Forwarded:` is not read. Empty => the connection's address,
@@ -212,6 +212,16 @@ scarab:
   # and pick its own address: list the ingress controller's range only.
   # A list, or one comma-separated string. Unused without clientIpHeader.
   trustedProxies: []
+  audit:
+    # Store the client address with each sign-in and each refused one, and put it
+    # in the access log's lines (SCARAB_AUDIT_CLIENT_ADDRESS). Off: it is written
+    # down nowhere. It is personal data in many countries: read "Client
+    # addresses" in the docs before you turn it on. Behind an ingress it needs
+    # clientIpHeader and trustedProxies, or every record has the ingress's.
+    clientAddress: false
+  # The https address of your company's own privacy notice, which the sign-in page
+  # then links to (SCARAB_PRIVACY_NOTICE_URL). Empty: no link.
+  privacyNoticeUrl: ""
   # Global default step deadline in seconds (ADR-0047). Empty => server
   # default (3600). Per-step `timeout:` always overrides.
   stepTimeoutSecs: ""
@@ -1449,12 +1459,12 @@ events:
     # the server's default, now.
     startFrom: ""
 
-# A port of its own for the server's /metrics (SCARAB_METRICS_ADDR), which asks
-# for no credential. Empty: it is on the API's port, 8080, for whoever can open
-# the web UI. Set, for example to 9090: the API's port answers 404 for it, and
-# the ClusterIP Service `<fullname>-metrics` has it.
+# The port of the server's /metrics (SCARAB_METRICS_ADDR), which asks for no
+# credential. It is on the ClusterIP Service `<fullname>-metrics`, and the API's
+# port answers 404 for it. Empty: it is on the API's port, 8080, for whoever can
+# open the web UI.
 metrics:
-  port: ""
+  port: 9090
 
 # Prometheus scraping (ADR-0053): render a ServiceMonitor for the server and one
 # for the Data Depot when the Prometheus Operator CRDs are installed.

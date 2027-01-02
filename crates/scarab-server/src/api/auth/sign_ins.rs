@@ -59,6 +59,11 @@ pub struct SignInDto {
     pub session_hash: Option<String>,
     /// Who ended the session; only in an `ended` record.
     pub ended_by: Option<PersonDto>,
+    /// The address the sign-in came from, in a `signed_in` record or one
+    /// `refused` sign-in. Absent unless the operator turned it on
+    /// (`scarab.audit.clientAddress`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_address: Option<String>,
 }
 
 /// A page of the log, newest first.
@@ -164,6 +169,7 @@ pub(crate) async fn sign_ins(
                 count: r.count,
                 session_hash: r.session_hash,
                 ended_by: r.ended_by.as_deref().map(|id| people.person(id)),
+                client_address: r.client_address,
             })
             .collect(),
     }))

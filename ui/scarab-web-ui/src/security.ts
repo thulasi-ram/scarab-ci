@@ -107,6 +107,7 @@ export const EVENT_KINDS: readonly string[] = [
   "diagnosis.move_requested",
   "person.removed",
   "person.restored",
+  "access.operator_ended",
   "access_review.read",
   "repository_differences.read",
   "repair.applied",
@@ -163,6 +164,7 @@ const KIND_LABELS: Record<string, string> = {
   "diagnosis.move_requested": "Move to another connection asked for",
   "person.removed": "Person removed from every org",
   "person.restored": "Person allowed to sign in again",
+  "access.operator_ended": "Sessions and tokens ended by an operator",
   "access_review.read": "List of who has access read",
   "repository_differences.read": "List of repository differences read",
   "repair.applied": "Repair applied",
@@ -207,7 +209,7 @@ const TOKEN_CALLERS = [
 export function callerLabel(caller: string): string {
   if (caller === "session:cookie") return "browser";
   if (caller === "session:bearer") return "CLI session";
-  if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
+  if (caller.startsWith("operator:")) return "operator";
   if (caller === "server:forge_membership") return "forge membership check";
   if (caller === "server:chart") return "server start";
   if (caller === "server:identity_link") return "account link";

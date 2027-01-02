@@ -2,7 +2,7 @@
 //! a 0.8.3 server stored, and `rollback/0111_revert.sql` back again. Skips
 //! cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, PrincipalTokenKind, Role, Scope};
 use sqlx::PgPool;
@@ -140,70 +140,7 @@ async fn the_0111_revert_revokes_limited_tokens_and_runs_twice() {
 
     // The migrator ran the newer migrations too: revert them first, newest
     // first.
-    sqlx::raw_sql(include_str!("../../../../rollback/0128_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0127_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0126_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0125_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0124_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0123_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0122_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0121_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0120_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0119_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0118_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0116_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0115_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0114_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0113_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../../../rollback/0112_revert.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    revert_down_to(&pool, 112).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)

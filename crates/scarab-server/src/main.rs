@@ -158,6 +158,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // End every session and token after a restore. Same shape as above.
+    if let Some(scarab_server::config::ServerCommand::Admin {
+        command: scarab_server::config::AdminCommand::EndAccess { reason, dry_run },
+    }) = &cli.command
+    {
+        std::process::exit(
+            scarab_server::step_up::admin::end_access::run(&cli, reason, *dry_run).await,
+        );
+    }
+
     // Operator grant: seed a role binding straight in the database (a fresh
     // install's first members). Same shape as the break-glass above.
     if let Some(scarab_server::config::ServerCommand::Admin {
@@ -1192,7 +1202,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Which header the proxy writes the client's address into
     // (SCARAB_CLIENT_IP_HEADER), read from SCARAB_TRUSTED_PROXIES peers only;
     // unset, per-client limits count the peer IP.
-    state = state.with_client_addresses(config.client_addresses.clone());
+    if let Some(why) = config.client_addresses.warning() {
+        tracing::warn!("{why}");
+    }
+    state = state
+        .with_client_addresses(config.client_addresses.clone())
+        .with_privacy_notice(config.privacy_notice_url.clone());
     // Where Plugin frames are served from (SCARAB_PLUGIN_FRAME_ORIGIN); unset,
     // the UI's own origin.
     if let Some(origin) = config.plugins.frame_origin.clone() {

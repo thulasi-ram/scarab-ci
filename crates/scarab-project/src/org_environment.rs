@@ -584,6 +584,37 @@ impl SelfApproval {
     }
 }
 
+/// What a Run needs when somebody asked for it and Scarab does not know who,
+/// where self-approval is refused (ADR 0112 §2). Any one approver may be them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnknownStarter {
+    /// At least two different people approve, so one of them is somebody else
+    /// (the default).
+    #[default]
+    TwoApprovals,
+    /// The approvals the Environment asks for anyway.
+    UsualApprovals,
+}
+
+impl UnknownStarter {
+    /// The wire and column name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TwoApprovals => "two_approvals",
+            Self::UsualApprovals => "usual_approvals",
+        }
+    }
+
+    /// The setting a wire or column name names; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "two_approvals" => Some(Self::TwoApprovals),
+            "usual_approvals" => Some(Self::UsualApprovals),
+            _ => None,
+        }
+    }
+}
+
 /// An Environment's settings for its **Environment approval gate**
 /// (ADR-0078 §3), and for the Runs waiting at it (ADR-0092 §3), set on the
 /// baseline only.
@@ -607,6 +638,9 @@ pub struct ApprovalGateRules {
     pub replace_waiting_runs: ReplaceWaitingRuns,
     /// Whether whoever asked for a Run may approve it (ADR 0112 §1).
     pub self_approval: SelfApproval,
+    /// What a Run with an unknown starter needs (ADR 0112 §2). Read only
+    /// where `self_approval` refuses.
+    pub unknown_starter: UnknownStarter,
 }
 
 impl Default for ApprovalGateRules {
@@ -618,6 +652,7 @@ impl Default for ApprovalGateRules {
             max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
             replace_waiting_runs: ReplaceWaitingRuns::Allow,
             self_approval: SelfApproval::Allow,
+            unknown_starter: UnknownStarter::TwoApprovals,
         }
     }
 }

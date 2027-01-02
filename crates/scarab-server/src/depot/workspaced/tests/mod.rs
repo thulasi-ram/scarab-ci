@@ -565,6 +565,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         file_param_max_bytes: scarab_pipeline::FILE_PARAM_MAX_BYTES,
         depot_outage_wait_secs: 1800,
         client_addresses: Default::default(),
+        privacy_notice_url: None,
         public_url: "http://localhost:8080".into(),
         ui_url: "http://localhost:8080".into(),
         github_app_id: None,

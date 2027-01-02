@@ -120,7 +120,8 @@ async fn create_read_replace_and_delete_round_trip() {
                     "missing_gate_mode": "add",
                     "max_approval_age_s": 86400,
                     "replace_waiting_runs": "allow",
-                    "self_approval": "allow"
+                    "self_approval": "allow",
+                    "unknown_starter": "two_approvals"
                 }
             },
             "approver_details": [],
