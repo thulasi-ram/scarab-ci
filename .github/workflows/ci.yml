@@ -199,9 +199,18 @@ jobs:
           POSTGRES_USER: scarab
           POSTGRES_PASSWORD: scarab
           POSTGRES_DB: scarab
+          # As deploy/test-services/compose.yaml has it for `just test`: the
+          # suite makes and migrates more than a thousand databases, nothing in
+          # this server outlives the job, and no test crashes it. So it does not
+          # wait for the disk. A service container takes no command, so initdb
+          # writes the settings (`-c`, Postgres 16 and later). The step
+          # "Postgres does not wait for the disk" checks that they hold.
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
         ports:
           - 55432:5432
+        # shm-size: Docker gives 64 MB, which parallel index builds can fill.
         options: >-
+          --shm-size 512m
           --health-cmd "pg_isready -U scarab -d scarab"
           --health-interval 2s
           --health-timeout 3s
@@ -235,6 +244,17 @@ jobs:
             sudo docker system prune -af >/dev/null 2>&1 || true
           fi
           df -h /
+      # Without this a wrong POSTGRES_INITDB_ARGS would cost the time it saves and
+      # nothing would show it.
+      - name: Postgres does not wait for the disk
+        env:
+          POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          for setting in fsync synchronous_commit full_page_writes; do
+            value=$(docker exec "$POSTGRES" psql -U scarab -d scarab -tAc "SHOW $setting")
+            echo "$setting = $value"
+            [ "$value" = off ] || { echo "::error::$setting is '$value' in the test Postgres, not off"; exit 1; }
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
