@@ -59,7 +59,7 @@ pub struct LinkIdentityResponse {
 /// A merge of a Principal that holds passkeys also needs one of its passkeys:
 /// the callback sends the browser to confirm it
 /// (`…/merges/{id}`), and nothing changes until then.
-#[utoipa::path(post, path = "/v1/me/identities/link", summary = "Begin linking another sign-in account", request_body = LinkIdentityRequest, responses((status = 200, body = LinkIdentityResponse), (status = 403, description = "not a browser session")))]
+#[utoipa::path(post, path = "/v1/me/identities/link", summary = "Begin linking another sign-in account", request_body = LinkIdentityRequest, responses((status = 200, body = LinkIdentityResponse), (status = 403, description = "not a browser session"), (status = 404, description = "login not configured")))]
 pub(crate) async fn begin_link_identity(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -588,7 +588,7 @@ fn query_escape(v: &str) -> String {
 /// transaction. Refuses (409) to remove the last way to sign in: what
 /// remains must hold an account on a provider people sign in with (a
 /// link-only account does not count). A refused unlink changes nothing.
-#[utoipa::path(delete, path = "/v1/me/identities/{provider}", summary = "Unlink a sign-in account", responses((status = 204, description = "unlinked"), (status = 409, description = "not linked, or the only way to sign in")))]
+#[utoipa::path(delete, path = "/v1/me/identities/{provider}", params(("provider" = String, Path, description = "the provider of the account")), summary = "Unlink a sign-in account", responses((status = 204, description = "unlinked"), (status = 409, description = "not linked, or the only way to sign in")))]
 pub(crate) async fn unlink_identity(
     State(st): State<AppState>,
     headers: HeaderMap,

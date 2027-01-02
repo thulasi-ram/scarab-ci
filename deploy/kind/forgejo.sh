@@ -396,7 +396,8 @@ total=$((total + 1))
 # `deploy` runs in an Environment, takes an input and declares a secret; the
 # Step prints the input, a digest of the secret (the log masks its value), and
 # an id that differs for every Pod. `gate` waits for a decision. `notes` takes a
-# file (deploy/kind/signed-in.sh).
+# file (deploy/kind/signed-in.sh). `report` leaves one of everything a Run can
+# (`just test api`).
 ui_repo=verify-ui
 echo "==> seeding $verify_org/$ui_repo (the browser cases)"
 REPO_OWNER="$verify_org" ensure_repo "$ui_repo" true
@@ -445,6 +446,26 @@ steps:
     security:
       run_as_user: 1000
     command: ["sh", "-c", "test -s notes/release.md"]
+YAML
+)"
+REPO_OWNER="$verify_org" put_file "$ui_repo" ".scarab/report.yaml" "$(cat <<'YAML'
+on:
+  manual: {}
+steps:
+  - id: make
+    image: busybox:1.36
+    security:
+      run_as_user: 65532
+    command:
+      - sh
+      - -ec
+      - |
+        echo "a line of the log"
+        echo "a file of the workspace" > /workspace/out.txt
+        printf '"1.2.3"' > /scarab/results/version.json
+        mkdir -p /scarab/artifacts
+        echo "an artifact" > /scarab/artifacts/report.txt
+    artifacts: ["*.txt"]
 YAML
 )"
 libs_commit="$(cat "$state/libs/$owner.commit")"

@@ -222,6 +222,9 @@ pub enum MemberGroupError {
     InUse(Vec<GroupUse>),
     #[error("a group may have at most {MAX_GROUP_MEMBERS} members")]
     TooManyMembers,
+    /// Nobody here has this Principal id.
+    #[error("`{0}` is not a Scarab user")]
+    UnknownPerson(String),
     /// The Helm chart names an approver by this name, in these Environments:
     /// the write would let the group's members approve there, and nobody
     /// confirmed that (ADR-0101 §4).

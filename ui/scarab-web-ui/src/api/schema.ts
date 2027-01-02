@@ -4976,7 +4976,7 @@ export interface components {
              *     `{input, path}`: the Run's file input and where the Step finds it. For
              *     a secret, the name of the Run's secret input.
              */
-            bound: Record<string, never>;
+            bound: unknown;
             /**
              * @description `literal` (a value known at compile: the caller's literal or the
              *     input's default), `template` (the caller's `${{ … }}`, rendered at
@@ -6954,7 +6954,7 @@ export interface components {
             /** @description `string`, `boolean` or `number`. */
             type: string;
             /** @description The value the plugin released the gate with; absent until then. */
-            value?: Record<string, never> | null;
+            value?: unknown;
         };
         /** @description The plugin a plugin gate waits on. */
         GatePluginDto: {
@@ -11603,7 +11603,7 @@ export interface components {
              *     this step's Pod, reachable at `localhost:<port>`, with an optional
              *     readiness probe gating the step's main container start.
              */
-            services?: Record<string, never>;
+            services?: Record<string, never>[];
             /**
              * Format: int32
              * @description Per-step execution deadline in seconds. Absent = the global
@@ -11644,7 +11644,7 @@ export interface components {
         StepResultDto: {
             name: string;
             type_name: string;
-            value: Record<string, never>;
+            value: unknown;
         };
         /**
          * @description One of a step's co-located **sidecar services** — a throwaway
@@ -11915,7 +11915,7 @@ export interface components {
              * @description The operation's response body (JSON, or a string), returned once
              *     and never stored — a minted token's plaintext shows only here.
              */
-            result_body: Record<string, never>;
+            result_body: unknown;
             /**
              * Format: int32
              * @description The operation's HTTP status.
@@ -12287,7 +12287,7 @@ export interface components {
                 "application/json": components["schemas"]["CodedError"];
             };
         };
-        /** @description the path, the query or the body cannot be read */
+        /** @description the path, the query or the body cannot be read, or holds the NUL character */
         Unreadable: {
             headers: {
                 [name: string]: unknown;
@@ -12296,6 +12296,13 @@ export interface components {
                 "text/plain": string;
                 "application/json": components["schemas"]["CodedError"];
             };
+        };
+        /** @description the URL is longer than the server reads: about 64 KiB, and less behind some proxies. No body */
+        UrlTooLong: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
         };
     };
     parameters: never;
@@ -12321,6 +12328,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
             /** @description the OAuth authorization server is off */
             404: {
                 headers: {
@@ -12331,6 +12339,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     protected_resource_metadata: {
@@ -12367,6 +12376,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     address_protected_resource_metadata: {
@@ -12401,6 +12411,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     healthz: {
@@ -12419,6 +12430,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     livez: {
@@ -12437,6 +12450,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
+            414: components["responses"]["UrlTooLong"];
             /** @description this replica's scheduler driver has made no progress for its stalled-after limit (default 90 seconds) */
             503: {
                 headers: {
@@ -12465,6 +12480,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
+            /** @description the metrics have a port of their own */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     token: {
@@ -12502,6 +12529,7 @@ export interface operations {
                 content?: never;
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             /** @description the body is not sent as a form */
             415: {
                 headers: {
@@ -12541,6 +12569,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
+            414: components["responses"]["UrlTooLong"];
             /** @description a dependency is unreachable */
             503: {
                 headers: {
@@ -12570,6 +12600,7 @@ export interface operations {
                     "application/json": components["schemas"]["AboutDto"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -12580,6 +12611,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     access_review: {
@@ -12654,6 +12686,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the security event log is unavailable, so the review was not answered; or other reviews are being read, and `Retry-After` says when to ask again */
             503: {
                 headers: {
@@ -12739,6 +12772,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -12801,11 +12835,17 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     oauth_callback: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description what the login provider gave */
+                code?: string;
+                /** @description what the login was started with */
+                state?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12819,6 +12859,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
             /** @description state mismatch or bad code */
             401: {
                 headers: {
@@ -12828,6 +12869,17 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            /** @description login not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     oauth_login_redirect: {
@@ -12871,6 +12923,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     login: {
@@ -12925,6 +12978,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -12954,6 +13008,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
+            /** @description login not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     auth_providers: {
@@ -12973,6 +13039,8 @@ export interface operations {
                     "application/json": components["schemas"]["AuthProviderDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     sign_in_page: {
@@ -12992,6 +13060,8 @@ export interface operations {
                     "application/json": components["schemas"]["SignInPageDto"];
                 };
             };
+            400: components["responses"]["Unreadable"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     cloud_identity_trust: {
@@ -13011,6 +13081,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityTrustDto"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -13031,6 +13102,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_connections: {
@@ -13075,6 +13147,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_connection: {
@@ -13140,6 +13213,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13207,6 +13281,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -13261,6 +13336,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description this forge adapter cannot enumerate repos */
             501: {
                 headers: {
@@ -13338,6 +13414,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13412,6 +13489,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     assign_connection_org: {
@@ -13480,6 +13558,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13535,6 +13614,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     bind_repo: {
@@ -13603,6 +13683,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13661,6 +13742,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -13728,6 +13810,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     resync_connection: {
@@ -13782,6 +13865,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -13821,6 +13905,7 @@ export interface operations {
                     "application/json": components["schemas"]["GithubAppDto"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             /** @description requires Administer on an org */
             403: {
@@ -13832,6 +13917,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_failed_gates: {
@@ -13884,6 +13970,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_waiting_gates: {
@@ -13931,6 +14018,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     me: {
@@ -13950,6 +14038,7 @@ export interface operations {
                     "application/json": components["schemas"]["MeResponse"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -13960,6 +14049,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_connected_apps: {
@@ -13978,6 +14068,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -13998,6 +14089,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     revoke_connected_app: {
@@ -14032,6 +14124,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     begin_link_identity: {
@@ -14067,7 +14160,18 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            /** @description login not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -14123,6 +14227,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     confirm_identity_merge: {
@@ -14182,6 +14287,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -14199,7 +14305,10 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description the provider of the account */
+                provider: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -14211,6 +14320,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
             403: {
@@ -14233,6 +14343,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -14299,6 +14410,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -14367,6 +14479,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -14431,6 +14544,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -14460,6 +14574,7 @@ export interface operations {
                     "application/json": components["schemas"]["MeSecurityResponse"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -14470,6 +14585,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     my_security_events: {
@@ -14533,6 +14649,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     end_my_other_sessions: {
@@ -14552,6 +14669,7 @@ export interface operations {
                     "application/json": components["schemas"]["SessionsEndedDto"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -14581,6 +14699,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the sessions could not be read or written; none was ended */
             503: {
                 headers: {
@@ -14646,6 +14765,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -14708,6 +14828,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_own_api_tokens: {
@@ -14727,6 +14848,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiTokenDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -14747,6 +14869,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     mint_own_api_token: {
@@ -14824,6 +14947,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -14878,6 +15002,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     describe_authorization_request: {
@@ -14932,6 +15057,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -15017,6 +15143,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -15054,7 +15181,10 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -15067,6 +15197,7 @@ export interface operations {
                     "application/json": components["schemas"]["BindingDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             /** @description not an org admin */
             403: {
@@ -15079,13 +15210,17 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_binding: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
             cookie?: never;
         };
         requestBody: {
@@ -15134,6 +15269,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -15149,9 +15285,17 @@ export interface operations {
     };
     delete_binding: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The person: a handle (`github:alice`) or a Principal id. */
+                subject: string;
+                /** @description The repository the role is in, when it is not the org's. */
+                project?: string;
+            };
             header?: never;
-            path?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -15163,6 +15307,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             /** @description `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. Or the caller's role is insufficient. */
             403: {
@@ -15185,6 +15330,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -15250,6 +15396,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_cloud_identity: {
@@ -15319,6 +15466,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -15370,6 +15518,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_cloud_identity: {
@@ -15416,6 +15565,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     update_cloud_identity: {
@@ -15500,6 +15650,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -15556,6 +15707,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -15610,6 +15762,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     check_moves: {
@@ -15679,6 +15832,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -15739,6 +15893,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -15819,6 +15974,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -15866,6 +16022,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     repair_diagnosis: {
@@ -15936,6 +16093,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -15991,6 +16149,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_org_environment: {
@@ -16039,6 +16198,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_org_environment: {
@@ -16126,6 +16286,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -16189,6 +16350,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -16260,6 +16422,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -16341,6 +16504,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -16398,6 +16562,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_environment_eligibility: {
@@ -16483,6 +16648,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -16540,6 +16706,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     grant_environment_maintainer: {
@@ -16610,6 +16777,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -16668,6 +16836,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_environment_projects: {
@@ -16714,6 +16883,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_environment_project_overlay: {
@@ -16764,6 +16934,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_environment_project_overlay: {
@@ -16853,6 +17024,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -16933,6 +17105,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -16993,6 +17166,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_environment_project_privilege_grant: {
@@ -17082,6 +17256,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -17140,6 +17315,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_environment_protection: {
@@ -17186,6 +17362,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_environment_protection: {
@@ -17271,6 +17448,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a maintainer sent no `If-Match` with the `ETag` they read */
             428: {
@@ -17346,6 +17524,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     add_forge_group: {
@@ -17414,6 +17593,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description you had Scarab ask the forge about teams too often */
             429: {
@@ -17482,6 +17662,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description you had Scarab ask the forge about teams too often */
             429: {
                 headers: {
@@ -17563,6 +17744,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_github_apps: {
@@ -17607,6 +17789,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     register_github_app: {
@@ -17675,6 +17858,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -17751,6 +17935,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -17820,6 +18005,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -17893,6 +18079,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -17967,6 +18154,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -18031,6 +18219,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_group: {
@@ -18099,6 +18288,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -18170,6 +18360,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -18236,6 +18427,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     add_group_members: {
@@ -18306,6 +18498,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -18364,6 +18557,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_libraries: {
@@ -18408,6 +18602,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     fetch_library: {
@@ -18466,6 +18661,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -18535,6 +18731,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -18603,6 +18800,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     install_library: {
@@ -18671,6 +18869,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -18728,6 +18927,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     remove_library: {
@@ -18773,6 +18973,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     trust_library_source: {
@@ -18841,6 +19042,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -18913,6 +19115,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     yank_library: {
@@ -18971,6 +19174,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -19018,6 +19222,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -19074,6 +19279,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_members: {
@@ -19118,6 +19324,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_member: {
@@ -19164,6 +19371,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     reset_member_passkeys: {
@@ -19210,6 +19418,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -19263,6 +19472,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_client_metadata_host: {
@@ -19317,6 +19527,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -19372,6 +19583,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_loopback_redirects: {
@@ -19416,6 +19628,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_loopback_redirects: {
@@ -19484,6 +19697,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -19539,6 +19753,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     set_plugin_address: {
@@ -19609,6 +19824,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -19681,6 +19897,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -19750,6 +19967,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -19797,6 +20015,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     plugin_endpoint: {
@@ -19867,6 +20086,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description not `application/json`, or a `Content-Encoding` */
             415: {
                 headers: {
@@ -19950,6 +20170,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     install_plugin: {
@@ -20018,6 +20239,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -20075,6 +20297,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     uninstall_plugin: {
@@ -20121,6 +20344,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     plugin_broker_journal: {
@@ -20198,6 +20422,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_plugin_connections: {
@@ -20244,6 +20469,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_plugin_connection: {
@@ -20316,6 +20542,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -20393,6 +20620,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     enable_plugin: {
@@ -20439,6 +20667,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -20505,6 +20734,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_plugin_links: {
@@ -20551,6 +20781,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_plugin_link: {
@@ -20623,6 +20854,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -20681,6 +20913,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_plugin_link_connection: {
@@ -20755,6 +20988,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -20815,6 +21049,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_plugin_open_waits: {
@@ -20861,6 +21096,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_plugin_slot_connection: {
@@ -20935,6 +21171,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -21014,6 +21251,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     resume_plugin_connection: {
@@ -21064,6 +21302,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -21124,6 +21363,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_plugin_storage: {
@@ -21194,6 +21434,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -21261,6 +21502,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     upgrade_plugin: {
@@ -21331,6 +21573,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -21412,6 +21655,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -21457,6 +21701,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_org_policy: {
@@ -21525,6 +21770,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -21585,6 +21831,7 @@ export interface operations {
             };
             404: components["responses"]["NotHere"];
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -21644,6 +21891,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -21691,6 +21939,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     update_org_policy: {
@@ -21761,6 +22010,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -21844,6 +22094,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -21900,6 +22151,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_org_policy_decisions: {
@@ -21967,6 +22219,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     org_policy_decision_counts: {
@@ -22014,6 +22267,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     policy_test: {
@@ -22072,6 +22326,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -22131,6 +22386,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -22141,7 +22397,10 @@ export interface operations {
                 q: string;
             };
             header?: never;
-            path?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -22167,6 +22426,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_org_project_policies: {
@@ -22211,6 +22471,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_project_policies: {
@@ -22257,6 +22518,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_project_policy: {
@@ -22327,6 +22589,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -22386,6 +22649,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     update_project_policy: {
@@ -22458,6 +22722,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -22543,6 +22808,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -22601,6 +22867,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     org_repos: {
@@ -22654,6 +22921,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     repository_differences: {
@@ -22743,6 +23011,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description a CSV: a part of the list could not be read, or the security event log is unavailable */
             503: {
                 headers: {
@@ -22830,6 +23099,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the org's hourly or daily limit is reached; `retry_at` (and `Retry-After`) say when both allow the next check */
             429: {
@@ -22886,6 +23156,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_orphaned_secrets: {
@@ -22930,6 +23201,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     org_security_events: {
@@ -22999,6 +23271,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_fork_run_approval: {
@@ -23051,6 +23324,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_fork_run_approval: {
@@ -23119,6 +23393,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -23182,6 +23457,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_leak_check_limits: {
@@ -23250,6 +23526,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -23304,6 +23581,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_service_accounts: {
@@ -23348,6 +23626,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_service_account: {
@@ -23416,6 +23695,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -23472,6 +23752,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_service_account_contact: {
@@ -23532,6 +23813,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -23579,6 +23861,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     enable_service_account: {
@@ -23635,6 +23918,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -23715,6 +23999,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -23774,6 +24059,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     mint_service_account_token: {
@@ -23844,6 +24130,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -23914,6 +24201,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     mint_api_token: {
@@ -23994,6 +24282,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -24050,6 +24339,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_visitors: {
@@ -24094,6 +24384,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     plugin_frame: {
@@ -24163,6 +24454,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the client address, the frame or the installation is at its request limit */
             429: {
                 headers: {
@@ -24218,6 +24510,7 @@ export interface operations {
             };
             400: components["responses"]["Unreadable"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     addressed_plugin_endpoint: {
@@ -24286,6 +24579,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description not `application/json`, or a `Content-Encoding` */
             415: {
                 headers: {
@@ -24344,6 +24638,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyCheckpointDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -24354,6 +24649,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     person_access: {
@@ -24415,6 +24711,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     remove_person: {
@@ -24487,6 +24784,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -24577,6 +24875,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -24668,6 +24967,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -24707,6 +25007,7 @@ export interface operations {
                     "application/json": components["schemas"]["RemovedPersonDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             /** @description not signed in */
             401: {
                 headers: {
@@ -24736,6 +25037,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_projects: {
@@ -24755,15 +25057,22 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectDto"][];
                 };
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     import_bindings: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description repo owner */
+                org: string;
+                /** @description repo name */
+                repo: string;
+            };
             cookie?: never;
         };
         requestBody: {
@@ -24804,6 +25113,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -24899,6 +25209,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created */
             429: {
@@ -24948,6 +25259,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_environment: {
@@ -24987,6 +25299,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_environment: {
@@ -25019,6 +25332,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     delete_environment: {
@@ -25051,6 +25365,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_pipelines: {
@@ -25083,6 +25398,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     recent_runs: {
@@ -25114,6 +25430,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     pipeline_interface: {
@@ -25166,6 +25483,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_refs: {
@@ -25198,6 +25516,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_refused_runs: {
@@ -25229,6 +25548,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_repo_runs: {
@@ -25273,6 +25593,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_schedules: {
@@ -25301,13 +25622,19 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     secret_matrix: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description repo owner */
+                org: string;
+                /** @description repo name */
+                repo: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -25320,16 +25647,23 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMatrix"];
                 };
             };
+            400: components["responses"]["Unreadable"];
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     silence_secret_cell: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description repo owner */
+                org: string;
+                /** @description repo name */
+                repo: string;
+            };
             cookie?: never;
         };
         requestBody: {
@@ -25359,6 +25693,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -25371,7 +25706,12 @@ export interface operations {
                 environment?: string;
             };
             header?: never;
-            path?: never;
+            path: {
+                /** @description repo owner */
+                org: string;
+                /** @description repo name */
+                repo: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -25396,6 +25736,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     upload: {
@@ -25500,6 +25841,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the caller has as many uploads in progress on this server as allowed: then with `Retry-After`; or as many unclaimed Uploads, or bytes in them, as allowed: no `Retry-After`, since waiting does not clear it */
             429: {
                 headers: {
@@ -25556,6 +25898,7 @@ export interface operations {
             };
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     create_run: {
@@ -25615,6 +25958,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description with an `Idempotency-Key`: JSON `{code: "idempotency_unavailable", message}` when the server cannot keep a key to one run now, because an index of its database is missing. No run is created */
             503: {
@@ -25661,6 +26005,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_artifacts: {
@@ -25706,6 +26051,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     download_artifact: {
@@ -25755,6 +26101,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
             429: {
                 headers: {
@@ -25828,6 +26175,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_events: {
@@ -25853,6 +26201,7 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_file_deletions: {
@@ -25905,6 +26254,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     delete_run_files: {
@@ -25982,6 +26332,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -26055,6 +26406,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     approve_gate: {
@@ -26126,6 +26478,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the caller had Scarab ask the forge about teams too often; `Retry-After` says when to try again */
             429: {
@@ -26207,6 +26560,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     reject_gate: {
@@ -26267,6 +26621,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -26337,6 +26692,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -26373,6 +26729,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_run_manifest: {
@@ -26408,6 +26765,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     download_file_input: {
@@ -26465,6 +26823,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After` */
             429: {
                 headers: {
@@ -26551,6 +26910,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`) */
             429: {
@@ -26616,6 +26976,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_services: {
@@ -26651,6 +27012,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_service_logs: {
@@ -26713,6 +27075,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_service_logs_raw: {
@@ -26775,6 +27138,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     pin_run_snapshots: {
@@ -26821,6 +27185,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     unpin_run_snapshots: {
@@ -26866,6 +27231,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -26921,6 +27287,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_attempt_consumed: {
@@ -26960,6 +27327,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     debug_pod_step: {
@@ -27006,6 +27374,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_step_logs: {
@@ -27070,6 +27439,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_step_logs_raw: {
@@ -27134,6 +27504,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_step_origin: {
@@ -27171,6 +27542,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     rerun_step: {
@@ -27241,6 +27613,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     rerun_plan: {
@@ -27288,6 +27661,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_step_results: {
@@ -27327,6 +27701,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     ingest_step_results: {
@@ -27396,6 +27771,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
         };
     };
@@ -27467,6 +27843,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     list_workspace: {
@@ -27519,6 +27896,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the workspace store could not be read now */
             503: {
                 headers: {
@@ -27580,6 +27958,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
             429: {
                 headers: {
@@ -27639,6 +28018,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     put_secret: {
@@ -27703,6 +28083,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -27763,6 +28144,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -27838,6 +28220,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     sign_ins: {
@@ -27895,6 +28278,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     get_request: {
@@ -27938,6 +28322,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     confirm_request: {
@@ -28017,6 +28402,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description a field of the body is missing, or has the wrong type */
             422: {
@@ -28112,6 +28498,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            414: components["responses"]["UrlTooLong"];
         };
     };
     forgejo_webhook: {
@@ -28175,6 +28562,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {
@@ -28253,6 +28641,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {
@@ -28327,6 +28716,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
+            414: components["responses"]["UrlTooLong"];
             415: components["responses"]["NotJson"];
             /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
             502: {

@@ -169,6 +169,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A NUL character in a request answers 400, and no longer 500.** Postgres cannot store it, so a name, a note or a search with one failed on
+  the database. The path, the query and the body of every API call are checked now, a plugin's calls for a person included, and before a passkey
+  is asked for. The path and the query are checked before the sign-in, so such a call without a credential gets a 400 and no 401. The value of a secret
+  with one is refused too: encode it, for example as base64. The bodies of file uploads, webhooks, step results, leak checks and calls to a plugin's endpoint
+  are taken as before.
+- **A NUL in a file Scarab reads is refused with its line.** YAML writes it as `"\0"` in double quotes. A pipeline file with one failed its dispatch or its
+  webhook delivery with a 500. Now that file is refused like any other that does not compile, and the other pipelines run. It is so for libraries, plugin manifests,
+  Policies and the server's own YAML too. An installed library with one anywhere no longer compiles, even in a Step nobody used. `'\0'` in single quotes, as in `tr '\0' ' '`, is no NUL. In what a forge sends, such as an author's name, the character is dropped.
+- **On a server without login, adding somebody who does not exist to a group** answers 400 and names them. It was a 500.
+- **`openapi.json` was wrong about these**, and a client generated from it can need a change:
+  - A step's result, a plugin gate's output, an input bound to a library's step and the answer of a confirmed request can be any JSON value.
+    They were documented as objects.
+  - `services` of a step in `POST /v1/runs` is a list.
+  - Nine operations did not declare the names in their path, among them an org's role bindings and a repository's secret matrix.
+  - The OAuth callback, sign-out and linking an account answer 404 when login is not configured. Any operation can answer 400 to a NUL in the URL,
+    and 414 to a URL over about 64 KiB. `/metrics` answers 404 when it has a port of its own.
 - **A forge that does not answer no longer holds up Runs.** The scheduler posted commit statuses itself, one after the other. When
   a firewall dropped the packets to the forge, each post waited 10 seconds for a connection, and no Step started meanwhile, also in
   repositories on another forge. Statuses are now posted beside the scheduler. A forge connection that does not answer one post gets
@@ -181,6 +197,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Tests
 
+- **`just test api` tests the API from `openapi.json`.** It calls every operation without a good credential, and as a Reader
+  who lacks the role, then sends requests that Schemathesis makes from the document, as nobody, a Reader and an Admin, and without login. CI runs it weekly. Each operation has a line in
+  `deploy/kind/api-test/operations.txt`, and a new one without a line fails `just test`.
 - **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
   release. It checks that the Runs, secrets and settings are there and that the Runs go on, and that the checks of the guide fail with
   another master key and with a missing file.

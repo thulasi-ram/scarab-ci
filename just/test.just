@@ -123,6 +123,21 @@ e2e filter="":
 chaos what="all" seed="1":
     bash deploy/kind/chaos.sh "{{what}}" "{{seed}}"
 
+# The API against openapi.json on the kind release: switch it to its api mode
+# (database `scarab_api` and bucket `scarab-api`, both emptied first), fill it,
+# cut the server and the test off from every address outside the cluster and
+# prove that, call every operation without a good credential and as a Reader who
+# lacks the role, and run Schemathesis as nobody, a Reader, an Admin and without
+# login. The report lands in target/api-test, and only when no credential is in
+# it. Exit 0 no new failure, 1 a finding, 2 the API was not tested, or not all of
+# it. The same seed sends the same requests, apart from the ids of the data. At
+# the end the server stays in api mode, cut off: `just stack up` goes back to
+# dev. See deploy/kind/api-test.sh and deploy/kind/README.md.
+# Usage: `just test api` | `just test api 7` | `SCARAB_API_RECORD=1 just test api`.
+[doc('The API against openapi.json, with Schemathesis; optional seed')]
+api seed="1":
+    bash deploy/kind/api-test.sh "{{seed}}"
+
 # Re-record the Forgejo compare answers the changed-paths tests of
 # crates/scarab-forge-forgejo read (ADR-0081): builds a fast-forward merge, a
 # forced push and a `git pull` merge pushed back in the repo

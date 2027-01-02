@@ -1,0 +1,304 @@
+# What `just test api` does with each operation of openapi.json. Every operation
+# has one line here (crates/scarab-server/tests/server/api/openapi.rs).
+#
+#   <operationId> <class>[,<mark>...]   # why, where it is not `all`
+#
+# The class says which requests it gets:
+#   all    Schemathesis, as every caller
+#   last   Schemathesis, in the last run alone, with no login: it takes access
+#          or data away that the other runs need
+#   sweep  none from Schemathesis
+# Whatever the class, the sweep (run.py) calls an operation that needs a
+# credential with none and with three bad ones, and wants 401. It calls one that
+# changes something as the Reader too, and wants 403, or 401 where the
+# operation takes no token of a person at all.
+#
+# Marks:
+#   public  the document asks for no credential. Exactly the operations without
+#           `security` have it, so a new one is a decision somebody wrote here.
+#   admin   a GET for admins: the sweep wants 403 for the Reader
+#   owner   a GET for an owner of the install who is signed in: 403 for every
+#           token
+#   own     a Reader may get a 2xx although it is no GET
+#   must    answers 2xx, or the run fails: a run that only ever gets 404 tests
+#           nothing. A GET has to, as each caller who may read it; another one,
+#           in the run with no login
+#   404     answers 404 to everybody here, before it asks who calls: the feature
+#   410     is off, or the operation is retired. Right in place of 401 and 403
+
+authorization_server_metadata all,public
+protected_resource_metadata all,public
+address_protected_resource_metadata all,public
+healthz all,must,public
+livez all,must,public
+metrics all,404,public   # on a port of its own
+readyz all,must,public
+about all,must
+access_review all,admin
+oauth_callback all,public
+oauth_login_redirect all,public
+auth_providers all,must,public
+sign_in_page all,must,public
+cloud_identity_trust all
+list_connections all,must,admin
+available_repos all,admin
+connection_installation all,admin
+connection_preflight all,admin
+github_app_info all,admin
+list_failed_gates all
+list_waiting_gates all,must
+me all,must
+list_connected_apps all,404   # off in api mode
+begin_link_identity all,own   # a change of the caller's own account, or of their own request
+identity_merge all
+passkey_registration all,own   # a change of the caller's own account, or of their own request
+passkey_registration_options all,own   # a change of the caller's own account, or of their own request
+me_security all
+my_security_events all
+step_up_confirm all,own   # a change of the caller's own account, or of their own request
+step_up_options all,own   # a change of the caller's own account, or of their own request
+list_own_api_tokens all,must
+describe_authorization_request all,own,404   # a change of the caller's own account, or of their own request; off in api mode
+consent all,own,404   # a change of the caller's own account, or of their own request; off in api mode
+list_bindings all,must,admin
+list_cloud_identities all,admin
+create_cloud_identity all
+list_cloud_identity_plugins all,admin
+get_cloud_identity all,must,admin
+update_cloud_identity all
+list_diagnoses all,admin
+check_moves all,own   # changes nothing
+check_move all,own   # changes nothing
+get_diagnosis all,admin
+list_org_environments all,must
+get_org_environment all,must
+put_org_environment all,must
+confirm_environment_approver all
+duplicate_org_environment all
+get_environment_eligibility all
+put_environment_eligibility all
+list_environment_maintainers all,admin
+grant_environment_maintainer all
+list_environment_projects all
+get_environment_project_overlay all
+put_environment_project_overlay all
+get_environment_project_privilege_grant all
+put_environment_project_privilege_grant all
+get_environment_protection all,must
+put_environment_protection all
+list_forge_groups all
+add_forge_group all
+list_forge_teams all,admin
+list_pending_gates all
+list_github_apps all
+list_groups all,must
+create_group all,must
+rename_group all
+add_group_members all
+list_libraries all,must
+choose_library_identity all
+get_library_installation all,must
+trust_library_source all
+get_yank_impact all,must,admin
+list_members all,must,admin
+get_member all,must,admin
+list_client_metadata_hosts all,404   # off in api mode
+put_client_metadata_host all,404   # off in api mode
+get_loopback_redirects all,404   # off in api mode
+put_loopback_redirects all,404   # off in api mode
+list_plugin_addresses all,admin
+set_plugin_address all
+get_plugin_by_id all,admin
+list_plugins all,admin
+get_plugin all,admin
+plugin_broker_journal all,admin
+list_plugin_connections all,admin
+put_plugin_connection all
+enable_plugin all
+list_plugin_links all,admin
+put_plugin_link all
+put_plugin_link_connection all
+list_plugin_open_waits all,admin
+put_plugin_slot_connection all
+resume_plugin_connection all
+suspend_plugin_connection all
+put_plugin_storage all
+list_org_policies all,must
+create_org_policy all
+check_org_policy all,own   # changes nothing
+plan_org_policy_import all,own   # changes nothing
+get_org_policy all,must
+update_org_policy all
+list_org_policy_versions all
+list_org_policy_decisions all
+org_policy_decision_counts all
+policy_test all,own   # changes nothing
+policy_test_replay all,own   # changes nothing
+search_principals all,admin
+list_org_project_policies all
+list_project_policies all,must
+create_project_policy all
+get_project_policy all,must
+update_project_policy all
+list_project_policy_versions all,must
+org_repos all,must
+repository_differences all
+org_secret_match all
+org_secret_matrix all,admin
+list_orphaned_secrets all,admin
+org_security_events all,must,admin
+get_fork_run_approval all
+put_fork_run_approval all
+get_leak_check_limits all
+put_leak_check_limits all
+org_security_summary all,admin
+list_service_accounts all,must,admin
+create_service_account all
+put_service_account_contact all
+enable_service_account all
+give_service_account_role all
+list_api_tokens all,must,admin
+list_visitors all,admin
+list_policy_checkpoints all
+person_access all,owner
+removed_people all,owner
+list_projects all,must
+dispatch all,must
+list_environments all,must
+get_environment all,must
+put_environment all,410   # retired: 410 to everybody
+list_pipelines all,must
+recent_runs all,must
+pipeline_interface all,must
+list_refs all,must
+list_refused_runs all
+list_repo_runs all,must
+list_schedules all,must
+secret_matrix all,admin
+silence_secret_cell all
+upload all
+list_runs all,must
+create_run all
+get_run all,must
+list_artifacts all,must
+download_artifact all,must
+approve_gate all,must
+ask_anyway all
+release_gate_external all
+get_run_manifest all,must
+download_file_input all
+list_run_policy_decisions all
+get_services all
+get_service_logs_raw all
+pin_run_snapshots all
+get_attempt_consumed all
+get_step_logs_raw all,must
+get_step_origin all,must
+rerun_plan all,must
+list_file_deletions all,must
+preview_file_deletion all,admin
+get_step_results all,must
+list_workspace all,must
+get_workspace_file all,must
+list_secrets all,must,admin
+put_secret all,must
+security_events all,must,owner
+sign_ins all,owner
+get_request all
+confirm_request all,own   # a change of the caller's own account, or of their own request
+request_options all,own   # a change of the caller's own account, or of their own request
+
+reject_gate last,must   # ends the wait that approve_gate has to approve
+rerun_step last   # runs the seed's Run again, and its files are then not there
+delete_run_files last   # closes the files of a Run of the seed for good
+retry_step last   # runs the seed's Run again, and its files are then not there
+put_all_orgs_role last   # changes who has access
+delete_all_orgs_role last   # changes who has access
+logout last,public,own   # ends the access of the caller
+revoke_connected_app last,own,404   # ends the access of the caller; off in api mode
+confirm_identity_merge last,own   # ends the access of the caller
+unlink_identity last,own   # ends the access of the caller
+remove_passkey last,own   # ends the access of the caller
+end_my_other_sessions last,own   # ends the access of the caller
+revoke_own_api_token last,own   # ends the access of the caller
+put_binding last   # changes who has access
+delete_binding last   # changes who has access
+delete_cloud_identity last   # takes away something the seed made, or that an earlier request did
+delete_org_environment last   # takes away something the seed made, or that an earlier request did
+revoke_environment_maintainer last   # changes who has access
+delete_environment_project_overlay last   # takes away something the seed made, or that an earlier request did
+delete_environment_project_privilege_grant last   # takes away something the seed made, or that an earlier request did
+delete_group last,must   # takes away something the seed made, or that an earlier request did
+remove_group_member last   # changes who has access
+clear_library_identity last   # takes away something the seed made, or that an earlier request did
+remove_library last   # takes away something the seed made, or that an earlier request did
+untrust_library_source last   # takes away something the seed made, or that an earlier request did
+yank_library last   # takes away something the seed made, or that an earlier request did
+unyank_library last   # takes away something the seed made, or that an earlier request did
+reset_member_passkeys last   # changes who has access
+delete_client_metadata_host last,404   # takes away something the seed made, or that an earlier request did; off in api mode
+stop_plugin_address last   # takes away something the seed made, or that an earlier request did
+uninstall_plugin last   # takes away something the seed made, or that an earlier request did
+delete_plugin_connection last   # takes away something the seed made, or that an earlier request did
+kill_plugin last   # takes away something the seed made, or that an earlier request did
+delete_plugin_link last   # takes away something the seed made, or that an earlier request did
+delete_plugin_link_connection last   # takes away something the seed made, or that an earlier request did
+delete_plugin_slot_connection last   # takes away something the seed made, or that an earlier request did
+delete_plugin_storage last   # takes away something the seed made, or that an earlier request did
+delete_org_policy last   # takes away something the seed made, or that an earlier request did
+delete_project_policy last   # takes away something the seed made, or that an earlier request did
+delete_service_account last   # changes who has access
+disable_service_account last   # changes who has access
+remove_service_account_role last   # changes who has access
+revoke_api_token last   # changes who has access
+remove_person last   # changes who has access
+restore_person last   # changes who has access
+end_sessions_of_person last   # changes who has access
+delete_environment last,410   # retired: 410 to everybody
+unsilence_secret_cell last   # takes away something the seed made, or that an earlier request did
+cancel_run last   # takes away something the seed made, or that an earlier request did
+unpin_run_snapshots last   # takes away something the seed made, or that an earlier request did
+delete_secret last,must   # takes away something the seed made, or that an earlier request did
+
+login sweep,public   # answers a session in its body
+token sweep,public   # answers a credential in its body; an app signs in with its own
+create_connection sweep   # calls a forge or a source, or changes the connection the seed has
+delete_connection sweep   # calls a forge or a source, or changes the connection the seed has
+set_connection_github_app sweep   # calls a forge or a source, or changes the connection the seed has
+assign_connection_org sweep   # calls a forge or a source, or changes the connection the seed has
+bind_repo sweep   # calls a forge or a source, or changes the connection the seed has
+unbind_repo sweep   # calls a forge or a source, or changes the connection the seed has
+register_repo_webhook sweep   # calls a forge or a source, or changes the connection the seed has
+resync_connection sweep   # calls a forge or a source, or changes the connection the seed has
+mint_own_api_token sweep,own   # answers a credential in its body; a person mints for themselves
+repair_moves sweep   # calls a forge or a source, or changes the connection the seed has
+repair_diagnosis sweep   # calls a forge or a source, or changes the connection the seed has
+register_github_app sweep   # calls a forge or a source, or changes the connection the seed has
+delete_github_app sweep   # calls a forge or a source, or changes the connection the seed has
+replace_github_app_key sweep   # calls a forge or a source, or changes the connection the seed has
+sync_github_app sweep   # calls a forge or a source, or changes the connection the seed has
+rotate_github_app_webhook_secret sweep   # answers a credential in its body
+fetch_library sweep   # calls a forge or a source, or changes the connection the seed has
+install_library sweep   # calls a forge or a source, or changes the connection the seed has
+fetch_plugin_manifest sweep   # calls a forge or a source, or changes the connection the seed has
+plugin_endpoint sweep,404   # forwards to a plugin, and there is none here; off in api mode
+install_plugin sweep   # calls a forge or a source, or changes the connection the seed has
+upgrade_plugin sweep   # calls a forge or a source, or changes the connection the seed has
+fetch_plugin_upgrade sweep   # calls a forge or a source, or changes the connection the seed has
+mint_service_account_token sweep   # answers a credential in its body
+mint_api_token sweep   # answers a credential in its body
+plugin_frame sweep,public   # a page of a plugin: a frame has no credential of a person
+plugin_frame_preflight sweep,public   # a page of a plugin: a frame has no credential of a person
+addressed_plugin_endpoint sweep,404   # forwards to a plugin, and there is none here; off in api mode
+import_bindings sweep   # calls a forge or a source, or changes the connection the seed has
+get_events sweep   # streams until the Run ends
+get_logs sweep   # streams until the Run ends
+mint_plugin_frame sweep   # answers a credential in its body
+get_service_logs sweep   # streams until the Run ends
+attach_step sweep,admin   # a WebSocket
+debug_pod_step sweep,admin   # a WebSocket
+get_step_logs sweep   # streams until the Run ends
+ingest_step_results sweep   # a Step signs in with a token of its own
+forgejo_webhook sweep,public   # signed by the forge
+forgejo_connection_webhook sweep,public   # signed by the forge
+github_webhook sweep,public   # signed by the forge

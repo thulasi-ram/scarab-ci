@@ -66,7 +66,8 @@ async fn a_member_uploads_and_the_row_records_how_they_signed_in() {
         ),
         (
             Auth::Bearer(&cli.id),
-            b"\x00\x01binary\xff",
+            // A file is stored as sent, also one with a NUL or its JSON escape.
+            b"\x00\x01\\u0000binary\xff",
             SignedInVia::CliSession,
             None,
         ),

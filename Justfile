@@ -24,7 +24,7 @@ mod stack 'just/stack.just'
 
 # The test tiers, from the workspace suite to the live and fault tiers:
 # just/test.just.
-[doc('Test suites: Rust + UI by default; rust, ui, e2e, chaos, coverage')]
+[doc('Test suites: Rust + UI by default; rust, ui, e2e, chaos, api, coverage')]
 mod test 'just/test.just'
 
 # What CI checks besides the tests: just/check.just.

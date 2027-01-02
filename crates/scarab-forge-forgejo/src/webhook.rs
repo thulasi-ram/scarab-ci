@@ -41,7 +41,7 @@ pub fn sign_hex(secret: &[u8], body: &[u8]) -> String {
 /// `username` instead of `login`, and PR bodies always carry `number` at the
 /// top level too.
 pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
-    let p = &delivery.payload;
+    let p = &*scarab_forge::without_nul(&delivery.payload);
     let actor = actor_of(p);
     let actor_id = actor_id_of(p);
     match delivery.event.as_str() {
@@ -324,6 +324,26 @@ mod tests {
         assert_eq!(event.actor_id(), Some("583231"));
         let event = normalize(&delivery("push", push(json!({ "login": "octocat" })))).unwrap();
         assert_eq!(event.actor_id(), None);
+    }
+
+    /// Kills: a push whose author's name holds a NUL, which no try of the
+    /// delivery could store.
+    #[test]
+    fn a_nul_in_a_payload_is_dropped() {
+        let push = |sender: &str, message: &str| {
+            json!({
+                "ref": "refs/heads/main",
+                "after": "abc123",
+                "commits": [{ "author": { "name": sender } }],
+                "head_commit": { "message": message },
+                "repository": { "name": "app", "owner": { "username": "acme" } },
+                "sender": { "username": sender }
+            })
+        };
+        assert_eq!(
+            normalize(&delivery("push", push("pu\0sher", "a\0b"))).unwrap(),
+            normalize(&delivery("push", push("pusher", "ab"))).unwrap(),
+        );
     }
 
     #[test]
