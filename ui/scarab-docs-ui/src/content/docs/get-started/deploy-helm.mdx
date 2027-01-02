@@ -792,33 +792,19 @@ ended it.
 
 #### Ending everybody's sessions and tokens
 
-After you restored the database from a backup, a session or token that somebody ended since the backup works again. So does everything else
-that was taken away since, and this command ends only the sessions and tokens:
+After you restored the database from a backup, a session or token that somebody ended since the backup works again. This command ends all of them:
+sessions, people's API tokens, the tokens of service accounts, and connected apps.
 
-1. **Keep people out.** Leave the ingress closed, and the server's Service out of reach. From the moment a server starts on the restored database until the
-   command is done, it accepts what came back. Someone who was removed could use their old session and passkey to give a role to another
-   account.
-2. **Start one server.** If the backup is from before an upgrade, the server has to start once first: it brings the database up to date, which the
-   command never does.
-3. **Run the command** in the server's Pod. With `--dry-run` it prints how many it would end:
+It is one step of several. **People, roles, passkeys and secrets are as the backup had them, and the command does not change that.** Keep the hostname closed, and follow
+[End access that came back](/scarab-ci/get-started/backup-and-restore/#end-access-that-came-back), which has the steps in order.
 
-   ```sh
-   kubectl exec -n scarab deploy/scarab -c scarab-server -- \
-     scarab-server admin end-access --reason "amy: restored the backup of 1 March" --dry-run
-   ```
+```sh
+kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+  scarab-server admin end-access --reason "amy: restored the backup of 1 March" --dry-run
+```
 
-   Run it again without `--dry-run` to end them: sessions, people's API tokens, the tokens of service accounts, and connected apps.
-4. **Take away what else came back**, in the list below. For changes that need a passkey, open the ingress to yourself alone.
-5. **Read the install-wide [security log](#the-security-event-log)** from the restore up to now, `GET /v1/security/events` as an owner, and look for a change nobody can explain.
-6. **Let people in.** They sign in again, and whoever needs a token makes a new one.
-
-These are as the backup had them, and the command does not change them:
-
-- **Removed people.** They can sign in again, with the roles they had. [Remove them](/scarab-ci/usage/access-reviews/#remove-a-person) again.
-- **Roles that were taken away.** Compare an [access review](/scarab-ci/usage/access-reviews/#list-who-has-access) with the newest one you kept.
-- **Passkeys that were removed**, such as that of a lost laptop. Remove them again, or all of a person's with `scarab-server admin reset-passkeys`.
-- **Secrets that were rotated.** They have their old value. Enter the new one again. The same goes for webhook secrets and forge connections.
-- **Runs and plugins.** A Step that runs goes on with the credentials it was given.
+With `--dry-run` it prints how many it would end. Run it again without to end them. It never migrates the database: with a backup from before an upgrade, start the
+server once first. Runs and plugins go on, and so does a Step that runs, with the credentials it was given.
 
 If a server runs meanwhile, it refuses what ended from the next request on. An open log or debug shell closes within about 30 seconds. Sign-ins and new
 tokens wait while the command works, a few seconds at most. It looks twice, because the server may have let somebody in just before and store their

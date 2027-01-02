@@ -92,7 +92,8 @@ release.yml uses that version's section as the GitHub Release text. See
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
 - **End every session and token after a restore.** `scarab-server admin end-access --reason "…"`, run in the server's Pod, ends sessions, API tokens,
   service accounts' tokens and connected apps. `--dry-run` counts them first. It is recorded as `access.operator_ended`. It does not undo what else the
-  restore brought back, such as roles, passkeys and removed people. The page has the order of the steps.
+  restore brought back, such as roles, passkeys, secrets and removed people.
+  [End access that came back](https://thulasi-ram.github.io/scarab-ci/get-started/backup-and-restore/#end-access-that-came-back) has the steps in order.
   [Ending everybody's sessions and tokens](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens).
 - **An Environment can keep people from approving their own Runs.** Clear **Whoever started a run may approve it** on its page, or set
   `approval_gate.self_approval: refuse`, also in Helm. The approval of whoever started or reran the Run, or retried a rejected gate, then does not count, and a Run whose starter Scarab does not

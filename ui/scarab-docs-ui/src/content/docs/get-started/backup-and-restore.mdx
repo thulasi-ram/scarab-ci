@@ -57,11 +57,13 @@ Scarab on an older database would delete what the first one stored since.
 
    If something other than the chart's Ingress sends people here, such as a Gateway, close it too.
 
-6. **Look at the master key gauge**, before you do anything else. Keep the port-forward for the next steps.
+6. **Look at the master key gauge**, before you do anything else. Keep the first port-forward for the next steps. In 0.37 and older,
+   or with `metrics.port: ""`, `/metrics` is on port 8080.
 
    ```sh
    kubectl port-forward -n scarab svc/scarab 8080:80
-   curl -s http://localhost:8080/metrics | grep '^scarab_secrets_rows_under_nonactive_key'
+   kubectl port-forward -n scarab svc/scarab-metrics 9090    # in another terminal
+   curl -s http://localhost:9090/metrics | grep '^scarab_secrets_rows_under_nonactive_key'
    ```
 
    It must be 0. With another master key the server starts all the same and only logs a warning, and the gauge is above 0.
@@ -80,7 +82,7 @@ Scarab on an older database would delete what the first one stored since.
        deploy_environment, to_timestamp(created_at / 1000) AS started
      FROM runs WHERE status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered') ORDER BY created_at"
 
-   # SCARAB_TOKEN: an API token of role Writer or higher in the Run's org
+   # SCARAB_TOKEN: a new API token, from step 8, of role Writer or higher in the Run's org
    curl -X POST -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/runs/<id>/cancel
    ```
 
@@ -127,47 +129,54 @@ It ends with 1 when something is missing or damaged, and names it, with 2 when i
 ## End access that came back
 
 A token that was revoked after the dump works again. So does a session that was ended, until at most `scarab.sessions.maxHours` after its
-sign-in, 24 hours by default. A role that was taken away is back, and so is a person whose access was removed. Scarab has no command that ends every session
-and token at once.
+sign-in, 24 hours by default. A role that was taken away is back, and so are a person whose access was removed and a passkey that was removed. The
+server has accepted all of them since its start, so keep the hostname closed, as step 5 left it, until you are done here.
 
-First find what changed: compare `scarab access export --org <org>` with the newest access review you have. If you
-[send events](/scarab-ci/usage/sending-events/) to another system, look there for what was ended after the time of the dump.
+1. **Finish the checks that need `SCARAB_TOKEN`.** The next step ends that token too.
 
-**With an API token of an org's Admin**, over the port-forward:
+2. **End every session and token**, whoever has it:
 
-```sh
-curl -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/orgs/<org>/tokens
-curl -X DELETE -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/orgs/<org>/tokens/<id>
-```
-
-Revoke the tokens that were revoked since. When you cannot tell which, revoke all of them, your own last, and ask people to make new ones.
-
-**In a browser, with a passkey.** The next four need an owner of the server or an Admin of the org who signs in. A passkey works only under the address in
-`scarab.uiUrl`, or `scarab.publicUrl` without one, so the port-forward is not enough. Open the real hostname to yourself alone:
-
-1. Turn your Ingress on, for your own address only. For ingress-nginx:
-
-   ```yaml
-   ingress:
-     enabled: true
-     annotations:
-       nginx.ingress.kubernetes.io/whitelist-source-range: 203.0.113.7/32   # yours
+   ```sh
+   kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+     scarab-server admin end-access --reason "amy: restored the backup of 1 March" --dry-run
    ```
 
-2. If the DNS record does not point here yet, put the address of the ingress controller in the hosts file of your machine:
-   `198.51.100.20 scarab.example.com`.
-3. From another network, call it with `curl --resolve scarab.example.com:443:198.51.100.20 https://scarab.example.com/healthz`. It must answer 403. If
-   it answers 200, the controller does not see who calls; close it again and repair that first.
-4. Sign in at `https://scarab.example.com`. The login provider sends your browser back to the same address, and the server calls the provider itself.
+   That prints how many it would end. Run it again without `--dry-run`. People sign in again later, and whoever needs a token makes a new one.
+   [More about this command](/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens).
 
-Then:
+   0.37 and older do not have it. With a backup of such a version, upgrade now, with the values of step 5 still in place, and then run it.
 
-- [Remove the people](/scarab-ci/usage/access-reviews/#remove-a-person) who were removed since. That ends their sessions, tokens, connected apps and
-  roles in every org. It needs an owner of the server.
-- Take away the roles that were taken away since, under Organization settings › Members.
-- End the sessions of anyone whose session was ended since: Organization settings › Members › **Manage** › **End sessions**. It needs an owner of the
-  server, and you can leave it out when the dump is older than `scarab.sessions.maxHours`.
-- Enter each secret that was replaced since again.
+3. **Open the real hostname to yourself alone.** What follows needs an owner of the server, or an Admin of the org, who signs in and has a passkey. A
+   passkey works only under the address in `scarab.uiUrl`, or `scarab.publicUrl` without one, so the port-forward is not enough.
+
+   - Turn your Ingress on, for your own address only. For ingress-nginx:
+
+     ```yaml
+     ingress:
+       enabled: true
+       annotations:
+         nginx.ingress.kubernetes.io/whitelist-source-range: 203.0.113.7/32   # yours
+     ```
+
+   - If the DNS record does not point here yet, put the address of the ingress controller in the hosts file of your machine:
+     `198.51.100.20 scarab.example.com`.
+   - From another network, call it with `curl --resolve scarab.example.com:443:198.51.100.20 https://scarab.example.com/healthz`. It must answer 403. If
+     it answers 200, the controller does not see who calls; close it again and repair that first.
+   - Sign in at `https://scarab.example.com`. The login provider sends your browser back to the same address, and the server calls the provider itself.
+
+4. **Take away the rest.** To find what changed, compare `scarab access export --org <org>` with the newest access review you have. If you
+   [send events](/scarab-ci/usage/sending-events/) to another system, look there for what was ended after the time of the dump.
+
+   - **People.** [Remove those](/scarab-ci/usage/access-reviews/#remove-a-person) who were removed since. Until then they can sign in again. It
+     needs an owner of the server.
+   - **Roles** that were taken away since, under Organization settings › Members.
+   - **Passkeys** that were removed since, such as that of a lost laptop. An owner presses **Reset passkeys** for the person.
+   - **Secrets** that were replaced since. They have their old value: enter the new one again.
+
+5. **Read the security log** of the whole server, `https://scarab.example.com/v1/security/events`, as an owner. Look for a change after the restore that
+   was not yours: somebody may have used what came back before step 2.
+
+6. **Make a new API token** for the steps that need one: cancelling Runs in step 9, and killing a plugin before step 11.
 
 ## What is lost
 
@@ -188,7 +197,7 @@ What was waiting goes on:
 
 A restore also undoes what somebody ended or made stricter after the dump. Besides tokens, sessions, roles and people:
 
-- **A plugin that was killed or suspended runs again.** Kill it before step 11: an Admin's API token can, with
+- **A plugin that was killed or suspended runs again.** Kill it before step 11: a new API token of an Admin can, with
   `POST /v1/orgs/<org>/plugins/<name>/kill`, also while plugins are off.
 - **Secrets** that were replaced have their old value.
 - **Passkeys** that were removed or reset, connected apps that were disconnected, service accounts that were deleted, and their tokens.
@@ -214,8 +223,8 @@ Keep the old hostname if you can. With a new one in `scarab.publicUrl` or `scara
   new one. Owners then use **Reset passkeys** for everybody else.
 
   ```sh
-  kubectl exec -n scarab deploy/scarab -- /opt/scarab/bin/scarab-server \
-    admin reset-passkeys --principal <the person's id> --reason "new hostname after a restore"
+  kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+    scarab-server admin reset-passkeys --principal <the person's id> --reason "new hostname after a restore"
   ```
 
 - **Webhooks.** Change the URL in each GitHub App. For Forgejo, press **Register webhook** on each repository; for connections declared in
@@ -317,7 +326,7 @@ between these files and the dump shows as a difference.
 ## What we tested
 
 `just test e2e` in our repository takes a dump and a copy of the bucket, starts both as a second Scarab of the same version beside the first, in one cluster, and does
-the checks of this page on it. It then sets `role` back and lets the Runs go on. We have not tested point-in-time recovery, bucket versioning,
+the checks of this page on it. It ends every session and token in the copy, and sees that they stop to work there and not in the first. It then sets `role` back and lets the Runs go on. We have not tested point-in-time recovery, bucket versioning,
 replication or the backup services of a cloud. The steps with an Ingress, a passkey or a new hostname are not in that test.
 
 Restore with the version the backup was made with, so that a problem is either from the restore or from the upgrade. A newer version migrates the database at its
