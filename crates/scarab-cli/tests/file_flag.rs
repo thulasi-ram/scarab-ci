@@ -157,7 +157,10 @@ async fn serve() -> Server {
         created_at: T0,
         login_kind: LoginKind::Api,
     };
-    sessions.put(&session, None).await.unwrap();
+    sessions
+        .put(&session, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = router(st);

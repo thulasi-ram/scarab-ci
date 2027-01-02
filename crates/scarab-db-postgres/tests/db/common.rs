@@ -9,6 +9,7 @@
 //! `SCARAB_TEST_REQUIRE_PG=1`, which turns that skip into a panic so the
 //! suite can never silently lose its PG tests.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sqlx::PgPool;
@@ -122,4 +123,37 @@ pub async fn wait_until_blocked(pool: &PgPool, like: &str) {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     panic!("no query like {like:?} blocked on a lock in this database within 5 s");
+}
+
+/// The scripts of `rollback/` from the newest down to the one of `version`, in
+/// the order a rollback runs them.
+pub fn reverts_down_to(version: i64) -> Vec<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("rollback");
+    let mut scripts: Vec<(i64, PathBuf)> = std::fs::read_dir(&dir)
+        .expect("read rollback/")
+        .map(|entry| entry.expect("read rollback/").path())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let of = name.strip_suffix("_revert.sql")?.parse().ok()?;
+            Some((of, path))
+        })
+        .filter(|(of, _)| *of >= version)
+        .collect();
+    scripts.sort_by_key(|(of, _)| std::cmp::Reverse(*of));
+    let oldest = scripts.last().map(|(of, _)| *of);
+    assert_eq!(oldest, Some(version), "no script for that version");
+    scripts
+        .into_iter()
+        .map(|(_, path)| std::fs::read_to_string(path).expect("read a revert"))
+        .collect()
+}
+
+/// Run [`reverts_down_to`].
+pub async fn revert_down_to(pool: &PgPool, version: i64) {
+    for script in reverts_down_to(version) {
+        sqlx::raw_sql(&script)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("{e}, in the revert that begins {:.60}", script));
+    }
 }

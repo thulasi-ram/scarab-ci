@@ -20,8 +20,10 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 |---|---|
 | `SCARAB_DATABASE_URL` | Postgres connection, which holds run state and the event log; mandatory for every serving role. |
 | `SCARAB_ADDR` | Bind address (default `0.0.0.0:8080`). |
-| `SCARAB_METRICS_ADDR` | A listener of its own for `/metrics`, for example `0.0.0.0:9090` (chart `metrics.port`). The API's port then answers 404 for it. Unset, it is on the API's port. The server refuses to start on an address it cannot use. See [Who can read them](/scarab-ci/usage/metrics/#who-can-read-them). |
-| `SCARAB_ACCESS_LOG` | Whether the server writes a line to its log for each read of a log, an artifact, a workspace file and the like: `sensitive` or `off` (chart `scarab.accessLog`). Unset, it is off. The server refuses to start on another value. See [The access log](/scarab-ci/get-started/deploy-helm/#the-access-log). |
+| `SCARAB_METRICS_ADDR` | A listener of its own for `/metrics`, for example `0.0.0.0:9090` (the chart sets that, from `metrics.port`). The API's port then answers 404 for it. Unset, `/metrics` is on the API's port. The server refuses to start on an address it cannot use. See [Who can read them](/scarab-ci/usage/metrics/#who-can-read-them). |
+| `SCARAB_ACCESS_LOG` | Whether the server writes a line to its log for each read of a log, an artifact, a workspace file and the like: `sensitive` or `off` (chart `scarab.accessLog`). Unset, it is `sensitive`. The server refuses to start on another value. See [The access log](/scarab-ci/get-started/deploy-helm/#the-access-log). |
+| `SCARAB_AUDIT_CLIENT_ADDRESS` | `true` stores the client address with each sign-in and puts it in the access log (chart `scarab.audit.clientAddress`). Off by default. See [Client addresses](/scarab-ci/get-started/deploy-helm/#client-addresses). |
+| `SCARAB_PRIVACY_NOTICE_URL` | The `https` address of your company's own privacy notice, which the sign-in page links to (chart `scarab.privacyNoticeUrl`). Unset, there is no link. |
 | `SCARAB_ROLE` | Which slice(s) this process runs: `api` / `scheduler` / `executor` / `webhook` / `converged`, or `workspace` for the Data Depot. |
 | `SCARAB_EXECUTOR` | `k8s` (prod) or `local` (dev/CLI). |
 | `SCARAB_NAMESPACE` | k8s namespace step Pods launch into. |

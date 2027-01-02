@@ -1181,7 +1181,7 @@ mod tests {
     #[tokio::test]
     async fn records_the_logs_did_not_take_are_on_metrics() {
         use crate::auth::sign_ins::SignIns;
-        use scarab_identity::{LoginKind, SignInRefusal};
+        use scarab_identity::{LoginKind, SignInRefusal, SignInVia};
 
         let shown = || {
             let mut out = String::new();
@@ -1200,7 +1200,12 @@ mod tests {
         let ev = event("repair.refused", "amy", "session".into(), None, 1);
         append_best_effort(log.as_ref(), &ev).await;
         SignIns::new(log)
-            .refused(SignInRefusal::NoLoginStarted, None, LoginKind::Browser, 1)
+            .refused(
+                SignInRefusal::NoLoginStarted,
+                SignInVia::default(),
+                LoginKind::Browser,
+                1,
+            )
             .await;
         assert_eq!(shown(), [1, 1]);
     }

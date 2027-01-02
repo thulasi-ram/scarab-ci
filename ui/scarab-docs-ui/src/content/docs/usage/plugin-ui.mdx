@@ -425,7 +425,8 @@ starting. Scarab reads the last entry of the header: the one the proxy nearest t
 Entries before it can come from the client and are not read. A port and IPv6 brackets are
 removed (`203.0.113.9:443`, `[2001:db8::1]:443`). When the header is missing, or its last entry
 is not an IP address, the connection's address is used, and the server logs a warning the first
-time. The `Forwarded:` header is not read.
+time. The `Forwarded:` header is not read. A limit counts an address in memory; Scarab stores it only if you
+[turn that on](/scarab-ci/get-started/deploy-helm/#client-addresses).
 
 List the ingress controller's range only. Anything that connects to Scarab from a trusted range
 can write the header and choose its own address: if a range also holds step Pods, a step can do

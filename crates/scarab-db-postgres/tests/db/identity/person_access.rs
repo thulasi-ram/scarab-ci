@@ -7,12 +7,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{fresh_db, wait_until_blocked, TestDb};
-use scarab_db_postgres::{AccessChange, AccessEnded, AccessRemoval, OrgAccessEnded, PostgresDb};
+use scarab_db_postgres::{
+    AccessChange, AccessEnded, AccessRemoval, EndEveryonesAccess, EveryonesAccessEnded,
+    OrgAccessEnded, PostgresDb,
+};
 use scarab_identity::{
     session_id_hash, AllOrgsRole, ApiTokenStore, Binding, BindingOrigin, FoldedPasskey,
     IdentityError, IdentityStore, LoginKind, OAuthAuthorizationCode, OAuthGrant, OAuthStore,
     Passkey, PasskeyStore, Principal, PrincipalToken, PrincipalTokenKind, ProviderIdentity,
     RbacStore, Role, RoleChange, RoleChanger, Scope, SecurityEvent, Session, SessionStore,
+    SignInVia,
 };
 use sqlx::PgPool;
 
@@ -192,6 +196,68 @@ async fn a_removal_ends_everything_once_and_leaves_everyone_else_alone() {
     tdb.cleanup().await;
 }
 
+/// Everybody's access ends at once, as after a restore.
+/// Kills: a kind left working, or the tokens of an app counted as API tokens; a
+/// dry run that changes something; a role, a passkey or a service account that
+/// ends too; a count that includes what had expired by the database's clock, or
+/// an expired one left for a server whose clock is behind; a session with no
+/// record of its end.
+#[tokio::test]
+async fn everybodys_sessions_and_tokens_end_and_nothing_else_does() {
+    let Some((tdb, db)) = world().await else {
+        return;
+    };
+    // The command goes by the database's clock: these are live, the rest is not.
+    sqlx::raw_sql(
+        "UPDATE sessions SET expires_at = 9e15 WHERE expires_at = 9000;
+         UPDATE api_tokens SET expires_at = 9e15 WHERE expires_at = 9000;
+         UPDATE oauth_grants SET expires_at = 9e15 WHERE expires_at = 9000;",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let end = |dry_run| {
+        let db = db.clone();
+        async move {
+            let event = |_: &EveryonesAccessEnded, at: i64| {
+                let detail = serde_json::json!({});
+                Some(event("access.operator_ended", None, at, detail))
+            };
+            let end = EndEveryonesAccess {
+                by: "operator:end-access",
+                dry_run,
+                event: &event,
+            };
+            let ended = db.end_everyones_access(&end).await.unwrap();
+            [
+                ended.sessions,
+                ended.api_tokens,
+                ended.service_account_tokens,
+                ended.connected_apps,
+            ]
+        }
+    };
+    let before = text(&tdb.pool, LEFT).await;
+    assert_eq!(end(true).await, [3, 3, 1, 1]);
+    assert_eq!(text(&tdb.pool, LEFT).await, before);
+    assert_eq!(text(&tdb.pool, EVENTS).await, "");
+
+    assert_eq!(end(false).await, [3, 3, 1, 1]);
+    let left = "all-orgs:ada bot-role:bot passkey:ada passkey:bob revoked:ada@closed \
+                role:ada@acme role:ada@globex role:bob@acme role:github:ada@acme \
+                window:ada window:bob";
+    assert_eq!(text(&tdb.pool, LEFT).await, left);
+    assert_eq!(text(&tdb.pool, EVENTS).await, "access.operator_ended@-");
+    let logged = "SELECT string_agg(principal_id || ' by ' || ended_by, ', ' ORDER BY seq)
+                    FROM sign_ins WHERE kind = 'ended'";
+    let by = "operator:end-access";
+    assert_eq!(
+        text(&tdb.pool, logged).await,
+        format!("ada by {by}, old by {by}, bob by {by}")
+    );
+    tdb.cleanup().await;
+}
+
 /// Ada approved and signed in under `old` before she linked it to her account.
 /// Kills: a removal that marks her and not `old`, whose approvals then go on
 /// counting; one that lists her twice; and a restore that leaves `old` removed.
@@ -216,7 +282,7 @@ async fn a_removal_and_a_restore_reach_the_accounts_folded_into_a_person() {
     let listed = db.removed_people().await.unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!((listed[0].id.as_str(), listed[0].removed_at), ("ada", 100));
-    let as_old = SessionStore::put(&*db, &session("s9", "old"), None).await;
+    let as_old = SessionStore::put(&*db, &session("s9", "old"), SignInVia::default()).await;
     assert!(
         matches!(as_old, Err(IdentityError::AccessRemoved)),
         "{as_old:?}"
@@ -310,7 +376,7 @@ async fn what_an_older_server_writes_for_a_removed_person_does_not_work() {
     assert_eq!(db.get("late").await.unwrap(), None);
     assert!(db.restore_access(&change).await.unwrap().is_none());
     // She signs in again, with nothing.
-    SessionStore::put(&*db, &session("new", "ada"), None)
+    SessionStore::put(&*db, &session("new", "ada"), SignInVia::default())
         .await
         .unwrap();
     assert!(db.get("new").await.unwrap().is_some());
@@ -451,7 +517,7 @@ async fn nothing_is_written_for_a_removed_person() {
     for (what, done) in [
         (
             "a session",
-            SessionStore::put(&*db, &session("s9", "ada"), None).await,
+            SessionStore::put(&*db, &session("s9", "ada"), SignInVia::default()).await,
         ),
         (
             "a token",
@@ -534,7 +600,9 @@ const RACES: [Race; 3] = [Race::SignIn, Race::Mint, Race::Import];
 impl Race {
     async fn run(self, db: Arc<PostgresDb>) -> Result<(), IdentityError> {
         match self {
-            Race::SignIn => SessionStore::put(&*db, &session("race", "ada"), None).await,
+            Race::SignIn => {
+                SessionStore::put(&*db, &session("race", "ada"), SignInVia::default()).await
+            }
             Race::Mint => ApiTokenStore::put(&*db, &token("race", "ada", "ada"), "race").await,
             Race::Import => db
                 .import_seeds(

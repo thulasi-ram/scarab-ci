@@ -4,56 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, revert_down_to};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use sqlx::PgPool;
 
 const COLUMN: i64 = 153;
 const BACKFILL: i64 = 154;
-
-/// In the order they are run, 0155's first: it was added after these two.
-const REVERTS: [&str; 40] = [
-    include_str!("../../../../rollback/0192_revert.sql"),
-    include_str!("../../../../rollback/0191_revert.sql"),
-    include_str!("../../../../rollback/0190_revert.sql"),
-    include_str!("../../../../rollback/0189_revert.sql"),
-    include_str!("../../../../rollback/0188_revert.sql"),
-    include_str!("../../../../rollback/0187_revert.sql"),
-    include_str!("../../../../rollback/0186_revert.sql"),
-    include_str!("../../../../rollback/0185_revert.sql"),
-    include_str!("../../../../rollback/0184_revert.sql"),
-    include_str!("../../../../rollback/0183_revert.sql"),
-    include_str!("../../../../rollback/0182_revert.sql"),
-    include_str!("../../../../rollback/0181_revert.sql"),
-    include_str!("../../../../rollback/0180_revert.sql"),
-    include_str!("../../../../rollback/0179_revert.sql"),
-    include_str!("../../../../rollback/0178_revert.sql"),
-    include_str!("../../../../rollback/0177_revert.sql"),
-    include_str!("../../../../rollback/0176_revert.sql"),
-    include_str!("../../../../rollback/0175_revert.sql"),
-    include_str!("../../../../rollback/0174_revert.sql"),
-    include_str!("../../../../rollback/0173_revert.sql"),
-    include_str!("../../../../rollback/0172_revert.sql"),
-    include_str!("../../../../rollback/0171_revert.sql"),
-    include_str!("../../../../rollback/0170_revert.sql"),
-    include_str!("../../../../rollback/0169_revert.sql"),
-    include_str!("../../../../rollback/0168_revert.sql"),
-    include_str!("../../../../rollback/0167_revert.sql"),
-    include_str!("../../../../rollback/0166_revert.sql"),
-    include_str!("../../../../rollback/0165_revert.sql"),
-    include_str!("../../../../rollback/0164_revert.sql"),
-    include_str!("../../../../rollback/0163_revert.sql"),
-    include_str!("../../../../rollback/0162_revert.sql"),
-    include_str!("../../../../rollback/0161_revert.sql"),
-    include_str!("../../../../rollback/0160_revert.sql"),
-    include_str!("../../../../rollback/0159_revert.sql"),
-    include_str!("../../../../rollback/0158_revert.sql"),
-    include_str!("../../../../rollback/0157_revert.sql"),
-    include_str!("../../../../rollback/0156_revert.sql"),
-    include_str!("../../../../rollback/0155_revert.sql"),
-    include_str!("../../../../rollback/0154_revert.sql"),
-    include_str!("../../../../rollback/0153_revert.sql"),
-];
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -189,9 +145,7 @@ async fn the_reverts_run_twice_and_the_next_upgrade_fills_the_scopes() {
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
     for _ in 0..2 {
-        for revert in REVERTS {
-            sqlx::raw_sql(revert).execute(&pool).await.unwrap();
-        }
+        revert_down_to(&pool, 153).await;
     }
     let recorded: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM _sqlx_migrations WHERE version IN (153, 154, 155)",

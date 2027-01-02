@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use scarab_identity::{
     Authenticator, ChangeRecord, IdentityError, Principal, Session, SessionStore, SignInFilter,
-    SignInLog, SignInRecord,
+    SignInLog, SignInRecord, SignInVia,
 };
 
 use crate::rbac::InMemoryRbac;
@@ -116,8 +116,8 @@ impl SignInLog for InMemorySessions {
 
 #[async_trait]
 impl SessionStore for InMemorySessions {
-    async fn put(&self, session: &Session, provider: Option<&str>) -> Result<(), IdentityError> {
-        self.append(SignInRecord::signed_in(session, provider));
+    async fn put(&self, session: &Session, via: SignInVia<'_>) -> Result<(), IdentityError> {
+        self.append(SignInRecord::signed_in(session, via));
         let stored = Session {
             id: String::new(),
             ..session.clone()

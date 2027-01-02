@@ -9,6 +9,7 @@ use scarab_identity::{
     Binding, BindingOrigin, IdentityStore, OrgSecurityEventLog, PasskeyStore, ProviderIdentity,
     RbacStore, Role, Scope, SecurityEventFilter, StepUpStore,
 };
+use scarab_server::step_up::admin::end_access::end_access;
 use scarab_server::step_up::admin::{
     grant_role, reset_passkeys, OperatorGrant, OperatorInfo, NO_PRINCIPAL,
 };
@@ -607,6 +608,221 @@ async fn the_grant_command_exits_3_for_someone_who_never_signed_in() {
             .unwrap(),
         Some(Role::Member)
     );
+    tdb.cleanup().await;
+}
+
+/// `scarab-server admin end-access`, as an operator runs it in the server's
+/// Pod after a restore.
+/// Kills: a command that ends something in a dry run, without a reason, or
+/// without a record of who and why; one that does not say what it ended; and
+/// one that starts on a database it does not fit.
+#[tokio::test]
+async fn end_access_says_what_it_ended_and_records_who_and_why() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let alice = signed_in(&pg, "alice", "7").await;
+    let session = scarab_identity::Session {
+        id: "s1".into(),
+        principal: scarab_identity::Principal::unpinned(&alice, None, vec![]),
+        // The command reads the database's clock.
+        expires_at: i64::MAX,
+        csrf_hash: String::new(),
+        created_at: 1,
+        login_kind: scarab_identity::LoginKind::Browser,
+    };
+    let via = scarab_identity::SignInVia::default();
+    scarab_identity::SessionStore::put(pg.as_ref(), &session, via)
+        .await
+        .unwrap();
+    let signed_in = || async {
+        scarab_identity::SessionStore::get(pg.as_ref(), "s1")
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let url = tdb.url();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_scarab-server"))
+            .env("SCARAB_DATABASE_URL", &url)
+            .env("HOSTNAME", "ops-1")
+            .args(["admin", "end-access"])
+            .args(args)
+            .output()
+            .expect("run scarab-server");
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    };
+    let events = || async {
+        let filter = SecurityEventFilter {
+            kinds: vec!["access.operator_ended".into()],
+            limit: 10,
+            ..Default::default()
+        };
+        OrgSecurityEventLog::list(pg.as_ref(), &filter)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(run(&[]).0, Some(2), "no reason");
+    assert_eq!(run(&["--reason", " "]).0, Some(1), "a blank reason");
+    let (code, said) = run(&["--reason", "restored", "--dry-run"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("would end 1 session(s), 0 API"), "{said}");
+    assert!(signed_in().await);
+
+    let (code, said) = run(&["--reason", "restored"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("ended 1 session(s), 0 API"), "{said}");
+    assert!(!signed_in().await);
+    let recorded = events().await;
+    assert_eq!(
+        recorded.len(),
+        1,
+        "one look found nothing more: {recorded:?}"
+    );
+    let last = &recorded[0];
+    assert_eq!(
+        (last.org.as_deref(), last.caller.as_str()),
+        (None, "operator:end-access")
+    );
+    for (field, want) in [
+        ("reason", json!("restored")),
+        ("host", json!("ops-1")),
+        ("sessions", json!(1)),
+    ] {
+        assert_eq!(last.detail[field], want, "{last:?}");
+    }
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 193")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let (code, said) = run(&["--reason", "restored"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("never migrates"), "{said}");
+    tdb.cleanup().await;
+}
+
+/// A server goes on while the command runs. One token is being stored when the
+/// command starts; another is for a caller who was let in before the sessions
+/// ended, and is stored once they have.
+/// Kills: a command that takes no lock, and misses the first; one that looks
+/// once, and misses the second; one that reports neither.
+#[tokio::test]
+async fn end_access_ends_what_a_running_server_mints_meanwhile() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let token = |id: &str| scarab_identity::ApiToken {
+        id: id.into(),
+        name: id.into(),
+        owner_subject: "alice".into(),
+        scope: Scope::Org("acme".into()),
+        role: Role::Member,
+        expires_at: i64::MAX,
+        created_by: "alice".into(),
+        created_at: 1,
+        last_used_at: None,
+        use_count: 0,
+        revoked_at: None,
+        kind: scarab_identity::PrincipalTokenKind::Issued,
+        operations: None,
+        audience: None,
+        oauth_client: None,
+    };
+    let put = |id: &'static str| {
+        let (pg, token) = (pg.clone(), token(id));
+        async move { scarab_identity::ApiTokenStore::put(pg.as_ref(), &token, id).await }
+    };
+    let blocked = |query: &'static str| {
+        let pool = tdb.pool.clone();
+        async move {
+            for _ in 0..200 {
+                let waits: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query LIKE $1)",
+                )
+                .bind(query)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waits {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("nothing like {query} waits for a lock");
+        }
+    };
+    let alice = signed_in(&pg, "alice", "7").await;
+    let session = scarab_identity::Session {
+        id: "s1".into(),
+        principal: scarab_identity::Principal::unpinned(&alice, None, vec![]),
+        expires_at: i64::MAX,
+        csrf_hash: String::new(),
+        created_at: 1,
+        login_kind: scarab_identity::LoginKind::Browser,
+    };
+    let via = scarab_identity::SignInVia::default();
+    scarab_identity::SessionStore::put(pg.as_ref(), &session, via)
+        .await
+        .unwrap();
+
+    // The command stops at this row, with its lock on the tables held.
+    let mut row = tdb.pool.begin().await.unwrap();
+    let held = sqlx::query("SELECT 1 FROM sessions FOR UPDATE")
+        .fetch_all(&mut *row)
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 1, "the command has a row to wait for");
+    put("held").await.unwrap();
+    let mut storing = tdb.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO api_tokens (id, token_hash, name, owner_subject, scope_org, role, expires_at,
+                                 created_by, created_at, kind)
+         SELECT 'storing', 'storing', name, owner_subject, scope_org, role, expires_at, created_by,
+                created_at, kind FROM api_tokens WHERE id = 'held'",
+    )
+    .execute(&mut *storing)
+    .await
+    .unwrap();
+
+    let operator = OperatorInfo {
+        host: "ops-1".into(),
+        os_user: "root".into(),
+    };
+    let command = {
+        let pg = pg.clone();
+        tokio::spawn(async move { end_access(&pg, "restored, amy", false, &operator).await })
+    };
+    blocked("LOCK TABLE sessions%").await;
+    storing.commit().await.unwrap();
+    blocked("DELETE FROM sessions%").await;
+    let late = tokio::spawn(put("late"));
+    blocked("INSERT INTO api_tokens%").await;
+    row.rollback().await.unwrap();
+
+    late.await.unwrap().unwrap();
+    let ended = command.await.unwrap().unwrap();
+    assert_eq!((ended.first.sessions, ended.first.api_tokens), (1, 2));
+    assert_eq!((ended.late.sessions, ended.late.api_tokens), (0, 1));
+    let works: i64 = sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL")
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(works, 0);
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM org_security_events WHERE kind = 'access.operator_ended'",
+    )
+    .fetch_one(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 2);
     tdb.cleanup().await;
 }
 

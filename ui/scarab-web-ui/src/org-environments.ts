@@ -147,6 +147,10 @@ export type ReplaceWaitingRuns = "allow" | "refuse";
  *  approver of it. */
 export type SelfApproval = "allow" | "refuse";
 
+/** What a Run needs when Scarab does not know who started it, where
+ *  `self_approval` is `refuse`. */
+export type UnknownStarter = "two_approvals" | "usual_approvals";
+
 /** The approval gate settings as the server serialises them. */
 export type ApprovalGateLike = {
   missing_gate_mode: MissingGateMode;
@@ -159,6 +163,8 @@ export type ApprovalGateLike = {
   replace_waiting_runs?: ReplaceWaitingRuns;
   /** Absent (an older server): `allow`. */
   self_approval?: SelfApproval;
+  /** Absent (an older server): `two_approvals`. */
+  unknown_starter?: UnknownStarter;
 };
 
 /** The server's default maximum approval age: 24 hours. */
@@ -170,6 +176,7 @@ export const DEFAULT_APPROVAL_GATE: ApprovalGateLike = {
   max_approval_age_s: DEFAULT_MAX_APPROVAL_AGE_S,
   replace_waiting_runs: "allow",
   self_approval: "allow",
+  unknown_starter: "two_approvals",
 };
 
 /** The approval gate settings as the form holds them: strings, possibly
@@ -184,6 +191,7 @@ export type ApprovalGateForm = {
   maxApprovalAgeS: string;
   replaceWaitingRuns: ReplaceWaitingRuns;
   selfApproval: SelfApproval;
+  unknownStarter: UnknownStarter;
 };
 
 /** The form for stored settings (or the defaults). */
@@ -196,6 +204,7 @@ export function approvalGateToForm(g?: ApprovalGateLike | null): ApprovalGateFor
     maxApprovalAgeS: String(gate.max_approval_age_s),
     replaceWaitingRuns: gate.replace_waiting_runs ?? "allow",
     selfApproval: gate.self_approval ?? "allow",
+    unknownStarter: gate.unknown_starter ?? "two_approvals",
   };
 }
 
@@ -211,6 +220,7 @@ export type BaselineBody = ProtectionBody & {
     max_approval_age_s: number;
     replace_waiting_runs: ReplaceWaitingRuns;
     self_approval: SelfApproval;
+    unknown_starter: UnknownStarter;
   };
 };
 
@@ -299,6 +309,7 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
         max_approval_age_s: maxAge ?? DEFAULT_MAX_APPROVAL_AGE_S,
         replace_waiting_runs: gate.replaceWaitingRuns,
         self_approval: gate.selfApproval,
+        unknown_starter: gate.unknownStarter,
       },
     },
   };
@@ -426,7 +437,8 @@ export function planSave(env: EditableEnvironmentLike, form: EnvironmentEditForm
     p.approval_gate.required_approvals !== (wasGate.required_approvals ?? null) ||
     p.approval_gate.max_approval_age_s !== wasGate.max_approval_age_s ||
     p.approval_gate.replace_waiting_runs !== (wasGate.replace_waiting_runs ?? "allow") ||
-    p.approval_gate.self_approval !== (wasGate.self_approval ?? "allow")
+    p.approval_gate.self_approval !== (wasGate.self_approval ?? "allow") ||
+    p.approval_gate.unknown_starter !== (wasGate.unknown_starter ?? "two_approvals")
   ) {
     writes.push({ part: "baseline", body: p });
   }

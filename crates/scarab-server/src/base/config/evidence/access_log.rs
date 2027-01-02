@@ -6,11 +6,12 @@ use crate::base::config::error::ConfigError;
 /// Which reads get a line in the server's own log.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AccessLog {
-    /// Each read of an operation the catalog calls sensitive.
-    Sensitive,
-    /// None. This is the one place that says what an unset setting means; the
-    /// chart passes nothing on when `scarab.accessLog` is empty.
+    /// Each read of an operation the catalog calls sensitive. Also what an
+    /// unset setting means: a read that was not written down cannot be found
+    /// out afterwards.
     #[default]
+    Sensitive,
+    /// None.
     Off,
 }
 

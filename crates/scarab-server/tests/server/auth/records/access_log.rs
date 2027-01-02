@@ -2,8 +2,10 @@
 //! each sensitive read. In memory, with the log caught by the test.
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use axum::extract::connect_info::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -11,7 +13,7 @@ use tower::ServiceExt;
 use scarab_engine::stores::*;
 use scarab_engine::{Attempt, AttemptId, AttemptOutcome, RunId, RunStatus, StepId, Timestamp};
 use scarab_identity::{Role, Scope};
-use scarab_server::config::AccessLog;
+use scarab_server::config::{AccessLog, ClientAddresses};
 use scarab_server::route_table;
 use scarab_server::step_up::ops::Access;
 
@@ -251,6 +253,87 @@ async fn a_head_of_a_sensitive_route_has_its_line() {
     assert_eq!(wrote[0]["method"], "HEAD");
     assert_eq!(wrote[0]["op"], "run.artifacts.read");
     assert_eq!(wrote[0]["principal"], "amy");
+}
+
+/// Kills: the client's address in a line although nobody asked for it, or
+/// missing when somebody did.
+#[tokio::test]
+async fn a_line_has_the_client_address_only_when_asked() {
+    for keep in [false, true] {
+        let (lines, _guard) = Lines::catch();
+        let h = harness_with(|st| {
+            st.with_access_log(AccessLog::Sensitive)
+                .with_client_addresses(match keep {
+                    true => ClientAddresses::default().recorded(),
+                    false => ClientAddresses::default(),
+                })
+        });
+        let amy = h.browser_session(owner("amy")).await;
+        let mut req = cookie_req("GET", "/v1/sign-ins", None, &amy);
+        let peer = SocketAddr::from(([203, 0, 113, 9], 41234));
+        req.extensions_mut().insert(ConnectInfo(peer));
+        open(&h, req).await;
+        let wrote = lines.take();
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        let want = keep.then(|| Value::from("203.0.113.9"));
+        assert_eq!(wrote[0].get("client_address"), want.as_ref(), "{wrote:?}");
+    }
+}
+
+/// Amy reads a log and is refused a change, through the ingress (`192.0.2.16/28`)
+/// and from a Step's Pod, which writes the header too.
+/// Kills: the ingress's address in each line; a Step that picks the address in
+/// its line; an address in the security log, which an org's admins read and
+/// which is sent on.
+#[tokio::test]
+async fn the_address_behind_an_ingress_is_in_the_line_and_in_no_security_event() {
+    let (lines, _guard) = Lines::catch();
+    let h = harness_with(|st| {
+        let header = axum::http::HeaderName::from_static("x-real-ip");
+        st.with_access_log(AccessLog::Sensitive)
+            .with_client_addresses(
+                ClientAddresses::from_header(header, ["192.0.2.16/28"])
+                    .unwrap()
+                    .recorded(),
+            )
+    });
+    let amy = h.browser_session(owner("amy")).await;
+    for (peer, want) in [
+        ([192, 0, 2, 20], "203.0.113.50"),
+        ([10, 42, 3, 9], "10.42.3.9"),
+    ] {
+        let from = |mut req: Request<axum::body::Body>| {
+            let peer = SocketAddr::from((peer, 41234));
+            req.extensions_mut().insert(ConnectInfo(peer));
+            req.headers_mut()
+                .insert("x-real-ip", "203.0.113.50".parse().unwrap());
+            req
+        };
+        open(&h, from(cookie_req("GET", "/v1/sign-ins", None, &amy))).await;
+        let wrote = lines.take();
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        assert_eq!(wrote[0]["client_address"], want, "{wrote:?}");
+
+        let secret = serde_json::json!({ "org": "acme", "name": "TOKEN", "value": "v" });
+        let refused = from(cookie_req("POST", "/v1/secrets", Some(secret), &amy));
+        open(&h, refused).await;
+        let login = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/login")
+            .header("content-type", "application/json")
+            .body(r#"{"credential":"amy-code"}"#.into());
+        assert_eq!(open(&h, from(login.unwrap())).await, StatusCode::OK);
+    }
+    let every = scarab_identity::SecurityEventFilter {
+        limit: 100,
+        ..Default::default()
+    };
+    let events = h.log.list(&every).await.unwrap();
+    assert!(!events.is_empty(), "the refused change is recorded");
+    let events = format!("{events:?}");
+    for address in ["203.0.113.50", "192.0.2.20", "10.42.3.9"] {
+        assert!(!events.contains(address), "{address} is in {events}");
+    }
 }
 
 /// Kills: a stream opened again after a drop that looks like another reader.

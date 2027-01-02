@@ -52,6 +52,7 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
                     max_approval_age_s: 600,
                     replace_waiting_runs: ReplaceWaitingRuns::Refuse,
                     self_approval: SelfApproval::Refuse,
+                    unknown_starter: scarab_project::UnknownStarter::UsualApprovals,
                 },
             },
             expected: None,
@@ -175,6 +176,7 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
             max_approval_age_s: 600,
             replace_waiting_runs: ReplaceWaitingRuns::Refuse,
             self_approval: SelfApproval::Refuse,
+            unknown_starter: scarab_project::UnknownStarter::UsualApprovals,
         },
         "the approval gate settings are copied"
     );
@@ -435,6 +437,7 @@ async fn duplicate_knows_every_copied_column() {
                 "require_reason",
                 "required_approvals",
                 "self_approval",
+                "unknown_starter",
                 "updated_at",
                 "updated_by",
                 "wait_timer_s",

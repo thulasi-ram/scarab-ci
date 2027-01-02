@@ -448,7 +448,7 @@ async fn the_order_of_the_refusals() {
                 created_at: 0,
                 login_kind: LoginKind::Api,
             },
-            None,
+            scarab_identity::SignInVia::default(),
         )
         .await
         .unwrap();

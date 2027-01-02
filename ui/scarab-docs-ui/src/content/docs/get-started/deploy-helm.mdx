@@ -790,6 +790,33 @@ The next request with an ended session gets 401. What ending sessions does not d
 Neither can be done with an API token. Each session that ends leaves a [record](#sign-in-records) with who
 ended it.
 
+#### Ending everybody's sessions and tokens
+
+After you restored the database from a backup, a session or token that somebody ended since the backup works again. This command ends all of them:
+sessions, people's API tokens, the tokens of service accounts, and connected apps.
+
+It is one step of several. **People, roles, passkeys and secrets are as the backup had them, and the command does not change that.** Keep the hostname closed, and follow
+[End access that came back](/scarab-ci/get-started/backup-and-restore/#end-access-that-came-back), which has the steps in order.
+
+```sh
+kubectl exec -n scarab deploy/scarab -c scarab-server -- \
+  scarab-server admin end-access --reason "amy: restored the backup of 1 March" --dry-run
+```
+
+With `--dry-run` it prints how many it would end. Run it again without to end them. It never migrates the database: with a backup from before an upgrade, start the
+server once first. Runs and plugins go on, and so does a Step that runs, with the credentials it was given.
+
+If a server runs meanwhile, it refuses what ended from the next request on. An open log or debug shell closes within about 30 seconds. Sign-ins and new
+tokens wait while the command works, a few seconds at most. It looks twice, because the server may have let somebody in just before and store their
+new token just after. A server that is slower than that can still store one, so keep people out. If a write or a vacuum of these tables goes on for more than 2
+seconds, the command says so and whether anything ended. Run it again.
+
+The install-wide security log has it as `access.operator_ended`, with the counts and your reason, and a second one if the second look found
+something. When the record cannot be written, nothing ends. An org's own security log has no line of it, so tell the admins of each org why their
+tokens stopped. The `host` and `os_user` in the record are the Pod's name and the user of its container, the same whoever runs the command. So
+name yourself in `--reason`. Proof of who it was is in the audit log of Kubernetes, if your cluster keeps one: it has the `exec`. Somebody with the database login can
+also end access by hand, and that leaves no record.
+
 ### Sign-in records
 
 Scarab keeps a record of each sign-in, each sign-out, each refused sign-in and each session that was
@@ -817,7 +844,7 @@ with `limit`; pass `next_before` as `before` for the next page.
 - Each replica writes at most 10 refusals an hour one by one for each reason, provider and kind of login. The rest
   become one record with their number in `count` once the hour is over. Sign-ins and sign-outs have no
   such limit, so where anyone can have an account at your login provider, anyone can add records.
-- No client address is kept. Behind an OIDC provider a person's handle can be their email address: a
+- No client address is kept, unless you [turn it on](#client-addresses). Behind an OIDC provider a person's handle can be their email address: a
   record holds only their id, and the handle is looked up when you read it.
 - A session that ends after its time leaves no record, nor does one that ends because two accounts
   were linked; the link itself is in the security event log.
@@ -832,10 +859,56 @@ with `limit`; pass `next_before` as `before` for the next page.
 Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
 [Sending events](/scarab-ci/usage/sending-events/) can pass them on before that.
 
+#### Client addresses
+
+Scarab keeps no client address by default. To have it with each sign-in:
+
+```yaml
+scarab:
+  audit:
+    clientAddress: true
+  clientIpHeader: X-Real-IP           # the header your ingress writes it into
+  trustedProxies: [192.0.2.16/28]     # the addresses of your ingress controller, and of nothing else
+```
+
+- **Do not name the range of all Pods in `trustedProxies`.** Step Pods are in it, and a Step that calls the server could then write any address into the header
+  and have it recorded. Name the ingress controller's own addresses. If its Pods share a range with Step Pods, give them one of their own, or run
+  the controller on the node's network and keep Step Pods off those nodes.
+- A `signed_in` record, and a refused sign-in that has a record of its own, then has `client_address`. The record that counts several refusals has
+  none, since they can come from many clients. Nor has a sign-out, or a session that was ended.
+- Each line of the [access log](#the-access-log) has `client_address` too, except where a plugin read something for a person.
+- It is in no security event, [event that is sent](/scarab-ci/usage/sending-events/), metric or page of an org. To find it for a security event, take its
+  `session_hash` and look for the sign-in with the same one. An API token has no sign-in, so its address is only in the access log.
+- Without an ingress, leave out `clientIpHeader` and `trustedProxies`: the address is that of the connection. A Service of type `LoadBalancer`
+  needs `externalTrafficPolicy: Local`, or Kubernetes puts a node's address in its place.
+- Scarab takes the last entry of the header. With a CDN in front of the ingress, that is the CDN's address: have the ingress copy the header in which the
+  CDN names the client into one of its own, and name that one.
+- With an Ingress of your own, or a Gateway, `ingress.enabled` is `false` and the chart cannot see it. Without `clientIpHeader`, each record then has the
+  proxy's address. The server logs a warning at start when the setting is on and no header is named.
+- Outside Helm the setting is `SCARAB_AUDIT_CLIENT_ADDRESS`, `true` or `false`. The chart does not render with the setting on, `ingress.enabled` and no `clientIpHeader`.
+
+In many countries the address is personal data. The company that runs Scarab is responsible for it, and it usually belongs in the company's privacy
+notice for its staff. Before you turn it on, ask whoever handles privacy for you. Scarab deletes the address with the sign-in record, after
+`retention.signInDays` (400 by default); in the access log it stays for as long as your log store keeps the lines. After you turn
+the setting off, no new address is kept, and the old ones stay until then. To erase them at once, run this on Scarab's database, and mind your backups:
+
+```sql
+UPDATE sign_ins SET client_address = NULL WHERE client_address IS NOT NULL;
+```
+
+The sign-in page can link to your company's own privacy notice. Without the setting it shows nothing:
+
+```yaml
+scarab:
+  privacyNoticeUrl: https://intranet.example.com/privacy
+```
+
+The address must start with `https://`. Outside Helm it is `SCARAB_PRIVACY_NOTICE_URL`.
+
 ### The access log
 
-Scarab records changes in Postgres. It does not record who read something. With the access log on, the server writes one line to its own log,
-on stdout, for each read of the following:
+Scarab records changes in Postgres. Who read something is in the access log: the server writes one line to its own log, on stdout, for each
+read of the following:
 
 - a log of a Run, a Step or a service, streamed or downloaded;
 - the file list of a Step's workspace, and a file in it;
@@ -846,10 +919,11 @@ on stdout, for each read of the following:
 
 ```yaml
 scarab:
-  accessLog: sensitive
+  accessLog: sensitive   # the default
 ```
 
-It is off unless you set this. Outside Helm the setting is `SCARAB_ACCESS_LOG`, and `off` turns it off. A server image from before this
+`off` turns it off. Outside Helm the setting is `SCARAB_ACCESS_LOG`. Each read adds a line of about 400 bytes to the server's log, so a
+script that downloads many artifacts adds many lines. A server image from before this
 setting ignores it and writes no line, so if you pin `image.tag`, raise it with the chart. At its start a server that knows the setting logs
 `access log:` and what it is set to.
 
@@ -874,6 +948,7 @@ A line looks like this, on one line:
   no line.
 - A stream has one line, when it is opened. When a browser opens it again after a break there is another, with `resumed: true` if the
   client said where to go on. That is only what the client says, and a line with `resumed: true` is a read like any other.
+- `client_address` is in a line only if you [turned it on](#client-addresses).
 - No query string, no content and no token is in a line.
 - An email address is not in a line in clear. Where an id or a name has one in it, the line has `<address:…>` with the first 12 hex digits
   of its SHA-256. To find a person's lines, compute it from their id: `printf %s 'oidc:amy@example.com' | shasum -a 256 | cut -c1-12`.

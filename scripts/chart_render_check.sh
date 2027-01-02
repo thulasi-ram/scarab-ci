@@ -1032,7 +1032,7 @@ for role in scheduler executor; do
   grep -qF 'up{job="t-scarab", namespace="default"}' <<<"$got" || fail "scarab.role=$role: ScarabNotReady looks at other releases: $got"
 done
 
-# 19. The port of /metrics.
+# 19. The port of /metrics: one of its own by default.
 pick() { yq "select(.kind == \"$1\" and .metadata.name == \"$2\")" <<<"$out" | yq "$3" -o=json -I=0; }
 for unset in '""' null; do
   out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set-json "metrics.port=$unset")
@@ -1040,7 +1040,7 @@ for unset in '""' null; do
   [ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0].port')" = '"http"' ] || fail "the ServiceMonitor does not read the API's port with metrics.port=$unset"
 done
 helm template t "$chart" --set metrics=null >/dev/null || fail "the values of an older chart, without metrics, do not render"
-out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2 -f <(echo 'metrics: {port: 9090}'))
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2)
 [ "$(pick ConfigMap t-scarab .data.SCARAB_METRICS_ADDR)" = '"0.0.0.0:9090"' ] || fail "metrics.port does not reach SCARAB_METRICS_ADDR"
 [ "$(pick Deployment t-scarab '[.spec.template.spec.containers[0].ports[] | select(.name == "metrics") | .containerPort]')" = "[9090]" ] || fail "the server's Pod has no port named metrics"
 [ "$(pick Service t-scarab '[.spec.ports[].name]')" = '["http"]' ] || fail "the main Service, which can be a load balancer, has the port of /metrics"
@@ -1060,7 +1060,9 @@ for wrong in 0 70000 9090/tcp; do
   refuses "metrics.port=$wrong" "from 1 to 65535" --set "metrics.port=$wrong"
 done
 
-# 20. The access log. An unquoted `off` is a boolean in YAML.
+# 20. The access log, on unless it is set to off. An unquoted `off` is a boolean in YAML.
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
+[ "$(pick ConfigMap t-scarab .data.SCARAB_ACCESS_LOG)" = '"sensitive"' ] || fail "the access log is not on by default"
 for unset in '""' null; do
   helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.accessLog=$unset" | grep -q SCARAB_ACCESS_LOG && fail "scarab.accessLog=$unset renders SCARAB_ACCESS_LOG"
 done
@@ -1072,4 +1074,14 @@ for wrong in all true; do
   refuses "scarab.accessLog=$wrong" "it takes sensitive or off" --set "scarab.accessLog=$wrong"
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics and the access log render as expected"
+# 21. The client address, kept only when asked, and the link to a privacy notice.
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
+grep -qE 'SCARAB_AUDIT_CLIENT_ADDRESS|SCARAB_PRIVACY_NOTICE_URL' <<<"$out" && fail "the client address is kept, or a privacy notice shown, by default"
+helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit=null >/dev/null || fail "the values of an older chart, without scarab.audit, do not render"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit.clientAddress=true --set ingress.enabled=true --set scarab.clientIpHeader=X-Real-IP --set 'scarab.trustedProxies={192.0.2.16/28}' --set scarab.privacyNoticeUrl=https://acme.example/privacy)
+[ "$(pick ConfigMap t-scarab '[.data.SCARAB_AUDIT_CLIENT_ADDRESS, .data.SCARAB_PRIVACY_NOTICE_URL]')" = '["true","https://acme.example/privacy"]' ] || fail "scarab.audit.clientAddress or scarab.privacyNoticeUrl does not reach the server"
+refuses "the ingress's address recorded for every client" "Set scarab.clientIpHeader" --set scarab.audit.clientAddress=true --set ingress.enabled=true
+refuses "scarab.audit.clientAddress=full" "it takes true or false" --set scarab.audit.clientAddress=full
+refuses "a privacy notice over http" "it takes an https:// address" --set scarab.privacyNoticeUrl=http://acme.example
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics, the access log and the client address render as expected"

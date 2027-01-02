@@ -978,6 +978,30 @@ fn the_break_glass_parses_with_only_a_database_url() {
     );
 }
 
+/// `scarab-server admin end-access` takes a reason, and changes something
+/// unless told not to.
+#[test]
+fn end_access_parses_with_a_reason() {
+    let parse = |more: &[&str]| {
+        let args = ["scarab-server", "admin", "end-access"];
+        Cli::try_parse_from(args.iter().chain(more)).map(|cli| cli.command)
+    };
+    for (args, dry_run) in [
+        (vec!["--reason", "r"], false),
+        (vec!["--reason", "r", "--dry-run"], true),
+    ] {
+        let command = AdminCommand::EndAccess {
+            reason: "r".into(),
+            dry_run,
+        };
+        assert_eq!(
+            parse(&args).unwrap(),
+            Some(ServerCommand::Admin { command })
+        );
+    }
+    assert!(parse(&["--dry-run"]).is_err());
+}
+
 /// `scarab-server admin grant`: org, subject and role are mandatory.
 #[test]
 fn the_operator_grant_parses() {

@@ -43,7 +43,9 @@ async fn session_lifecycle_put_get_refresh_delete() {
 
     // put → get round-trips the whole session (principal, csrf, expiry).
     let s = session("sid-1", "alice", 10_000);
-    db.put(&s, None).await.unwrap();
+    db.put(&s, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     let got = db.get("sid-1").await.unwrap().expect("stored");
     assert_eq!(got, s);
     assert!(got.is_valid(9_999));
@@ -55,7 +57,9 @@ async fn session_lifecycle_put_get_refresh_delete() {
         csrf_hash: csrf_hash("rotated"),
         ..s.clone()
     };
-    db.put(&refreshed, None).await.unwrap();
+    db.put(&refreshed, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     assert_eq!(db.get("sid-1").await.unwrap().unwrap(), refreshed);
 
     // ADR-0073: the login stamp round-trips, and a refresh keeps whatever
@@ -87,9 +91,12 @@ async fn the_sweep_deletes_the_expired_sessions_a_batch_at_a_time() {
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     for (id, expires_at) in [("old", 4_000), ("now", 5_000), ("live", 5_001)] {
-        db.put(&session(id, "alice", expires_at), None)
-            .await
-            .unwrap();
+        db.put(
+            &session(id, "alice", expires_at),
+            scarab_identity::SignInVia::default(),
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(db.delete_expired_sessions(5_000, 1).await.unwrap(), 1);
     assert_eq!(db.get("old").await.unwrap(), None, "the oldest first");
@@ -99,9 +106,12 @@ async fn the_sweep_deletes_the_expired_sessions_a_batch_at_a_time() {
 
     // A server whose clock jumped ahead: Postgres has the time.
     let tomorrow = now_ms() + 24 * 60 * 60 * 1000;
-    db.put(&session("tomorrow", "alice", tomorrow), None)
-        .await
-        .unwrap();
+    db.put(
+        &session("tomorrow", "alice", tomorrow),
+        scarab_identity::SignInVia::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(db.delete_expired_sessions(i64::MAX, 10).await.unwrap(), 1);
     assert!(db.get("tomorrow").await.unwrap().is_some());
     tdb.cleanup().await;
@@ -160,7 +170,9 @@ async fn the_session_table_holds_no_id_or_csrf_token_in_clear() {
     db.migrate().await.unwrap();
 
     let s = session("sid-secret", "alice", 10_000);
-    db.put(&s, None).await.unwrap();
+    db.put(&s, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     let rows = raw_rows(&tdb.pool).await;
     assert_eq!(
         rows,

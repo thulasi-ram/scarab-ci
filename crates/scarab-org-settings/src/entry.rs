@@ -13,7 +13,7 @@ use scarab_project::{
     normalize_display_name, ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, MissingGateMode,
     NewEnvironmentProjectEligibility, OrgEnvironment, ReplaceWaitingRuns, SelfApproval,
-    DEFAULT_MAX_APPROVAL_AGE_S, ENVIRONMENT_ID_RANDOM_CHARS,
+    UnknownStarter, DEFAULT_MAX_APPROVAL_AGE_S, ENVIRONMENT_ID_RANDOM_CHARS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -215,6 +215,7 @@ struct RawApprovalGate {
     max_approval_age_s: Option<u32>,
     replace_waiting_runs: Option<RawReplaceWaitingRuns>,
     self_approval: Option<RawSelfApproval>,
+    unknown_starter: Option<RawUnknownStarter>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +237,13 @@ enum RawReplaceWaitingRuns {
 enum RawSelfApproval {
     Allow,
     Refuse,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawUnknownStarter {
+    TwoApprovals,
+    UsualApprovals,
 }
 
 #[derive(Deserialize)]
@@ -490,6 +498,10 @@ fn protection(
             None | Some(RawSelfApproval::Allow) => SelfApproval::Allow,
             Some(RawSelfApproval::Refuse) => SelfApproval::Refuse,
         },
+        unknown_starter: match gate.unknown_starter {
+            None | Some(RawUnknownStarter::TwoApprovals) => UnknownStarter::TwoApprovals,
+            Some(RawUnknownStarter::UsualApprovals) => UnknownStarter::UsualApprovals,
+        },
     };
     // Held to the count it would have with everyone found: a person counts
     // as one, also while they wait.
@@ -635,10 +647,16 @@ org_settings:
         let open = ENVIRONMENT
             .replace("[{kind: person, name: github:amy}]", "[]")
             .replace("[refs/heads/main]", "[]")
-            .replace("{required_approvals: 1}", "{}");
-        assert!(OrgSettings::parse(&open).unwrap().environments[0]
-            .approvers
-            .is_empty());
+            .replace(
+                "{required_approvals: 1}",
+                "{unknown_starter: usual_approvals}",
+            );
+        let open = &OrgSettings::parse(&open).unwrap().environments[0];
+        assert!(open.approvers.is_empty());
+        assert_eq!(
+            open.environment.protection.approval_gate.unknown_starter,
+            UnknownStarter::UsualApprovals
+        );
     }
 
     /// Only a list that is there and empty hands everything back. A file a

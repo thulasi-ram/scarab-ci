@@ -61,6 +61,8 @@
 //! | `SCARAB_PROJECT_RUN_CAP` | env | how many of one project's Runs may be `Running` at once; the rest wait `Pending` (ADR-0011). Unset or `0` = no cap (default). A Run waiting on a gate is not counted |
 //! | `SCARAB_CLIENT_IP_HEADER` | env | a header the proxy in front of the server writes the client's address into (`X-Real-IP`, `X-Forwarded-For`). Set, per-client limits (the Plugin frame routes) count a request from a `SCARAB_TRUSTED_PROXIES` peer against the last entry of that header's last line (a port and IPv6 brackets stripped), or the peer IP when that entry is missing or is not an IP; any other peer counts as itself. Unset (default) = the peer IP, and the header is never read: behind a proxy every client then shares the proxy's address. Only a header the proxy overwrites or appends to is safe. `Forwarded:` is not read. An invalid name, or a name without `SCARAB_TRUSTED_PROXIES`, refuses boot |
 //! | `SCARAB_TRUSTED_PROXIES` | env | comma-separated CIDR ranges (or single addresses) of the proxy or ingress controller: `SCARAB_CLIENT_IP_HEADER` is read only on a connection from one of them. A range that also holds step Pods lets a step write the header. A value that is not CIDR refuses boot; unused without `SCARAB_CLIENT_IP_HEADER` |
+//! | `SCARAB_AUDIT_CLIENT_ADDRESS` | env | `true`: the client address, as the two above say it, is stored with each sign-in and each refused one, and is in the access log's lines. `false`, unset or blank (default): it is written down nowhere. Another value refuses boot |
+//! | `SCARAB_PRIVACY_NOTICE_URL` | env | the `https` address of the company's own privacy notice, which the sign-in page links to. Unset or blank: no link. Anything else refuses boot |
 //! | `SCARAB_PUBLIC_URL` | env | Scarab's public base URL — the run deep-link every forge status carries (ADR-0046); default `http://localhost:8080` (dev) |
 //! | `SCARAB_UI_URL` | env | the URL people open the web UI at, when it is not `SCARAB_PUBLIC_URL` (a staging stack whose public hostname serves only `/webhooks/`). Three things are built from it: the OAuth callback (`{ui_url}/v1/auth/callback`), the passkey (WebAuthn) origin, and the step-up confirmation link. Webhook URLs and forge status links stay on `SCARAB_PUBLIC_URL`. Default `SCARAB_PUBLIC_URL`. An `http(s)` URL with no query or fragment; with step-up enforced it must be `https` or loopback `http`. Browsers refuse passkeys on an IP literal, so a local one is `http://localhost:<port>` |
 //! | `SCARAB_PLACEMENT_CONFIG_FILE` | env | path to the operator placement config (ADR-0055): cluster baseline + PlacementProfile registry (YAML/JSON, gitops-managed); a bad path/parse is a boot failure |
@@ -96,7 +98,7 @@
 //! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. `org_settings: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
 //! | `SCARAB_ORG_SETTINGS_FILE` | env | path to a file holding the same `org_settings:` list (a ConfigMap mount). A bad path/parse/validation, or an item the UI owns, is a boot failure |
 //! | `SCARAB_CHART_VERSION` | env | the Helm chart's version, which the org's security log names beside each change the chart makes; default: this server's version |
-//! | `SCARAB_ACCESS_LOG` | env | `sensitive`: one line on stdout for each read of a log, a workspace, an artifact, a file input, the security events or an access review, with who and what. `off`: none. Unset or blank is the default of [`AccessLog`]. Any other value refuses boot |
+//! | `SCARAB_ACCESS_LOG` | env | `sensitive`: one line on stdout for each read of a log, a workspace, an artifact, a file input, the security events or an access review, with who and what. `off`: none. Unset or blank: `sensitive`. Any other value refuses boot |
 //! | `SCARAB_METRICS_ADDR` | env | a listener of its own for `/metrics`, as `ip:port`; the API's port then answers 404 for it. Unset or blank: on the API's. Another listener's address, or one that cannot be bound, refuses boot. The Depot ignores it |
 //! | `SCARAB_PLUGINS` | env | `on`/`off` (default `off`): the plugin runtime (ADR-0072) — the CredentialBroker listener and plugin installs. The registry, the kill switch and the read views work either way; anything else refuses boot |
 //! | `SCARAB_BROKER_ADDR` | env | the CredentialBroker's own listener (ADR-0072 §11), separate from the API so plugins never reach the public surface; default `0.0.0.0:8090`. Only bound with `SCARAB_PLUGINS=on` |
@@ -340,8 +342,12 @@ pub struct Config {
     /// `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`: what
     /// per-client limits count a request against, the connection's peer IP
     /// (unset or blank) or, on a connection from a trusted proxy, the
-    /// header that proxy writes the client's address into.
+    /// header that proxy writes the client's address into. With
+    /// `SCARAB_AUDIT_CLIENT_ADDRESS`, what is written down too.
     pub client_addresses: ClientAddresses,
+    /// The company's own privacy notice, linked to from the sign-in page
+    /// (`SCARAB_PRIVACY_NOTICE_URL`).
+    pub privacy_notice_url: Option<String>,
     /// Scarab's public base URL (ADR-0046): the run deep-link every forge
     /// status carries (`{public_url}/<org>/<repo>/runs/{id}`). Dev default
     /// `http://localhost:8080`.
@@ -862,7 +868,9 @@ impl Config {
         let client_addresses = ClientAddresses::resolve(
             env("SCARAB_CLIENT_IP_HEADER"),
             env("SCARAB_TRUSTED_PROXIES"),
+            env("SCARAB_AUDIT_CLIENT_ADDRESS"),
         )?;
+        let privacy_notice_url = evidence::privacy_notice::from_env(&env)?;
 
         // ADR-0061 s2's CAS-leg parallelism. Read here, not in the adapter: an
         // ambient env read there could neither fail the boot nor be reported.
@@ -1031,6 +1039,7 @@ impl Config {
             file_param_max_bytes,
             depot_outage_wait_secs,
             client_addresses,
+            privacy_notice_url,
             public_url,
             ui_url,
             github_app_id: env("SCARAB_GITHUB_APP_ID").filter(|v| !v.is_empty()),

@@ -54,7 +54,8 @@ Through your login provider. Scarab keeps no password and asks for no passkey at
 `scarab.sessions.maxHours`, used or not.
 
 **Evidence:** [sign-in records](/scarab-ci/get-started/deploy-helm/#sign-in-records) at `/v1/sign-ins`, for an owner. A refused sign-in names no person, and several can share
-one record. A wrong password is only in the provider's log. No record has a client address.
+one record. A wrong password is only in the provider's log. The client address is in a
+record only if you [turn that on](/scarab-ci/get-started/deploy-helm/#client-addresses), from then on.
 
 **Helps with:** SOC 2 CC6.1 (authentication). ISO A.8.5 (sign-in).
 
@@ -62,7 +63,9 @@ one record. A wrong password is only in the provider's log. No record has a clie
 
 Those to roles and secrets, and those that loosen a rule. One confirmation holds for 5 minutes, and the most sensitive changes ask each time. A person adds the first
 passkey within 5 minutes of a sign-in, so it is as safe as that sign-in. Passkeys synced between devices are accepted. An operator with the database login can
-reset somebody's passkeys with `scarab-server admin reset-passkeys`, which is recorded.
+reset somebody's passkeys with `scarab-server admin reset-passkeys`, and end everybody's sessions and tokens with
+[`scarab-server admin end-access`](/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens). Each of them records itself, with the
+Pod and the reason. Who it was is in the audit log of Kubernetes, if your cluster keeps one. The database login can also change these rows by hand, and that leaves no record.
 
 **Evidence:** **Organization settings › Security**, the row **Passkeys**: **Admins without one** names them, or it says that every admin has one. Owners without a passkey are
 named only to an owner. The API is `GET /v1/orgs/{org}/security/summary`.
@@ -81,7 +84,8 @@ end. Anybody with a role can make a token up to that role, and you cannot limit 
 ### Who approves a deploy, and can they approve their own?
 
 An [Environment](/scarab-ci/usage/environments/) names approvers. With `self_approval: refuse`, the approval of whoever
-[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve. The author of the commit is somebody
+[started or reran the Run](/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs), or pushed for it, does not count. If Scarab does not know who that was, two people must approve, unless an admin set `unknown_starter: usual_approvals`. The gate then says,
+while it waits, that the starter is not known. After the release the Run page looks like that of any other Run, so check the starter of each Run you sample. The author of the commit is somebody
 else if another person pushed it, and Scarab does not check that the commit was reviewed.
 
 **Evidence:** the Run page, with commit, starter, approver and time. To sample, filter a repository's Runs by Environment.
@@ -138,8 +142,9 @@ They need not: a Step can ask for a [cloud identity](/scarab-ci/usage/cloud-iden
 
 ### Can the records be altered?
 
-Not through Scarab. In Postgres, a trigger refuses to change or delete a security event. It does not stop `TRUNCATE`, and the server's own login owns the table and could remove it.
-Run events, approvals among them, have no such guard. So [send events](/scarab-ci/usage/sending-events/) to a store where nobody can alter them. The steps before a change, such as a
+Not through Scarab. In Postgres, a trigger refuses to change or delete a security event, and another one a Run's event, approvals among them. They stop a
+bug, a stray statement and a clean-up script. They do not stop `TRUNCATE`, and the server's own login owns both tables and can remove the triggers. A
+transaction that names one Run first can delete the events of that Run. So [send events](/scarab-ci/usage/sending-events/) to a store where nobody can alter them. The steps before a change, such as a
 confirmed passkey, are not sent and stay in Scarab.
 
 **Evidence:** the events in your store. Each delivery is signed with a key that Scarab and the receiver share, so it shows your receiver that Scarab sent it, and proves nothing to a third party.
@@ -148,10 +153,10 @@ confirmed passkey, are not sent and stay in Scarab.
 
 ### Who read a log or a file?
 
-The [access log](/scarab-ci/get-started/deploy-helm/#the-access-log) says so, once you set `scarab.accessLog: sensitive`. A line says that access was given, not how much arrived. A request without
+The [access log](/scarab-ci/get-started/deploy-helm/#the-access-log) says so, in the server's own log on stdout. It is on unless you set `scarab.accessLog: off`. A line says that access was given, not how much arrived. A request without
 a valid credential is only counted, and reading settings, Runs or their results leaves no line.
 
-**Evidence:** lines with the target `scarab_access` in your log store.
+**Evidence:** lines with the target `scarab_access` in your log store. Ship the server's log there: Scarab keeps no copy of these lines.
 
 **Helps with:** SOC 2 CC6.1, CC7.2, C1.1. ISO A.8.3, A.8.15 (reading, logging).
 
@@ -189,17 +194,19 @@ An audit often looks back over months, so set these before that period starts. N
 |---|---|---|
 | `scarab.sessions.maxHours` | what your policy says, such as 12 | 24 |
 | `scarab.tokens.maxDays` | what your policy says, such as 90 | 365 |
-| `scarab.accessLog` | `sensitive` | off |
+| `scarab.accessLog` | `sensitive`, and the server's log sent to your log store | `sensitive`; the lines are only in the server's log |
+| `scarab.audit.clientAddress` | `true` if your auditor wants to know from where people signed in. [Ask whoever handles privacy for you](/scarab-ci/get-started/deploy-helm/#client-addresses) first | `false`: no address is kept |
 | `events.webhook.url` and `secrets.eventsWebhookSecret` | your log store, or a service in front of it, and a signing key | none: nothing is sent |
 | `prometheusRule.enabled`, with `serviceMonitor.enabled` or a `selector` | `true` | `false` |
-| `metrics.port` | `9090` | none: `/metrics` is on the API's port and asks for no credential |
+| `metrics.port` | leave it set | `9090`, which the chart opens only inside the cluster, to Step Pods too. `/metrics` asks for no credential; a NetworkPolicy can limit it to Prometheus. After an upgrade with `--reuse-values` it can still be on the API's port: `curl -i https://<your-scarab>/metrics` must answer 404 |
 | `SCARAB_RETENTION_LOG_DAYS` and `SCARAB_RETENTION_ARTIFACT_DAYS` in `scarab.extraEnv` | as long as your auditor may ask for a Step's log, such as 400 | 30 and 90 |
 | `sslmode` in the Postgres URL | `verify-full`. With a CA of your own, add `sslrootcert` and mount the file in the server and the Depot | `prefer`: no TLS if the database does not offer it |
 | Approvers of each Environment that matters | two people or more, or a group | none: no approval is asked for |
 | `approval_gate.self_approval` of those Environments | `refuse` | `allow` |
+| `approval_gate.unknown_starter` of those Environments | leave it | `two_approvals` |
 | Fork Run approval of each org | `all`, if strangers can open pull requests | `agent_started` |
 
-Approvers and `self_approval` can also come [from Helm](/scarab-ci/usage/org-settings-from-helm/). Leave `scarab.oauth.signInReads` at `roles` and `scarab.devInsecure` at
+Approvers and these two settings can also come [from Helm](/scarab-ci/usage/org-settings-from-helm/). Leave `scarab.oauth.signInReads` at `roles` and `scarab.devInsecure` at
 `false`.
 
 Then do these once, and keep what comes out: an access review, a list of repository differences, a test that an event reaches your store, and a [restore of your backup](/scarab-ci/get-started/backup-and-restore/).
@@ -211,7 +218,7 @@ Then do these once, and keep what comes out: an access review, a list of reposit
 | Runs, their Steps, events, approvals and Policy decisions | for good |
 | Security events | for good |
 | People: name, handle, linked accounts. A handle can be an email address | for good |
-| Sign-in records | 400 days (`retention.signInDays`) |
+| Sign-in records, with the client address if you turned that on | 400 days (`retention.signInDays`) |
 | Sessions, as a hash | until they end |
 | API tokens, as a hash | 30 days after they ended |
 | Passkeys, the public key only | until removed |

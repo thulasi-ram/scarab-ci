@@ -16,39 +16,50 @@ and a Service answers from one of them.
 
 ## Who can read them
 
-`/metrics` asks for no credential. It is on the port of the API, so whoever can open the web UI can read it. It has numbers and no names of
-orgs, repositories or people.
-
-### Give it a port of its own
+`/metrics` asks for no credential. It has numbers and no names of orgs, repositories or people. The chart gives it a port of its own:
 
 ```yaml
 metrics:
-  port: 9090
+  port: 9090   # the default
 ```
 
-Then `/metrics` on the API's port answers 404, and the new port answers `/metrics` and nothing else. Outside Helm the setting is
-`SCARAB_METRICS_ADDR=0.0.0.0:9090`. It is off until you set it.
-
-The chart adds the Service `<release fullname>-metrics` for it, which is only reachable in the cluster also when the main Service is a load
+`/metrics` on the API's port answers 404, and port 9090 answers `/metrics` and nothing else.
+The chart has the Service `<release fullname>-metrics` for it, which is only reachable in the cluster also when the main Service is a load
 balancer, and its ServiceMonitor follows. With plugins on, the chart's NetworkPolicy for the server lets the port in. If you have a
 NetworkPolicy of your own for the server, add it there.
 
-The port asks for no credential either: every Pod that can reach the server can read it. To limit that to Prometheus, use a NetworkPolicy.
+Every Pod that can reach the server can read it. To limit that to Prometheus, use a NetworkPolicy.
 
-A server you scrape without the chart's ServiceMonitor has to be read on the new port from then on. During the upgrade, a Pod of the old version
-or the old values has no such port, and Prometheus shows it as down until it is replaced.
+To read it by hand:
+
+```sh
+kubectl port-forward -n scarab svc/scarab-metrics 9090
+curl http://localhost:9090/metrics
+```
+
+To keep `/metrics` on the API's port, set `metrics.port: ""`. Whoever can open the web UI can then read it, unless you
+[block it at the proxy](#block-it-at-the-proxy).
+
+A server that runs without the chart has `/metrics` on the API's port until you set `SCARAB_METRICS_ADDR=0.0.0.0:9090`. The server does not open a
+second port that nobody asked for: it may be taken, and then the server could not start. Its log says at the start which port it is.
+
+### After an upgrade from 0.37 or older
+
+Up to 0.37 `/metrics` was on the API's port. If you have a scraper or a script of your own that reads it there, change it to port 9090 of the Pods, or to
+the Service `<release fullname>-metrics`. The chart's ServiceMonitor changes by itself. During the upgrade, a Pod of the old version
+has no such port, and Prometheus shows it as down until it is replaced. An upgrade with `--reuse-values` keeps the old port.
 
 The Data Depot's `/metrics` is on its only port, 8080. The chart never opens it outside the cluster. If a NetworkPolicy of yours limits who
 reaches the Depot, let Prometheus in on that port. Charts up to 0.37 read only
 the server with `serviceMonitor.enabled`, so with the upgrade such an install gets new targets, and a general alert for targets that are down
 can fire for them.
 
-A server image from before these settings ignores `metrics.port`: `/metrics` stays on the API's port and the new targets are down. If you pin
-`image.tag`, raise it with the chart.
+A server image of 0.37 or older ignores `metrics.port`: `/metrics` stays on the API's port and the new targets are down. If you pin
+`image.tag`, raise it with the chart, or set `metrics.port: ""` until you do.
 
 ### Block it at the proxy
 
-If you keep one port, let the proxy in front of Scarab answer 404.
+If you keep `/metrics` on the API's port, let the proxy in front of Scarab answer 404.
 
 ingress-nginx, where the administrator allows snippets (`allow-snippet-annotations`):
 

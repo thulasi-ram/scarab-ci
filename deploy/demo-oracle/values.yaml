@@ -201,8 +201,9 @@ service:
   port: 80
 
 # Off: no Prometheus Operator on this box, so the CRD does not exist and the
-# render would fail. /metrics is still served on the API's port, since
-# metrics.port is not set. Port-forward it if you want it.
+# render would fail. To read /metrics, port-forward the Service scarab-metrics,
+# port 9090 (the chart's metrics.port): the API's port, which the tunnel opens to
+# the internet, answers 404 for it.
 serviceMonitor:
   enabled: false
 

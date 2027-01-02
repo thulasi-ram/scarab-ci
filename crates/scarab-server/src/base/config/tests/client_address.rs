@@ -236,3 +236,60 @@ fn client_ip_header_is_unset_by_default_and_refuses_an_invalid_name() {
         );
     }
 }
+
+/// Kills: an address written down by an install that asked for none; a switch
+/// that is taken for off without a word; no warning where a proxy's address may be
+/// kept for everybody's, or one on every start; a notice that would be a script or a
+/// page anybody on the way can change; the value, which can hold a password, in
+/// the message.
+#[test]
+fn an_address_is_recorded_only_when_asked_and_a_notice_is_https() {
+    let read = |vars: &[(&'static str, &'static str)]| {
+        let vars: &'static [(&'static str, &'static str)] = Box::leak(vars.to_vec().into());
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+    };
+    let recorded = |vars: &[(&'static str, &'static str)]| {
+        let c = read(vars).unwrap();
+        c.client_addresses
+            .to_record(&HeaderMap::new(), &from_peer())
+    };
+    const KEEP: &str = "SCARAB_AUDIT_CLIENT_ADDRESS";
+    assert_eq!(recorded(&[]), None);
+    assert_eq!(recorded(&[(KEEP, "false")]), None);
+    assert_eq!(recorded(&[(KEEP, "true")]).as_deref(), Some(PEER));
+    for bad in ["full", "1", "on"] {
+        let err = read(&[(KEEP, bad)]).unwrap_err();
+        assert_eq!(err, ConfigError::InvalidAuditClientAddress(bad.into()));
+    }
+    const HEADER: [(&str, &str); 2] = [
+        ("SCARAB_CLIENT_IP_HEADER", "X-Real-IP"),
+        ("SCARAB_TRUSTED_PROXIES", "192.0.2.16/28"),
+    ];
+    for (vars, warns) in [
+        (vec![], false),
+        (vec![(KEEP, "true")], true),
+        (vec![(KEEP, "true"), HEADER[0], HEADER[1]], false),
+    ] {
+        let c = read(&vars).unwrap();
+        assert_eq!(c.client_addresses.warning().is_some(), warns, "{vars:?}");
+    }
+
+    const NOTICE: &str = "SCARAB_PRIVACY_NOTICE_URL";
+    assert_eq!(read(&[(NOTICE, " ")]).unwrap().privacy_notice_url, None);
+    let good = "https://acme.example/privacy?lang=de";
+    let c = read(&[(NOTICE, good)]).unwrap();
+    assert_eq!(c.privacy_notice_url.as_deref(), Some(good));
+    for bad in [
+        "http://acme.example/privacy",
+        "javascript:alert(1)",
+        "acme.example/privacy",
+        "https://amy:hunter2@acme.example/privacy",
+    ] {
+        let err = read(&[(NOTICE, bad)]).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidPrivacyNoticeUrl(_)),
+            "{bad}: {err}"
+        );
+        assert!(!err.to_string().contains(bad), "{err}");
+    }
+}

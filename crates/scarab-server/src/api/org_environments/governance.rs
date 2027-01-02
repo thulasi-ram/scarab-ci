@@ -454,6 +454,12 @@ pub struct PutApprovalGateRules {
     /// what is stored.
     #[serde(default)]
     pub self_approval: Option<super::SelfApprovalSettingDto>,
+    /// `two_approvals` (default) or `usual_approvals`: what a Run needs when
+    /// Scarab does not know who started it, where `self_approval` is `refuse`.
+    /// `two_approvals` → `usual_approvals` needs a step-up. Omitted keeps what
+    /// is stored.
+    #[serde(default)]
+    pub unknown_starter: Option<super::UnknownStarterDto>,
 }
 
 /// A Project overlay (`…/projects/{project}/overlay`) body: the baseline's
@@ -652,6 +658,11 @@ pub(crate) async fn put_environment_protection(
                     .self_approval
                     .map(Into::into)
                     .unwrap_or(current.protection.approval_gate.self_approval),
+                unknown_starter: body
+                    .approval_gate
+                    .unknown_starter
+                    .map(Into::into)
+                    .unwrap_or(current.protection.approval_gate.unknown_starter),
             },
         },
         &[],
