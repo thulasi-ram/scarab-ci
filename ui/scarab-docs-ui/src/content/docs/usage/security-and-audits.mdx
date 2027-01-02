@@ -192,7 +192,7 @@ An audit often looks back over months, so set these before that period starts. N
 | `scarab.accessLog` | `sensitive`, and the server's log sent to your log store | `sensitive`; the lines are only in the server's log |
 | `events.webhook.url` and `secrets.eventsWebhookSecret` | your log store, or a service in front of it, and a signing key | none: nothing is sent |
 | `prometheusRule.enabled`, with `serviceMonitor.enabled` or a `selector` | `true` | `false` |
-| `metrics.port` | `9090` | none: `/metrics` is on the API's port and asks for no credential |
+| `metrics.port` | leave it set | `9090`, which the chart opens only inside the cluster. `/metrics` asks for no credential |
 | `SCARAB_RETENTION_LOG_DAYS` and `SCARAB_RETENTION_ARTIFACT_DAYS` in `scarab.extraEnv` | as long as your auditor may ask for a Step's log, such as 400 | 30 and 90 |
 | `sslmode` in the Postgres URL | `verify-full`. With a CA of your own, add `sslrootcert` and mount the file in the server and the Depot | `prefer`: no TLS if the database does not offer it |
 | Approvers of each Environment that matters | two people or more, or a group | none: no approval is asked for |

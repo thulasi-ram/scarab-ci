@@ -1032,7 +1032,7 @@ for role in scheduler executor; do
   grep -qF 'up{job="t-scarab", namespace="default"}' <<<"$got" || fail "scarab.role=$role: ScarabNotReady looks at other releases: $got"
 done
 
-# 19. The port of /metrics.
+# 19. The port of /metrics: one of its own by default.
 pick() { yq "select(.kind == \"$1\" and .metadata.name == \"$2\")" <<<"$out" | yq "$3" -o=json -I=0; }
 for unset in '""' null; do
   out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set-json "metrics.port=$unset")
@@ -1040,7 +1040,7 @@ for unset in '""' null; do
   [ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0].port')" = '"http"' ] || fail "the ServiceMonitor does not read the API's port with metrics.port=$unset"
 done
 helm template t "$chart" --set metrics=null >/dev/null || fail "the values of an older chart, without metrics, do not render"
-out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2 -f <(echo 'metrics: {port: 9090}'))
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2)
 [ "$(pick ConfigMap t-scarab .data.SCARAB_METRICS_ADDR)" = '"0.0.0.0:9090"' ] || fail "metrics.port does not reach SCARAB_METRICS_ADDR"
 [ "$(pick Deployment t-scarab '[.spec.template.spec.containers[0].ports[] | select(.name == "metrics") | .containerPort]')" = "[9090]" ] || fail "the server's Pod has no port named metrics"
 [ "$(pick Service t-scarab '[.spec.ports[].name]')" = '["http"]' ] || fail "the main Service, which can be a load balancer, has the port of /metrics"

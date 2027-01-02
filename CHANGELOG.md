@@ -47,6 +47,16 @@ release.yml uses that version's section as the GitHub Release text. See
     admin.
 
   [Who sets a value in place of the org's](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#who-sets-a-value-in-place-of-the-orgs).
+- **`/metrics` leaves the port of the API, with the Helm chart.** It asks for no credential, and whoever could open the web UI could read it. It is now
+  on port 9090 of the server's Pods and on the Service `<release fullname>-metrics`, and the API's port answers 404.
+  - What to do: if a scraper, a dashboard or a script of yours reads `/metrics` of the server on port 8080 or through the main Service, point it at
+    the new port. If a NetworkPolicy of yours covers the server, let Prometheus in there.
+  - The chart's ServiceMonitor follows by itself. The Data Depot's `/metrics` stays where it is.
+  - If you pin `image.tag` to 0.37 or older with this chart, set `metrics.port: ""`: that server does not know the setting, and the targets would be down.
+  - If port 9090 is already your `plugins.brokerPort`, the render fails and says so. Pick another one.
+  - To keep it as it was, set `metrics.port: ""`. A server without the chart keeps it on the API's port until you set `SCARAB_METRICS_ADDR`.
+
+  [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
 - **A JSON body with a missing or mistyped field gets 400, and no longer 422,** from every call for Environments, Policies, libraries, GitHub Apps,
   plugin frames, loopback redirects and linking an identity. Other calls already did this. The text still names the field. A script that looks for 422 from
   these has to look for 400.
@@ -91,11 +101,10 @@ release.yml uses that version's section as the GitHub Release text. See
   webhook. Among them: no server schedules, and a record was lost. It is off by default. Three new counters say how many security events, sign-in records and plugin calls were
   not recorded although the change was made, and `scarab_scheduler_last_pass_age_seconds` says whether the scheduler moves.
   [Metrics and alerts](https://thulasi-ram.github.io/scarab-ci/usage/metrics/).
-- **`/metrics` can have a port of its own.** It asks for no credential and is on the API's port, so whoever can open the web UI can read it.
-  `metrics.port: 9090` moves it to a Service that is only reachable in the cluster, and the ServiceMonitor follows. It is off until you set
-  it. The docs also say how to block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway.
+- **`/metrics` has a port of its own,** 9090, on a Service that is only reachable in the cluster (see Breaking changes). The docs also say how to
+  block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway, for an install that keeps it on the API's port.
   If you have `serviceMonitor.enabled`, the upgrade adds the Data Depot to what Prometheus reads. If a NetworkPolicy of yours limits who
-  reaches the Depot, let Prometheus in on its port 8080, or those targets are down. An older server image ignores `metrics.port`.
+  reaches the Depot, let Prometheus in on its port 8080, or those targets are down.
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
 - **The server writes down who read a log or a file.** It writes one line to its
   own log for each read of a log, a workspace, an artifact, a file input, the security events and a few more: who, through which token or
