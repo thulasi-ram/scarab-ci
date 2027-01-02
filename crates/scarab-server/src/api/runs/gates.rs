@@ -68,7 +68,9 @@ pub struct RejectGateRequest {
     pub reason: String,
 }
 
-/// Approve a `manual` gate. The authenticated principal's
+/// Approve a manual gate
+///
+/// The authenticated principal's
 /// approval is recorded on the event log (append-only, idempotent).
 ///
 /// The body names the wait the approval is of (`attempt`). The step must be
@@ -740,6 +742,8 @@ fn attempt_missing(run: &RunId) -> ApiError {
     ))
 }
 
+/// Release an external gate with its token
+///
 /// Release an **external** gate by presenting its token — the path an
 /// outside system (a deploy webhook, a change-management tool) uses instead of an
 /// interactive approval. The token, in `x-scarab-gate-token`, is

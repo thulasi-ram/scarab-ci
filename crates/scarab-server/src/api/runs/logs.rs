@@ -22,6 +22,8 @@ use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
 
+/// Follow the logs of every step of a run
+///
 /// Server-Sent-Events of step **log bodies**: replays every
 /// committed chunk of every step and attempt (decompressed from the object
 /// store, indexed by Postgres offsets) in batches of up to 256 KiB, then — while
@@ -80,6 +82,8 @@ pub(crate) struct StepLogsQuery {
     tail: Option<u64>,
 }
 
+/// Follow the logs of one step
+///
 /// SSE of ONE step's log bodies, the source for the run detail's
 /// per-step fold. Same machinery as the run-wide `/logs`, scoped to the step —
 /// and, with `?attempt=`, to a single attempt so a rerun's earlier (failed)
@@ -305,6 +309,8 @@ async fn raw_log_response(
         .map_err(|e| ApiError::Db(DbError::Other(format!("raw log response: {e}"))))
 }
 
+/// Download the log of one try of a step
+///
 /// One try's whole log as a plain-text download, streamed chunk by chunk from
 /// the object store (no tail, no cut). `?sidecar=` reads that sidecar's log for
 /// the same try. Same authz as the SSE route. Read at the run's tenant.
@@ -383,6 +389,8 @@ pub(crate) async fn get_step_logs_raw(
     raw_log_response(&st, &run, &read_step, &attempt, &filename, markers).await
 }
 
+/// List a run's shared services
+///
 /// The shared services of a run's **current Take**, name-ordered —
 /// each with its lifecycle status, for the run detail's Services panel beside the
 /// DAG. A shared service is not a DAG node, so it is never folded into the step
@@ -433,6 +441,8 @@ pub(crate) struct ServiceLogsQuery {
     tail: Option<u64>,
 }
 
+/// Follow the logs of a shared service
+///
 /// SSE of ONE shared service's log output, the source for the
 /// run detail's Services panel "logs" view. Best-effort, the SAME reliability
 /// class and pipeline as step logs: replays committed chunks then
@@ -517,6 +527,8 @@ fn service_take(
     Ok(take)
 }
 
+/// Download the log of a shared service
+///
 /// One shared service instance's whole log as a plain-text download, streamed
 /// chunk by chunk from the object store (no tail, no cut), the counterpart of
 /// the step raw route. `?take=` reads an older Take's instance; absent = the

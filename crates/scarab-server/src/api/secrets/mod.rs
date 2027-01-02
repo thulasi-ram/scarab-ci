@@ -332,7 +332,9 @@ fn note_scope(guard: &GuardCtx, scope: &scarab_secrets::SecretScope) {
 /// [`scope_key`](scarab_secrets::SecretScope::scope_key).
 pub(crate) const SCOPE_NOTED: &str = "secret_scope";
 
-/// Define (or overwrite) a secret at a scope. The value is stored
+/// Create or overwrite a secret at a scope
+///
+/// The value is stored
 /// envelope-encrypted and is **never** returned by any endpoint. Administering
 /// secrets requires the Administer capability. A repository's value for an
 /// Environment that the org has its own value of that name for needs it on the
@@ -432,7 +434,7 @@ pub(crate) async fn put_secret(
     Ok(Json(stored).into_response())
 }
 
-/// List the secret **names** at a scope — never the values.
+/// List the secret names at a scope, never the values
 #[utoipa::path(
     get,
     path = "/v1/secrets",
@@ -463,7 +465,9 @@ pub(crate) async fn list_secrets(
     Ok(Json(SecretListResponse { names }))
 }
 
-/// Delete a secret at a scope. Idempotent. A repository's value that stands in
+/// Delete a secret at a scope
+///
+/// Idempotent. A repository's value that stands in
 /// front of the org's own for the Environment needs Administer on the Org.
 #[utoipa::path(
     delete,
@@ -563,7 +567,7 @@ pub(crate) async fn get_environment(
 /// The Environments this repo's Project may deploy into or holds an overlay
 /// or privilege grant in (ADR-0071), by name, each with its baseline,
 /// overlay and effective rules computed server-side. Read capability.
-#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "The environments this project may deploy into, with baseline/overlay/effective rules", responses((status = 200, body = [crate::api::org_environments::ProjectEnvironmentDto])))]
+#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "List the environments a project may deploy into, with their rules", responses((status = 200, body = [crate::api::org_environments::ProjectEnvironmentDto])))]
 pub(crate) async fn list_environments(
     State(st): State<AppState>,
     headers: HeaderMap,

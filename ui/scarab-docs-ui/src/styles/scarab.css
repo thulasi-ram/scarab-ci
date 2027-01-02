@@ -227,6 +227,25 @@ site-search button[data-open-modal]:hover > kbd {
   border-color: var(--border);
 }
 
+/* The section of each search result (src/middleware.ts), above its title. */
+#starlight__search .pagefind-ui__result-inner {
+  display: flex;
+  flex-direction: column;
+}
+#starlight__search .pagefind-ui__result-tags {
+  order: -1;
+  margin: 0;
+  padding: 0.75rem 0 0 var(--sl-search-result-pad-inline-start);
+}
+#starlight__search .pagefind-ui__result-tag {
+  margin: 0;
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.2rem;
+  font: 500 0.75rem/1.5 var(--sl-font-mono);
+  color: var(--scarab-emerald);
+  background: color-mix(in oklab, var(--scarab-emerald) 10%, transparent);
+}
+
 /* Lucode keeps the previous and next links on one line, so two long titles made
  * the page wider than a phone. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }

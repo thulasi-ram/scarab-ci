@@ -1479,7 +1479,7 @@ pub(crate) async fn get_loopback_redirects(
     path = "/v1/orgs/{org}/oauth/loopback-redirects",
     params(("org" = String, Path, description = "org")),
     request_body = LoopbackRedirectsDto,
-    summary = "Allow or refuse apps on a person's computer (loopback redirects; step-up to allow)",
+    summary = "Allow or refuse apps on a person's computer (step-up to allow)",
     responses(
         (status = 200, body = LoopbackRedirectsDto),
         (status = 400, description = "a body that is not `{\"allowed\": true}` or `{\"allowed\": false}`"),

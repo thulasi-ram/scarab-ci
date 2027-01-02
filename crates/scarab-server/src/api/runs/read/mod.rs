@@ -1352,6 +1352,8 @@ async fn stored_forge_token_asks(
         .unwrap_or_default())
 }
 
+/// Follow a run's events
+///
 /// Server-Sent-Events tail of the run's append-only event log — the status
 /// timeline: RunCreated, transitions, attempt start/finish.
 #[utoipa::path(
@@ -1387,6 +1389,8 @@ pub(crate) async fn get_events(
     Ok(Sse::new(stream::iter(items)))
 }
 
+/// List a repository's recent runs
+///
 /// A repo's most recent runs, newest first — the dashboard's per-repo
 /// history and pass/fail chart source. Scoped to the repo's tenant.
 #[utoipa::path(

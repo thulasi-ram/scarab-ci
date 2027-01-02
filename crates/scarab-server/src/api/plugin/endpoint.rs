@@ -174,7 +174,7 @@ pub(crate) async fn plugin_endpoint(
         ("org" = String, Path, description = "org"),
         ("label" = String, Path, description = "a label an org admin pointed at a plugin's endpoint")
     ),
-    summary = "Call a plugin's endpoint at its readable address, with an OAuth token granted for it",
+    summary = "Call a plugin's endpoint by its readable address, with an OAuth token for it",
     request_body(content = Object, description = "one JSON value, in the form the plugin's endpoint takes"),
     responses(
         (status = 200, description = "the plugin's answer, passed on as data"),

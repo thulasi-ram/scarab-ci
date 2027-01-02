@@ -157,6 +157,8 @@ fn decode_cursor(raw: &str) -> Result<PendingGateKey, ApiError> {
     serde_json::from_slice(&bytes).map_err(|_| bad())
 }
 
+/// List the gates waiting on the calling plugin
+///
 /// List the open waits of the gates that name the calling plugin. Only a plugin's `scarab-api` token is accepted; another org's list
 /// is a 404. The query reads current state, so a restarted plugin catches up
 /// with nothing to replay.

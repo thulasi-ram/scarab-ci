@@ -22,6 +22,8 @@ use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
 
+/// Open a debug shell in a running step's Pod
+///
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
 /// debug surface). Gated behind `Administer` — exec is the most privileged
 /// surface. Only a running step has a live Pod (they are `restartPolicy: Never`
@@ -171,6 +173,8 @@ async fn carry<E>(
     }
 }
 
+/// Open a debug shell in a fresh Pod of a finished step
+///
 /// WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its
 /// image, its output workspace snapshot re-materialized at `/workspace` —
 /// running `sleep` so the operator can shell in and debug. The
