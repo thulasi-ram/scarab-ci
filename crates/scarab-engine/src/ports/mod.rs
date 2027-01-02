@@ -1800,13 +1800,13 @@ pub trait RetentionStore: Send + Sync {
     /// delete.
     async fn run_settlements(&self, runs: &[RunId]) -> Result<Vec<RunSettlement>, DbError>;
 
-    /// Prune a run's log index in one transaction (ADR-0050): tombstone
-    /// every stream of the run (`closed`, `pruned`), delete its units'
-    /// ledgers (`log_units`, their generations and `log_legacy_units`
-    /// rows), delete its index rows, and note the run for a second delete
-    /// of its bodies later. A late fenced append is refused by the
-    /// tombstone, and no new stream row is made for the run. The caller
-    /// deletes the bodies it returns after it.
+    /// Prune a run's log index in one transaction (ADR-0050): mark every
+    /// stream and every log unit the run has now as pruned (`closed`), delete
+    /// its units' ledgers (`log_units`, their generations and
+    /// `log_legacy_units` rows), delete its index rows, and note the run for a
+    /// second delete of its bodies later. A late append of such a unit is
+    /// refused. An Attempt that starts after this, by a Rerun or a Retry, stores
+    /// its log. The caller deletes the bodies it returns after it.
     ///
     /// `None`, and nothing is written, when the run is no longer due by
     /// `now` and `periods` as [`prunable_log_runs`](Self::prunable_log_runs)
@@ -1820,13 +1820,26 @@ pub trait RetentionStore: Send + Sync {
     ) -> Result<Option<DueFiles>, DbError>;
 
     /// Runs whose log index was pruned before `before` and whose bodies are
-    /// due their second delete by prefix (a writer refused after its PUT
-    /// can leave a body behind the first one).
+    /// due their second delete (a writer refused after its PUT can leave a
+    /// body behind the first one), which covers the streams of
+    /// [`pruned_log_streams`](Self::pruned_log_streams).
     async fn log_runs_to_redelete(
         &self,
         before: Timestamp,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError>;
+
+    /// The streams of `run` whose log was pruned, with one for each log unit
+    /// that had none: a body stored under one of them, or under a sidecar
+    /// stream of one, belongs to no log that can still be read.
+    async fn pruned_log_streams(&self, run: &RunId) -> Result<Vec<crate::LogStreamId>, DbError>;
+
+    /// Take over up to `limit` Runs that a server built before
+    /// [`pruned_log_streams`](Self::pruned_log_streams) pruned: mark every log
+    /// unit each has now as pruned, and queue it for the second delete of this
+    /// version. Until then such a Run takes no new stream, as that server
+    /// deletes all its bodies by prefix.
+    async fn adopt_old_log_prunes(&self, limit: u32) -> Result<(), DbError>;
 
     /// The second delete of `run`'s bodies is done.
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError>;

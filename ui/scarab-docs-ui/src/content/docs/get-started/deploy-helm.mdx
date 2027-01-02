@@ -1046,7 +1046,8 @@ retention_profile: audit
 
 A Run that names no profile gets the one with `default: true`. So does a Run whose profile is no longer in the
 file. Without a default profile the server's own periods apply to both. The days count from the end of the Run, and a
-Rerun starts them again for the files that the Run still has. **A Rerun of a Run whose logs were deleted stores no logs.**
+Rerun starts them again for the files that the Run still has. A Rerun of a Run whose logs were deleted stores the
+logs of its own Attempts.
 The server's log has a line for each Run whose logs or artifacts it deletes, with the profile that the Run names and the
 days that applied, so a misspelled name shows there.
 

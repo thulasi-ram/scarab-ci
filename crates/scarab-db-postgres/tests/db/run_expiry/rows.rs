@@ -53,6 +53,7 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
     ("leases", RunRows::ByText("resource")),
     ("log_chunks", RunRows::Before),
     ("log_prune_pending", RunRows::Before),
+    ("log_redeletes", RunRows::Before),
     ("artifacts", RunRows::Before),
     ("depot_drain_records", RunRows::Before),
     ("depot_fence_borrows", RunRows::Before),

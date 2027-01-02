@@ -335,6 +335,68 @@ async fn logs_and_artifacts_go_by_the_runs_profile() {
     tdb.cleanup().await;
 }
 
+/// A Rerun in the ten minutes between the two deletes of a Run's logs. The second
+/// one takes what a late writer of the pruned Attempt left, its sidecar too, and
+/// leaves the log of the Rerun, with a body that no index names yet.
+/// Kills: a second delete of everything under `logs/<run>/`; one that spares a
+/// body the pruned Attempt stored late.
+#[tokio::test]
+async fn the_second_delete_leaves_the_log_of_a_rerun() {
+    let Some((tdb, db)) = fresh_pg().await else {
+        return;
+    };
+    let store = Arc::new(InMemoryObjectStore::new());
+    let ended = [
+        (RunStatus::Pending, RunStatus::Running),
+        (RunStatus::Running, RunStatus::Succeeded),
+    ];
+    seed_run_with_log(&db, &store, "r", &ended, Timestamp(0)).await;
+    let store_dyn: Arc<dyn ObjectStore> = store.clone();
+    let cfg = RetentionConfig {
+        logs: RetentionPeriods::flat(DAY_MS),
+        artifacts: RetentionPeriods::flat(DAY_MS),
+        secret_inputs: RetentionPeriods::flat(DAY_MS),
+        webhook_delivery_ttl_ms: DAY_MS,
+    };
+    let sweep = async |at: i64| {
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(at));
+        sweep_retention(db.as_ref(), &store_dyn, &clock, "sweeper-1", &cfg)
+            .await
+            .unwrap()
+    };
+    sqlx::query("UPDATE runs SET updated_at = 0")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(sweep(2 * DAY_MS).await, 1);
+
+    sqlx::query("UPDATE runs SET status = 'running'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let (late, kept) = (
+        ["logs/r/s1/a1/late", "logs/r/s1::service-0/a1/late"],
+        ["logs/r/s1/a2/0", "logs/r/s1/a2/not-in-the-index"],
+    );
+    for key in late.into_iter().chain(kept) {
+        store.put(key, b"line".to_vec()).await.unwrap();
+    }
+    let (run, step, rerun) = (
+        RunId("r".into()),
+        StepId("s1".into()),
+        AttemptId("a2".into()),
+    );
+    scarab_testkit::seed_log_row(db.as_ref(), &run, &step, &rerun, kept[0], 4).await;
+
+    sweep(2 * DAY_MS + 11 * 60 * 1000).await;
+    let left = store.list_objects("logs/r/").await.unwrap();
+    let mut left: Vec<String> = left.into_iter().map(|o| o.key).collect();
+    left.sort();
+    assert_eq!(left, kept);
+    assert_eq!(db.log_chunks(&run, &step, &rerun).await.unwrap().len(), 1);
+    tdb.cleanup().await;
+}
+
 /// Objects of two Runs, `r1` and `r2`. The first delete reopens the Run that the
 /// sweep has not come to. That commits once another session waits for it, or after
 /// 2 seconds when none does.

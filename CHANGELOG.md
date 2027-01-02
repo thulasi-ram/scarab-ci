@@ -74,7 +74,7 @@ release.yml uses that version's section as the GitHub Release text. See
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An
@@ -149,6 +149,12 @@ release.yml uses that version's section as the GitHub Release text. See
     `code` first.
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
+
+### Bug Fixes
+
+- **A Rerun of a Run whose logs were deleted keeps its own log.** After the retention period deleted a Run's logs, a Rerun or Retry of that Run
+  stored none: its log stayed empty. Now only the logs of the earlier attempts stay deleted. While servers of both versions run, a Run whose logs
+  the older one deletes stores no new log until a new server has taken it over, which is a few minutes.
 
 ### Tests
 

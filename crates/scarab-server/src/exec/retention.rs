@@ -12,14 +12,17 @@
 //!
 //! Artifacts go before their index (at-least-once): a crash between the two
 //! leaves the index behind, and the next sweep retries. Logs go after theirs, and
-//! once more by prefix on a later pass.
+//! once more on a later pass.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::stores::{LeaseStore, RetentionStore};
-use scarab_engine::{Clock, Db, RunId, Timestamp};
+use scarab_engine::{Clock, Db, LogStreamId, RunId, Timestamp};
 use scarab_storage::ObjectStore;
+
+use crate::logs::stream_of_body;
 
 mod credentials;
 pub use credentials::{
@@ -473,7 +476,7 @@ pub struct StepUpStores {
 /// stream of the run (a late append is refused), purges its units' value
 /// ledgers and deletes its index; then the bodies that the index named are
 /// deleted. A writer refused after its PUT can leave a body that no index
-/// names, so the prefix `logs/{run}/` is deleted on a later pass
+/// names, so those under `logs/{run}/` are deleted once more on a later pass
 /// ([`redelete_pruned_logs`]). `false`, and nothing is deleted, when the run is
 /// no longer due.
 async fn prune_run_logs(
@@ -539,34 +542,55 @@ async fn delete_objects(
     Ok(())
 }
 
-/// How long after a run's log index is pruned its bodies are deleted by
-/// prefix a second time.
+/// How long after a run's log index is pruned its bodies are deleted a second
+/// time.
 const REDELETE_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// The second delete of the bodies of runs pruned more than
-/// [`REDELETE_AFTER_MS`] ago, everything under `logs/{run}/`. That holds nothing a
-/// Rerun stored meanwhile, only because a run whose log was pruned takes no new
-/// stream. If it ever does, this must be limited to the streams that were pruned.
+/// [`REDELETE_AFTER_MS`] ago: those under `logs/{run}/` of a stream that was
+/// pruned. An Attempt of a later Rerun or Retry has its own stream, and its bodies
+/// stay, also one that no index names yet.
 async fn redelete_pruned_logs(
     db: &(impl RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     now: Timestamp,
 ) -> Result<(), String> {
+    db.adopt_old_log_prunes(SWEEP_BATCH)
+        .await
+        .map_err(|e| e.to_string())?;
     let runs = db
         .log_runs_to_redelete(Timestamp(now.0 - REDELETE_AFTER_MS), SWEEP_BATCH)
         .await
         .map_err(|e| e.to_string())?;
     for run in runs {
-        let prefix = format!("logs/{}/", run.0);
-        let bodies = store.list_objects(&prefix).await;
-        let bodies = bodies.map_err(|e| format!("list {prefix}: {e}"))?;
-        let keys: Vec<String> = bodies.into_iter().map(|body| body.key).collect();
+        let keys = pruned_bodies(db, store, &run).await?;
         delete_objects(store, &run, &keys).await?;
         db.forget_log_run_redelete(&run)
             .await
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The keys under `logs/{run}/` of a stream that was pruned, or of a sidecar
+/// stream whose Attempt was.
+async fn pruned_bodies(
+    db: &(impl RetentionStore + ?Sized),
+    store: &Arc<dyn ObjectStore>,
+    run: &RunId,
+) -> Result<Vec<String>, String> {
+    let pruned = db.pruned_log_streams(run).await;
+    let pruned: HashSet<LogStreamId> = pruned.map_err(|e| e.to_string())?.into_iter().collect();
+    let prefix = format!("logs/{}/", run.0);
+    let bodies = store.list_objects(&prefix).await;
+    let bodies = bodies.map_err(|e| format!("list {prefix}: {e}"))?;
+    Ok(bodies
+        .into_iter()
+        .map(|body| body.key)
+        .filter(|key| {
+            stream_of_body(key).is_some_and(|s| pruned.contains(&s) || pruned.contains(&s.unit()))
+        })
+        .collect())
 }
 
 /// The [`WorkspaceSnapshots`](scarab_engine::WorkspaceSnapshots) adapter over the

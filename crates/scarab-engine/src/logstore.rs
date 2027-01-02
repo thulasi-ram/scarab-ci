@@ -647,7 +647,7 @@ pub trait LogStore: Send + Sync {
     /// store derives from the stream id ([`crate::LogLease::resource`]), held
     /// by `(owner, term)`. In one transaction: that lease row is held `FOR
     /// SHARE`; the `log_streams` row is locked, or created from the rows
-    /// already stored when missing, unless the run's log was pruned (then
+    /// already stored when missing, unless the log of its unit was pruned (then
     /// [`LogAppendError::Closed`]); a stream that is not `open` refuses
     /// ([`LogAppendError::Closed`]); an `Output` row refuses a unit with no
     /// `log_units` row, a purged one, or a `values_gen` that is not the
@@ -842,7 +842,7 @@ pub trait LogStore: Send + Sync {
     /// replica reads them once more though no tail of this process saw them
     /// end, in three legs of at most `limit` each, each resuming after
     /// `cursor`'s key for it:
-    /// - settled `log_units` rows not purged, of a run not pruned, with
+    /// - settled `log_units` rows not purged, whose log was not pruned, with
     ///   fewer than `stream_count` terminal streams (a stream with no row
     ///   is not terminal);
     /// - `log_legacy_units` (units running when the ledger was added) that

@@ -248,8 +248,9 @@ struct InMemoryState {
     /// Per-unit `log_units` rows and their sealed generations.
     log_units: HashMap<(RunId, StepId, AttemptId), scarab_engine::LogUnitRow>,
     log_unit_values: HashMap<(RunId, StepId, AttemptId), Vec<scarab_engine::SealedGeneration>>,
-    /// Runs whose log index was pruned, by when.
-    log_prune_pending: HashMap<RunId, Timestamp>,
+    /// Runs whose log index was pruned, by when, until the second delete of
+    /// their bodies.
+    log_redeletes: HashMap<RunId, Timestamp>,
     /// Units an earlier version launched (`log_legacy_units`).
     log_legacy_units: std::collections::HashSet<(RunId, StepId, AttemptId)>,
     /// When the log store's ledger was added (`log_store_epoch`): when this
