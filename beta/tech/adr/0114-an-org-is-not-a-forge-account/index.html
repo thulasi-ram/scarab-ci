@@ -1,0 +1,2232 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar class="astro-vdxcvpsm"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>0114. An Org is not a forge account | Scarab</title><link rel="canonical" href="https://thulasi-ram.github.io/scarab-ci/beta/tech/adr/0114-an-org-is-not-a-forge-account/"/><link rel="sitemap" href="/scarab-ci/beta/sitemap-index.xml"/><link rel="icon" href="/scarab-ci/beta/favicon.ico" sizes="32x32"/><link rel="apple-touch-icon" href="/scarab-ci/beta/apple-touch-icon.png"/><link rel="shortcut icon" href="/scarab-ci/beta/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.4.14"/><meta name="generator" content="Starlight v0.41.11"/><meta property="og:title" content="0114. An Org is not a forge account"/><meta property="og:type" content="article"/><meta property="og:url" content="https://thulasi-ram.github.io/scarab-ci/beta/tech/adr/0114-an-org-is-not-a-forge-account/"/><meta property="og:locale" content="en"/><meta property="og:site_name" content="Scarab"/><meta name="twitter:card" content="summary_large_image"/><meta name="robots" content="noindex"/><script>
+	window.StarlightThemeProvider = (() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+		return {
+			updatePickers(theme = storedTheme || 'auto') {
+				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
+					const select = picker.querySelector('select');
+					if (select) select.value = theme;
+					/** @type {HTMLTemplateElement | null} */
+					const tmpl = document.querySelector(`#theme-icons`);
+					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
+					if (newIcon) {
+						const oldIcon = picker.querySelector('svg.label-icon');
+						if (oldIcon) {
+							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
+						}
+					}
+				});
+			},
+		};
+	})();
+</script><template id="theme-icons"><svg aria-hidden="true" class="light astro-n5k4ipy7" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg aria-hidden="true" class="dark astro-n5k4ipy7" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg aria-hidden="true" class="auto astro-n5k4ipy7" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></template><link rel="stylesheet" href="/scarab-ci/beta/_astro/print.ehPL0gv-.css" media="print"><link rel="stylesheet" href="/scarab-ci/beta/_astro/middleware.CVGspPhh.css"><style>.dot-art:where(.astro-bc6qcvh3){background:oklch(21% .012 160);flex:none;display:block;overflow:hidden}.dot-art:where(.astro-bc6qcvh3) svg{fill:currentColor;width:100%;height:100%;display:block}.emerald:where(.astro-bc6qcvh3){color:oklch(78% .12 162)}.gold:where(.astro-bc6qcvh3){color:oklch(80% .11 85)}.copper:where(.astro-bc6qcvh3){color:oklch(73% .11 50)}
+</style><script type="module" src="/scarab-ci/beta/_astro/page.cNngjUgL.js"></script></head><body class="astro-vdxcvpsm"><a class="sl-skip-link astro-vxeigawq" href="#_top">Skip to content</a><div data-slot="layout" class="astro-6hobpl37"><header class="astro-6hobpl37"><div class="container-wrapper px-6 astro-6hobpl37"><div class="container astro-6hobpl37"><style>:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(1) > .entry-title::before,.search-tile[data-section="Get started"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%2370d0a2%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%2015v5s3.03-.55%204-2c1.08-1.62%200-5%200-5%22%2F%3E%3Cpath%20d%3D%22M4.5%2016.5c-1.5%201.26-2%205-2%205s3.74-.5%205-2c.71-.84.7-2.13-.09-2.91a2.18%202.18%200%200%200-2.91-.09%22%2F%3E%3Cpath%20d%3D%22M9%2012a22%2022%200%200%201%202-3.95A12.88%2012.88%200%200%201%2022%202c0%202.72-.78%207.5-6%2011a22.4%2022.4%200%200%201-4%202z%22%2F%3E%3Cpath%20d%3D%22M9%2012H4s.55-3.03%202-4c1.62-1.08%205%20.05%205%20.05%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(2) > .entry-title::before,.search-tile[data-section="Pipelines"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23dbbd72%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20width%3D%228%22%20height%3D%228%22%20x%3D%223%22%20y%3D%223%22%20rx%3D%222%22%2F%3E%3Cpath%20d%3D%22M7%2011v4a2%202%200%200%200%202%202h4%22%2F%3E%3Crect%20width%3D%228%22%20height%3D%228%22%20x%3D%2213%22%20y%3D%2213%22%20rx%3D%222%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(3) > .entry-title::before,.search-tile[data-section="Deploying"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23e0956b%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M14%2018V6a2%202%200%200%200-2-2H4a2%202%200%200%200-2%202v11a1%201%200%200%200%201%201h2%22%2F%3E%3Cpath%20d%3D%22M15%2018H9%22%2F%3E%3Cpath%20d%3D%22M19%2018h2a1%201%200%200%200%201-1v-3.65a1%201%200%200%200-.22-.624l-3.48-4.35A1%201%200%200%200%2017.52%208H14%22%2F%3E%3Ccircle%20cx%3D%2217%22%20cy%3D%2218%22%20r%3D%222%22%2F%3E%3Ccircle%20cx%3D%227%22%20cy%3D%2218%22%20r%3D%222%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(4) > .entry-title::before,.search-tile[data-section="Secrets and access"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%2370d0a2%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M2.586%2017.414A2%202%200%200%200%202%2018.828V21a1%201%200%200%200%201%201h3a1%201%200%200%200%201-1v-1a1%201%200%200%201%201-1h1a1%201%200%200%200%201-1v-1a1%201%200%200%201%201-1h.172a2%202%200%200%200%201.414-.586l.814-.814a6.5%206.5%200%201%200-4-4z%22%2F%3E%3Ccircle%20cx%3D%2216.5%22%20cy%3D%227.5%22%20r%3D%22.5%22%20fill%3D%22currentColor%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(5) > .entry-title::before,.search-tile[data-section="Integrations"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23dbbd72%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%2022v-5%22%2F%3E%3Cpath%20d%3D%22M15%208V2%22%2F%3E%3Cpath%20d%3D%22M17%208a1%201%200%200%201%201%201v4a4%204%200%200%201-4%204h-4a4%204%200%200%201-4-4V9a1%201%200%200%201%201-1z%22%2F%3E%3Cpath%20d%3D%22M9%208V2%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(6) > .entry-title::before,.search-tile[data-section="Running Scarab"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23e0956b%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M22%2012h-2.48a2%202%200%200%200-1.93%201.46l-2.35%208.36a.25.25%200%200%201-.48%200L9.24%202.18a.25.25%200%200%200-.48%200l-2.35%208.36A2%202%200%200%201%204.49%2012H2%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(7) > .entry-title::before,.search-tile[data-section="Compare"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%2370d0a2%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203v18%22%2F%3E%3Cpath%20d%3D%22m19%208%203%208a5%205%200%200%201-6%200zV7%22%2F%3E%3Cpath%20d%3D%22M3%207h1a17%2017%200%200%200%208-2%2017%2017%200%200%200%208%202h1%22%2F%3E%3Cpath%20d%3D%22m5%208%203%208a5%205%200%200%201-6%200zV7%22%2F%3E%3Cpath%20d%3D%22M7%2021h10%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(8) > .entry-title::before,.search-tile[data-section="Chronicle"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23dbbd72%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%205v16%22%2F%3E%3Cpath%20d%3D%22M20.001%2019A2%202%200%200%200%2022%2017V5a2%202%200%200%200-1.999-2L16%203.002A5%205%200%200%200%2012%205a5%205%200%200%200-4-2H4a2%202%200%200%200-2%202v12a2%202%200%200%200%201.999%202H8a5%205%200%200%201%204%202%205%205%200%200%201%204-2z%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(9) > .entry-title::before,.search-tile[data-section="References"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-8%20-8%2040%2040%22%3E%3Cpath%20fill%3D%22%23151b18%22%20d%3D%22M-8-8h40v40h-40z%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23e0956b%22%20stroke-width%3D%221.75%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22m16%206%204%2014%22%2F%3E%3Cpath%20d%3D%22M12%206v14%22%2F%3E%3Cpath%20d%3D%22M8%208v12%22%2F%3E%3Cpath%20d%3D%22M4%204v16%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E")}</style><button class="show-modal astro-w34sq3kk" popovertargetaction="toggle" popovertarget="drawer"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="astro-w34sq3kk"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 9h16.5m-16.5 6.75h16.5" class="astro-w34sq3kk"></path></svg><span class="sr-only astro-w34sq3kk">Toggle Menu</span></button><div class="top-links astro-f4o4cylh"><a href="/scarab-ci/beta/" class="site-title astro-lygsa2fc"><img class="light:sl-hidden logo astro-lygsa2fc" alt="Scarab" src="/scarab-ci/beta/_astro/scarab-dark.CS8ICdjI.svg" width="480" height="328"><img class="dark:sl-hidden logo astro-lygsa2fc" alt="Scarab" src="/scarab-ci/beta/_astro/scarab.4XhTotfC.svg" width="480" height="328"><span class="title-text astro-lygsa2fc">Scarab</span></a><details class="docs-menu astro-5ysitn4w"><summary class="astro-5ysitn4w">Docs<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" class="astro-5ysitn4w"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="astro-5ysitn4w"></path></svg></summary><div class="panel astro-5ysitn4w"><div class="sections astro-5ysitn4w"><div class="astro-5ysitn4w"><span class="dot-art emerald menu-icon astro-5ysitn4w astro-bc6qcvh3" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#c0873f">
+  <circle cx="35.5" cy="1.5" r="0.18"/>
+  <circle cx="36.5" cy="1.5" r="0.18"/>
+  <circle cx="30.5" cy="2.5" r="0.18"/>
+  <circle cx="31.5" cy="2.5" r="0.18"/>
+  <circle cx="32.5" cy="2.5" r="0.18"/>
+  <circle cx="33.5" cy="2.5" r="0.18"/>
+  <circle cx="34.5" cy="2.5" r="0.18"/>
+  <circle cx="35.5" cy="2.5" r="0.18"/>
+  <circle cx="36.5" cy="2.5" r="0.18"/>
+  <circle cx="37.5" cy="2.5" r="0.18"/>
+  <circle cx="27.5" cy="3.5" r="0.18"/>
+  <circle cx="28.5" cy="3.5" r="0.18"/>
+  <circle cx="29.5" cy="3.5" r="0.18"/>
+  <circle cx="30.5" cy="3.5" r="0.18"/>
+  <circle cx="31.5" cy="3.5" r="0.18"/>
+  <circle cx="32.5" cy="3.5" r="0.18"/>
+  <circle cx="33.5" cy="3.5" r="0.18"/>
+  <circle cx="34.5" cy="3.5" r="0.18"/>
+  <circle cx="35.5" cy="3.5" r="0.18"/>
+  <circle cx="36.5" cy="3.5" r="0.18"/>
+  <circle cx="37.5" cy="3.5" r="0.18"/>
+  <circle cx="38.5" cy="3.5" r="0.18"/>
+  <circle cx="25.5" cy="4.5" r="0.18"/>
+  <circle cx="26.5" cy="4.5" r="0.18"/>
+  <circle cx="27.5" cy="4.5" r="0.18"/>
+  <circle cx="28.5" cy="4.5" r="0.18"/>
+  <circle cx="29.5" cy="4.5" r="0.18"/>
+  <circle cx="30.5" cy="4.5" r="0.18"/>
+  <circle cx="31.5" cy="4.5" r="0.18"/>
+  <circle cx="32.5" cy="4.5" r="0.18"/>
+  <circle cx="33.5" cy="4.5" r="0.18"/>
+  <circle cx="34.5" cy="4.5" r="0.18"/>
+  <circle cx="35.5" cy="4.5" r="0.18"/>
+  <circle cx="36.5" cy="4.5" r="0.18"/>
+  <circle cx="37.5" cy="4.5" r="0.18"/>
+  <circle cx="23.5" cy="5.5" r="0.18"/>
+  <circle cx="24.5" cy="5.5" r="0.18"/>
+  <circle cx="25.5" cy="5.5" r="0.18"/>
+  <circle cx="26.5" cy="5.5" r="0.18"/>
+  <circle cx="27.5" cy="5.5" r="0.18"/>
+  <circle cx="28.5" cy="5.5" r="0.18"/>
+  <circle cx="29.5" cy="5.5" r="0.18"/>
+  <circle cx="30.5" cy="5.5" r="0.18"/>
+  <circle cx="31.5" cy="5.5" r="0.18"/>
+  <circle cx="32.5" cy="5.5" r="0.18"/>
+  <circle cx="35.5" cy="5.5" r="0.18"/>
+  <circle cx="36.5" cy="5.5" r="0.18"/>
+  <circle cx="37.5" cy="5.5" r="0.18"/>
+  <circle cx="22.5" cy="6.5" r="0.18"/>
+  <circle cx="23.5" cy="6.5" r="0.18"/>
+  <circle cx="24.5" cy="6.5" r="0.18"/>
+  <circle cx="25.5" cy="6.5" r="0.18"/>
+  <circle cx="26.5" cy="6.5" r="0.18"/>
+  <circle cx="27.5" cy="6.5" r="0.18"/>
+  <circle cx="28.5" cy="6.5" r="0.18"/>
+  <circle cx="29.5" cy="6.5" r="0.18"/>
+  <circle cx="35.5" cy="6.5" r="0.18"/>
+  <circle cx="36.5" cy="6.5" r="0.18"/>
+  <circle cx="37.5" cy="6.5" r="0.18"/>
+  <circle cx="21.5" cy="7.5" r="0.18"/>
+  <circle cx="22.5" cy="7.5" r="0.18"/>
+  <circle cx="23.5" cy="7.5" r="0.18"/>
+  <circle cx="24.5" cy="7.5" r="0.18"/>
+  <circle cx="25.5" cy="7.5" r="0.18"/>
+  <circle cx="26.5" cy="7.5" r="0.18"/>
+  <circle cx="34.5" cy="7.5" r="0.18"/>
+  <circle cx="35.5" cy="7.5" r="0.18"/>
+  <circle cx="36.5" cy="7.5" r="0.18"/>
+  <circle cx="37.5" cy="7.5" r="0.18"/>
+  <circle cx="20.5" cy="8.5" r="0.18"/>
+  <circle cx="21.5" cy="8.5" r="0.18"/>
+  <circle cx="22.5" cy="8.5" r="0.18"/>
+  <circle cx="23.5" cy="8.5" r="0.18"/>
+  <circle cx="24.5" cy="8.5" r="0.18"/>
+  <circle cx="25.5" cy="8.5" r="0.18"/>
+  <circle cx="34.5" cy="8.5" r="0.18"/>
+  <circle cx="35.5" cy="8.5" r="0.18"/>
+  <circle cx="36.5" cy="8.5" r="0.18"/>
+  <circle cx="37.5" cy="8.5" r="0.18"/>
+  <circle cx="19.5" cy="9.5" r="0.18"/>
+  <circle cx="20.5" cy="9.5" r="0.18"/>
+  <circle cx="21.5" cy="9.5" r="0.18"/>
+  <circle cx="22.5" cy="9.5" r="0.18"/>
+  <circle cx="23.5" cy="9.5" r="0.18"/>
+  <circle cx="34.5" cy="9.5" r="0.18"/>
+  <circle cx="35.5" cy="9.5" r="0.18"/>
+  <circle cx="36.5" cy="9.5" r="0.18"/>
+  <circle cx="37.5" cy="9.5" r="0.18"/>
+  <circle cx="18.5" cy="10.5" r="0.18"/>
+  <circle cx="19.5" cy="10.5" r="0.18"/>
+  <circle cx="20.5" cy="10.5" r="0.18"/>
+  <circle cx="21.5" cy="10.5" r="0.18"/>
+  <circle cx="22.5" cy="10.5" r="0.18"/>
+  <circle cx="33.5" cy="10.5" r="0.18"/>
+  <circle cx="34.5" cy="10.5" r="0.18"/>
+  <circle cx="35.5" cy="10.5" r="0.18"/>
+  <circle cx="36.5" cy="10.5" r="0.18"/>
+  <circle cx="9.5" cy="11.5" r="0.18"/>
+  <circle cx="10.5" cy="11.5" r="0.18"/>
+  <circle cx="11.5" cy="11.5" r="0.18"/>
+  <circle cx="12.5" cy="11.5" r="0.18"/>
+  <circle cx="13.5" cy="11.5" r="0.18"/>
+  <circle cx="14.5" cy="11.5" r="0.18"/>
+  <circle cx="15.5" cy="11.5" r="0.18"/>
+  <circle cx="16.5" cy="11.5" r="0.18"/>
+  <circle cx="17.5" cy="11.5" r="0.18"/>
+  <circle cx="18.5" cy="11.5" r="0.18"/>
+  <circle cx="19.5" cy="11.5" r="0.18"/>
+  <circle cx="20.5" cy="11.5" r="0.18"/>
+  <circle cx="21.5" cy="11.5" r="0.18"/>
+  <circle cx="33.5" cy="11.5" r="0.18"/>
+  <circle cx="34.5" cy="11.5" r="0.18"/>
+  <circle cx="35.5" cy="11.5" r="0.18"/>
+  <circle cx="36.5" cy="11.5" r="0.18"/>
+  <circle cx="8.5" cy="12.5" r="0.18"/>
+  <circle cx="9.5" cy="12.5" r="0.18"/>
+  <circle cx="10.5" cy="12.5" r="0.18"/>
+  <circle cx="11.5" cy="12.5" r="0.18"/>
+  <circle cx="12.5" cy="12.5" r="0.18"/>
+  <circle cx="13.5" cy="12.5" r="0.18"/>
+  <circle cx="14.5" cy="12.5" r="0.18"/>
+  <circle cx="15.5" cy="12.5" r="0.18"/>
+  <circle cx="16.5" cy="12.5" r="0.18"/>
+  <circle cx="17.5" cy="12.5" r="0.18"/>
+  <circle cx="18.5" cy="12.5" r="0.18"/>
+  <circle cx="19.5" cy="12.5" r="0.18"/>
+  <circle cx="20.5" cy="12.5" r="0.18"/>
+  <circle cx="33.5" cy="12.5" r="0.18"/>
+  <circle cx="34.5" cy="12.5" r="0.18"/>
+  <circle cx="35.5" cy="12.5" r="0.18"/>
+  <circle cx="36.5" cy="12.5" r="0.18"/>
+  <circle cx="7.5" cy="13.5" r="0.18"/>
+  <circle cx="8.5" cy="13.5" r="0.18"/>
+  <circle cx="9.5" cy="13.5" r="0.18"/>
+  <circle cx="10.5" cy="13.5" r="0.18"/>
+  <circle cx="11.5" cy="13.5" r="0.18"/>
+  <circle cx="12.5" cy="13.5" r="0.18"/>
+  <circle cx="13.5" cy="13.5" r="0.18"/>
+  <circle cx="14.5" cy="13.5" r="0.18"/>
+  <circle cx="15.5" cy="13.5" r="0.18"/>
+  <circle cx="16.5" cy="13.5" r="0.18"/>
+  <circle cx="17.5" cy="13.5" r="0.18"/>
+  <circle cx="18.5" cy="13.5" r="0.18"/>
+  <circle cx="19.5" cy="13.5" r="0.18"/>
+  <circle cx="20.5" cy="13.5" r="0.18"/>
+  <circle cx="32.5" cy="13.5" r="0.18"/>
+  <circle cx="33.5" cy="13.5" r="0.18"/>
+  <circle cx="34.5" cy="13.5" r="0.18"/>
+  <circle cx="35.5" cy="13.5" r="0.18"/>
+  <circle cx="7.5" cy="14.5" r="0.18"/>
+  <circle cx="8.5" cy="14.5" r="0.18"/>
+  <circle cx="9.5" cy="14.5" r="0.18"/>
+  <circle cx="10.5" cy="14.5" r="0.18"/>
+  <circle cx="11.5" cy="14.5" r="0.18"/>
+  <circle cx="14.5" cy="14.5" r="0.18"/>
+  <circle cx="15.5" cy="14.5" r="0.18"/>
+  <circle cx="16.5" cy="14.5" r="0.18"/>
+  <circle cx="17.5" cy="14.5" r="0.18"/>
+  <circle cx="18.5" cy="14.5" r="0.18"/>
+  <circle cx="19.5" cy="14.5" r="0.18"/>
+  <circle cx="31.5" cy="14.5" r="0.18"/>
+  <circle cx="32.5" cy="14.5" r="0.18"/>
+  <circle cx="33.5" cy="14.5" r="0.18"/>
+  <circle cx="34.5" cy="14.5" r="0.18"/>
+  <circle cx="35.5" cy="14.5" r="0.18"/>
+  <circle cx="6.5" cy="15.5" r="0.18"/>
+  <circle cx="7.5" cy="15.5" r="0.18"/>
+  <circle cx="8.5" cy="15.5" r="0.18"/>
+  <circle cx="9.5" cy="15.5" r="0.18"/>
+  <circle cx="15.5" cy="15.5" r="0.18"/>
+  <circle cx="16.5" cy="15.5" r="0.18"/>
+  <circle cx="17.5" cy="15.5" r="0.18"/>
+  <circle cx="18.5" cy="15.5" r="0.18"/>
+  <circle cx="31.5" cy="15.5" r="0.18"/>
+  <circle cx="32.5" cy="15.5" r="0.18"/>
+  <circle cx="33.5" cy="15.5" r="0.18"/>
+  <circle cx="34.5" cy="15.5" r="0.18"/>
+  <circle cx="6.5" cy="16.5" r="0.18"/>
+  <circle cx="7.5" cy="16.5" r="0.18"/>
+  <circle cx="8.5" cy="16.5" r="0.18"/>
+  <circle cx="9.5" cy="16.5" r="0.18"/>
+  <circle cx="14.5" cy="16.5" r="0.18"/>
+  <circle cx="15.5" cy="16.5" r="0.18"/>
+  <circle cx="16.5" cy="16.5" r="0.18"/>
+  <circle cx="17.5" cy="16.5" r="0.18"/>
+  <circle cx="18.5" cy="16.5" r="0.18"/>
+  <circle cx="30.5" cy="16.5" r="0.18"/>
+  <circle cx="31.5" cy="16.5" r="0.18"/>
+  <circle cx="32.5" cy="16.5" r="0.18"/>
+  <circle cx="33.5" cy="16.5" r="0.18"/>
+  <circle cx="34.5" cy="16.5" r="0.18"/>
+  <circle cx="5.5" cy="17.5" r="0.18"/>
+  <circle cx="6.5" cy="17.5" r="0.18"/>
+  <circle cx="7.5" cy="17.5" r="0.18"/>
+  <circle cx="8.5" cy="17.5" r="0.18"/>
+  <circle cx="14.5" cy="17.5" r="0.18"/>
+  <circle cx="15.5" cy="17.5" r="0.18"/>
+  <circle cx="16.5" cy="17.5" r="0.18"/>
+  <circle cx="17.5" cy="17.5" r="0.18"/>
+  <circle cx="29.5" cy="17.5" r="0.18"/>
+  <circle cx="30.5" cy="17.5" r="0.18"/>
+  <circle cx="31.5" cy="17.5" r="0.18"/>
+  <circle cx="32.5" cy="17.5" r="0.18"/>
+  <circle cx="33.5" cy="17.5" r="0.18"/>
+  <circle cx="5.5" cy="18.5" r="0.18"/>
+  <circle cx="6.5" cy="18.5" r="0.18"/>
+  <circle cx="7.5" cy="18.5" r="0.18"/>
+  <circle cx="8.5" cy="18.5" r="0.18"/>
+  <circle cx="9.5" cy="18.5" r="0.18"/>
+  <circle cx="10.5" cy="18.5" r="0.18"/>
+  <circle cx="11.5" cy="18.5" r="0.18"/>
+  <circle cx="12.5" cy="18.5" r="0.18"/>
+  <circle cx="13.5" cy="18.5" r="0.18"/>
+  <circle cx="14.5" cy="18.5" r="0.18"/>
+  <circle cx="15.5" cy="18.5" r="0.18"/>
+  <circle cx="16.5" cy="18.5" r="0.18"/>
+  <circle cx="17.5" cy="18.5" r="0.18"/>
+  <circle cx="28.5" cy="18.5" r="0.18"/>
+  <circle cx="29.5" cy="18.5" r="0.18"/>
+  <circle cx="30.5" cy="18.5" r="0.18"/>
+  <circle cx="31.5" cy="18.5" r="0.18"/>
+  <circle cx="32.5" cy="18.5" r="0.18"/>
+  <circle cx="5.5" cy="19.5" r="0.18"/>
+  <circle cx="6.5" cy="19.5" r="0.18"/>
+  <circle cx="7.5" cy="19.5" r="0.18"/>
+  <circle cx="8.5" cy="19.5" r="0.18"/>
+  <circle cx="9.5" cy="19.5" r="0.18"/>
+  <circle cx="10.5" cy="19.5" r="0.18"/>
+  <circle cx="11.5" cy="19.5" r="0.18"/>
+  <circle cx="12.5" cy="19.5" r="0.18"/>
+  <circle cx="13.5" cy="19.5" r="0.18"/>
+  <circle cx="14.5" cy="19.5" r="0.18"/>
+  <circle cx="15.5" cy="19.5" r="0.18"/>
+  <circle cx="16.5" cy="19.5" r="0.18"/>
+  <circle cx="27.5" cy="19.5" r="0.18"/>
+  <circle cx="28.5" cy="19.5" r="0.18"/>
+  <circle cx="29.5" cy="19.5" r="0.18"/>
+  <circle cx="30.5" cy="19.5" r="0.18"/>
+  <circle cx="31.5" cy="19.5" r="0.18"/>
+  <circle cx="5.5" cy="20.5" r="0.18"/>
+  <circle cx="6.5" cy="20.5" r="0.18"/>
+  <circle cx="7.5" cy="20.5" r="0.18"/>
+  <circle cx="8.5" cy="20.5" r="0.18"/>
+  <circle cx="9.5" cy="20.5" r="0.18"/>
+  <circle cx="10.5" cy="20.5" r="0.18"/>
+  <circle cx="11.5" cy="20.5" r="0.18"/>
+  <circle cx="12.5" cy="20.5" r="0.18"/>
+  <circle cx="13.5" cy="20.5" r="0.18"/>
+  <circle cx="14.5" cy="20.5" r="0.18"/>
+  <circle cx="15.5" cy="20.5" r="0.18"/>
+  <circle cx="16.5" cy="20.5" r="0.18"/>
+  <circle cx="17.5" cy="20.5" r="0.18"/>
+  <circle cx="25.5" cy="20.5" r="0.18"/>
+  <circle cx="26.5" cy="20.5" r="0.18"/>
+  <circle cx="27.5" cy="20.5" r="0.18"/>
+  <circle cx="28.5" cy="20.5" r="0.18"/>
+  <circle cx="29.5" cy="20.5" r="0.18"/>
+  <circle cx="30.5" cy="20.5" r="0.18"/>
+  <circle cx="6.5" cy="21.5" r="0.18"/>
+  <circle cx="7.5" cy="21.5" r="0.18"/>
+  <circle cx="8.5" cy="21.5" r="0.18"/>
+  <circle cx="9.5" cy="21.5" r="0.18"/>
+  <circle cx="10.5" cy="21.5" r="0.18"/>
+  <circle cx="11.5" cy="21.5" r="0.18"/>
+  <circle cx="12.5" cy="21.5" r="0.18"/>
+  <circle cx="13.5" cy="21.5" r="0.18"/>
+  <circle cx="14.5" cy="21.5" r="0.18"/>
+  <circle cx="15.5" cy="21.5" r="0.18"/>
+  <circle cx="16.5" cy="21.5" r="0.18"/>
+  <circle cx="17.5" cy="21.5" r="0.18"/>
+  <circle cx="18.5" cy="21.5" r="0.18"/>
+  <circle cx="23.5" cy="21.5" r="0.18"/>
+  <circle cx="24.5" cy="21.5" r="0.18"/>
+  <circle cx="25.5" cy="21.5" r="0.18"/>
+  <circle cx="26.5" cy="21.5" r="0.18"/>
+  <circle cx="27.5" cy="21.5" r="0.18"/>
+  <circle cx="28.5" cy="21.5" r="0.18"/>
+  <circle cx="29.5" cy="21.5" r="0.18"/>
+  <circle cx="15.5" cy="22.5" r="0.18"/>
+  <circle cx="16.5" cy="22.5" r="0.18"/>
+  <circle cx="17.5" cy="22.5" r="0.18"/>
+  <circle cx="18.5" cy="22.5" r="0.18"/>
+  <circle cx="19.5" cy="22.5" r="0.18"/>
+  <circle cx="21.5" cy="22.5" r="0.18"/>
+  <circle cx="22.5" cy="22.5" r="0.18"/>
+  <circle cx="23.5" cy="22.5" r="0.18"/>
+  <circle cx="24.5" cy="22.5" r="0.18"/>
+  <circle cx="25.5" cy="22.5" r="0.18"/>
+  <circle cx="26.5" cy="22.5" r="0.18"/>
+  <circle cx="27.5" cy="22.5" r="0.18"/>
+  <circle cx="28.5" cy="22.5" r="0.18"/>
+  <circle cx="16.5" cy="23.5" r="0.18"/>
+  <circle cx="17.5" cy="23.5" r="0.18"/>
+  <circle cx="18.5" cy="23.5" r="0.18"/>
+  <circle cx="19.5" cy="23.5" r="0.18"/>
+  <circle cx="20.5" cy="23.5" r="0.18"/>
+  <circle cx="21.5" cy="23.5" r="0.18"/>
+  <circle cx="22.5" cy="23.5" r="0.18"/>
+  <circle cx="23.5" cy="23.5" r="0.18"/>
+  <circle cx="24.5" cy="23.5" r="0.18"/>
+  <circle cx="25.5" cy="23.5" r="0.18"/>
+  <circle cx="26.5" cy="23.5" r="0.18"/>
+  <circle cx="27.5" cy="23.5" r="0.18"/>
+  <circle cx="28.5" cy="23.5" r="0.18"/>
+  <circle cx="17.5" cy="24.5" r="0.18"/>
+  <circle cx="18.5" cy="24.5" r="0.18"/>
+  <circle cx="19.5" cy="24.5" r="0.18"/>
+  <circle cx="20.5" cy="24.5" r="0.18"/>
+  <circle cx="21.5" cy="24.5" r="0.18"/>
+  <circle cx="22.5" cy="24.5" r="0.18"/>
+  <circle cx="23.5" cy="24.5" r="0.18"/>
+  <circle cx="24.5" cy="24.5" r="0.18"/>
+  <circle cx="25.5" cy="24.5" r="0.18"/>
+  <circle cx="26.5" cy="24.5" r="0.18"/>
+  <circle cx="27.5" cy="24.5" r="0.18"/>
+  <circle cx="28.5" cy="24.5" r="0.18"/>
+  <circle cx="7.5" cy="25.5" r="0.18"/>
+  <circle cx="8.5" cy="25.5" r="0.18"/>
+  <circle cx="9.5" cy="25.5" r="0.18"/>
+  <circle cx="10.5" cy="25.5" r="0.18"/>
+  <circle cx="11.5" cy="25.5" r="0.18"/>
+  <circle cx="18.5" cy="25.5" r="0.18"/>
+  <circle cx="19.5" cy="25.5" r="0.18"/>
+  <circle cx="20.5" cy="25.5" r="0.18"/>
+  <circle cx="21.5" cy="25.5" r="0.18"/>
+  <circle cx="22.5" cy="25.5" r="0.18"/>
+  <circle cx="23.5" cy="25.5" r="0.18"/>
+  <circle cx="26.5" cy="25.5" r="0.18"/>
+  <circle cx="27.5" cy="25.5" r="0.18"/>
+  <circle cx="28.5" cy="25.5" r="0.18"/>
+  <circle cx="6.5" cy="26.5" r="0.18"/>
+  <circle cx="7.5" cy="26.5" r="0.18"/>
+  <circle cx="8.5" cy="26.5" r="0.18"/>
+  <circle cx="9.5" cy="26.5" r="0.18"/>
+  <circle cx="10.5" cy="26.5" r="0.18"/>
+  <circle cx="11.5" cy="26.5" r="0.18"/>
+  <circle cx="12.5" cy="26.5" r="0.18"/>
+  <circle cx="13.5" cy="26.5" r="0.18"/>
+  <circle cx="18.5" cy="26.5" r="0.18"/>
+  <circle cx="19.5" cy="26.5" r="0.18"/>
+  <circle cx="20.5" cy="26.5" r="0.18"/>
+  <circle cx="21.5" cy="26.5" r="0.18"/>
+  <circle cx="26.5" cy="26.5" r="0.18"/>
+  <circle cx="27.5" cy="26.5" r="0.18"/>
+  <circle cx="28.5" cy="26.5" r="0.18"/>
+  <circle cx="5.5" cy="27.5" r="0.18"/>
+  <circle cx="6.5" cy="27.5" r="0.18"/>
+  <circle cx="7.5" cy="27.5" r="0.18"/>
+  <circle cx="8.5" cy="27.5" r="0.18"/>
+  <circle cx="9.5" cy="27.5" r="0.18"/>
+  <circle cx="10.5" cy="27.5" r="0.18"/>
+  <circle cx="11.5" cy="27.5" r="0.18"/>
+  <circle cx="12.5" cy="27.5" r="0.18"/>
+  <circle cx="13.5" cy="27.5" r="0.18"/>
+  <circle cx="14.5" cy="27.5" r="0.18"/>
+  <circle cx="18.5" cy="27.5" r="0.18"/>
+  <circle cx="19.5" cy="27.5" r="0.18"/>
+  <circle cx="20.5" cy="27.5" r="0.18"/>
+  <circle cx="21.5" cy="27.5" r="0.18"/>
+  <circle cx="26.5" cy="27.5" r="0.18"/>
+  <circle cx="27.5" cy="27.5" r="0.18"/>
+  <circle cx="28.5" cy="27.5" r="0.18"/>
+  <circle cx="4.5" cy="28.5" r="0.18"/>
+  <circle cx="5.5" cy="28.5" r="0.18"/>
+  <circle cx="6.5" cy="28.5" r="0.18"/>
+  <circle cx="7.5" cy="28.5" r="0.18"/>
+  <circle cx="8.5" cy="28.5" r="0.18"/>
+  <circle cx="9.5" cy="28.5" r="0.18"/>
+  <circle cx="10.5" cy="28.5" r="0.18"/>
+  <circle cx="11.5" cy="28.5" r="0.18"/>
+  <circle cx="12.5" cy="28.5" r="0.18"/>
+  <circle cx="13.5" cy="28.5" r="0.18"/>
+  <circle cx="14.5" cy="28.5" r="0.18"/>
+  <circle cx="18.5" cy="28.5" r="0.18"/>
+  <circle cx="19.5" cy="28.5" r="0.18"/>
+  <circle cx="20.5" cy="28.5" r="0.18"/>
+  <circle cx="21.5" cy="28.5" r="0.18"/>
+  <circle cx="25.5" cy="28.5" r="0.18"/>
+  <circle cx="26.5" cy="28.5" r="0.18"/>
+  <circle cx="27.5" cy="28.5" r="0.18"/>
+  <circle cx="28.5" cy="28.5" r="0.18"/>
+  <circle cx="4.5" cy="29.5" r="0.18"/>
+  <circle cx="5.5" cy="29.5" r="0.18"/>
+  <circle cx="6.5" cy="29.5" r="0.18"/>
+  <circle cx="7.5" cy="29.5" r="0.18"/>
+  <circle cx="11.5" cy="29.5" r="0.18"/>
+  <circle cx="12.5" cy="29.5" r="0.18"/>
+  <circle cx="13.5" cy="29.5" r="0.18"/>
+  <circle cx="14.5" cy="29.5" r="0.18"/>
+  <circle cx="18.5" cy="29.5" r="0.18"/>
+  <circle cx="19.5" cy="29.5" r="0.18"/>
+  <circle cx="20.5" cy="29.5" r="0.18"/>
+  <circle cx="21.5" cy="29.5" r="0.18"/>
+  <circle cx="25.5" cy="29.5" r="0.18"/>
+  <circle cx="26.5" cy="29.5" r="0.18"/>
+  <circle cx="27.5" cy="29.5" r="0.18"/>
+  <circle cx="28.5" cy="29.5" r="0.18"/>
+  <circle cx="4.5" cy="30.5" r="0.18"/>
+  <circle cx="5.5" cy="30.5" r="0.18"/>
+  <circle cx="6.5" cy="30.5" r="0.18"/>
+  <circle cx="7.5" cy="30.5" r="0.18"/>
+  <circle cx="11.5" cy="30.5" r="0.18"/>
+  <circle cx="12.5" cy="30.5" r="0.18"/>
+  <circle cx="13.5" cy="30.5" r="0.18"/>
+  <circle cx="14.5" cy="30.5" r="0.18"/>
+  <circle cx="18.5" cy="30.5" r="0.18"/>
+  <circle cx="19.5" cy="30.5" r="0.18"/>
+  <circle cx="20.5" cy="30.5" r="0.18"/>
+  <circle cx="21.5" cy="30.5" r="0.18"/>
+  <circle cx="23.5" cy="30.5" r="0.18"/>
+  <circle cx="24.5" cy="30.5" r="0.18"/>
+  <circle cx="25.5" cy="30.5" r="0.18"/>
+  <circle cx="26.5" cy="30.5" r="0.18"/>
+  <circle cx="27.5" cy="30.5" r="0.18"/>
+  <circle cx="28.5" cy="30.5" r="0.18"/>
+  <circle cx="3.5" cy="31.5" r="0.18"/>
+  <circle cx="4.5" cy="31.5" r="0.18"/>
+  <circle cx="5.5" cy="31.5" r="0.18"/>
+  <circle cx="6.5" cy="31.5" r="0.18"/>
+  <circle cx="11.5" cy="31.5" r="0.18"/>
+  <circle cx="12.5" cy="31.5" r="0.18"/>
+  <circle cx="13.5" cy="31.5" r="0.18"/>
+  <circle cx="14.5" cy="31.5" r="0.18"/>
+  <circle cx="18.5" cy="31.5" r="0.18"/>
+  <circle cx="19.5" cy="31.5" r="0.18"/>
+  <circle cx="20.5" cy="31.5" r="0.18"/>
+  <circle cx="21.5" cy="31.5" r="0.18"/>
+  <circle cx="22.5" cy="31.5" r="0.18"/>
+  <circle cx="23.5" cy="31.5" r="0.18"/>
+  <circle cx="24.5" cy="31.5" r="0.18"/>
+  <circle cx="25.5" cy="31.5" r="0.18"/>
+  <circle cx="26.5" cy="31.5" r="0.18"/>
+  <circle cx="27.5" cy="31.5" r="0.18"/>
+  <circle cx="3.5" cy="32.5" r="0.18"/>
+  <circle cx="4.5" cy="32.5" r="0.18"/>
+  <circle cx="5.5" cy="32.5" r="0.18"/>
+  <circle cx="6.5" cy="32.5" r="0.18"/>
+  <circle cx="9.5" cy="32.5" r="0.18"/>
+  <circle cx="10.5" cy="32.5" r="0.18"/>
+  <circle cx="11.5" cy="32.5" r="0.18"/>
+  <circle cx="12.5" cy="32.5" r="0.18"/>
+  <circle cx="13.5" cy="32.5" r="0.18"/>
+  <circle cx="14.5" cy="32.5" r="0.18"/>
+  <circle cx="18.5" cy="32.5" r="0.18"/>
+  <circle cx="19.5" cy="32.5" r="0.18"/>
+  <circle cx="20.5" cy="32.5" r="0.18"/>
+  <circle cx="21.5" cy="32.5" r="0.18"/>
+  <circle cx="22.5" cy="32.5" r="0.18"/>
+  <circle cx="23.5" cy="32.5" r="0.18"/>
+  <circle cx="24.5" cy="32.5" r="0.18"/>
+  <circle cx="25.5" cy="32.5" r="0.18"/>
+  <circle cx="26.5" cy="32.5" r="0.18"/>
+  <circle cx="3.5" cy="33.5" r="0.18"/>
+  <circle cx="4.5" cy="33.5" r="0.18"/>
+  <circle cx="5.5" cy="33.5" r="0.18"/>
+  <circle cx="6.5" cy="33.5" r="0.18"/>
+  <circle cx="7.5" cy="33.5" r="0.18"/>
+  <circle cx="8.5" cy="33.5" r="0.18"/>
+  <circle cx="9.5" cy="33.5" r="0.18"/>
+  <circle cx="10.5" cy="33.5" r="0.18"/>
+  <circle cx="11.5" cy="33.5" r="0.18"/>
+  <circle cx="12.5" cy="33.5" r="0.18"/>
+  <circle cx="13.5" cy="33.5" r="0.18"/>
+  <circle cx="18.5" cy="33.5" r="0.18"/>
+  <circle cx="19.5" cy="33.5" r="0.18"/>
+  <circle cx="20.5" cy="33.5" r="0.18"/>
+  <circle cx="21.5" cy="33.5" r="0.18"/>
+  <circle cx="22.5" cy="33.5" r="0.18"/>
+  <circle cx="23.5" cy="33.5" r="0.18"/>
+  <circle cx="24.5" cy="33.5" r="0.18"/>
+  <circle cx="2.5" cy="34.5" r="0.18"/>
+  <circle cx="3.5" cy="34.5" r="0.18"/>
+  <circle cx="4.5" cy="34.5" r="0.18"/>
+  <circle cx="5.5" cy="34.5" r="0.18"/>
+  <circle cx="6.5" cy="34.5" r="0.18"/>
+  <circle cx="7.5" cy="34.5" r="0.18"/>
+  <circle cx="8.5" cy="34.5" r="0.18"/>
+  <circle cx="9.5" cy="34.5" r="0.18"/>
+  <circle cx="10.5" cy="34.5" r="0.18"/>
+  <circle cx="11.5" cy="34.5" r="0.18"/>
+  <circle cx="12.5" cy="34.5" r="0.18"/>
+  <circle cx="19.5" cy="34.5" r="0.18"/>
+  <circle cx="20.5" cy="34.5" r="0.18"/>
+  <circle cx="21.5" cy="34.5" r="0.18"/>
+  <circle cx="22.5" cy="34.5" r="0.18"/>
+  <circle cx="2.5" cy="35.5" r="0.18"/>
+  <circle cx="3.5" cy="35.5" r="0.18"/>
+  <circle cx="4.5" cy="35.5" r="0.18"/>
+  <circle cx="5.5" cy="35.5" r="0.18"/>
+  <circle cx="6.5" cy="35.5" r="0.18"/>
+  <circle cx="7.5" cy="35.5" r="0.18"/>
+  <circle cx="8.5" cy="35.5" r="0.18"/>
+  <circle cx="9.5" cy="35.5" r="0.18"/>
+  <circle cx="10.5" cy="35.5" r="0.18"/>
+  <circle cx="11.5" cy="35.5" r="0.18"/>
+  <circle cx="2.5" cy="36.5" r="0.18"/>
+  <circle cx="3.5" cy="36.5" r="0.18"/>
+  <circle cx="4.5" cy="36.5" r="0.18"/>
+  <circle cx="5.5" cy="36.5" r="0.18"/>
+  <circle cx="6.5" cy="36.5" r="0.18"/>
+  <circle cx="7.5" cy="36.5" r="0.18"/>
+  <circle cx="8.5" cy="36.5" r="0.18"/>
+  <circle cx="3.5" cy="37.5" r="0.18"/>
+  <circle cx="4.5" cy="37.5" r="0.18"/>
+  <circle cx="5.5" cy="37.5" r="0.18"/>
+</svg>
+</span><p class="title astro-5ysitn4w">Get started</p><ul class="astro-5ysitn4w"><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/get-started/overview/" class="astro-5ysitn4w">Overview</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/get-started/run-locally/" class="astro-5ysitn4w">Run locally</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/get-started/deploy-helm/" class="astro-5ysitn4w">Installation</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/github-apps/" class="astro-5ysitn4w">Your own GitHub App</a></li></ul></div><div class="astro-5ysitn4w"><span class="dot-art gold menu-icon astro-5ysitn4w astro-bc6qcvh3" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#c0873f">
+  <circle cx="6.5" cy="3.5" r="0.18"/>
+  <circle cx="7.5" cy="3.5" r="0.18"/>
+  <circle cx="8.5" cy="3.5" r="0.18"/>
+  <circle cx="9.5" cy="3.5" r="0.18"/>
+  <circle cx="10.5" cy="3.5" r="0.18"/>
+  <circle cx="11.5" cy="3.5" r="0.18"/>
+  <circle cx="12.5" cy="3.5" r="0.18"/>
+  <circle cx="13.5" cy="3.5" r="0.18"/>
+  <circle cx="14.5" cy="3.5" r="0.18"/>
+  <circle cx="15.5" cy="3.5" r="0.18"/>
+  <circle cx="16.5" cy="3.5" r="0.18"/>
+  <circle cx="5.5" cy="4.5" r="0.18"/>
+  <circle cx="6.5" cy="4.5" r="0.18"/>
+  <circle cx="7.5" cy="4.5" r="0.18"/>
+  <circle cx="8.5" cy="4.5" r="0.18"/>
+  <circle cx="9.5" cy="4.5" r="0.18"/>
+  <circle cx="10.5" cy="4.5" r="0.18"/>
+  <circle cx="11.5" cy="4.5" r="0.18"/>
+  <circle cx="12.5" cy="4.5" r="0.18"/>
+  <circle cx="13.5" cy="4.5" r="0.18"/>
+  <circle cx="14.5" cy="4.5" r="0.18"/>
+  <circle cx="15.5" cy="4.5" r="0.18"/>
+  <circle cx="16.5" cy="4.5" r="0.18"/>
+  <circle cx="17.5" cy="4.5" r="0.18"/>
+  <circle cx="4.5" cy="5.5" r="0.18"/>
+  <circle cx="5.5" cy="5.5" r="0.18"/>
+  <circle cx="6.5" cy="5.5" r="0.18"/>
+  <circle cx="7.5" cy="5.5" r="0.18"/>
+  <circle cx="8.5" cy="5.5" r="0.18"/>
+  <circle cx="9.5" cy="5.5" r="0.18"/>
+  <circle cx="10.5" cy="5.5" r="0.18"/>
+  <circle cx="11.5" cy="5.5" r="0.18"/>
+  <circle cx="12.5" cy="5.5" r="0.18"/>
+  <circle cx="13.5" cy="5.5" r="0.18"/>
+  <circle cx="14.5" cy="5.5" r="0.18"/>
+  <circle cx="15.5" cy="5.5" r="0.18"/>
+  <circle cx="16.5" cy="5.5" r="0.18"/>
+  <circle cx="17.5" cy="5.5" r="0.18"/>
+  <circle cx="18.5" cy="5.5" r="0.18"/>
+  <circle cx="3.5" cy="6.5" r="0.18"/>
+  <circle cx="4.5" cy="6.5" r="0.18"/>
+  <circle cx="5.5" cy="6.5" r="0.18"/>
+  <circle cx="6.5" cy="6.5" r="0.18"/>
+  <circle cx="7.5" cy="6.5" r="0.18"/>
+  <circle cx="8.5" cy="6.5" r="0.18"/>
+  <circle cx="9.5" cy="6.5" r="0.18"/>
+  <circle cx="10.5" cy="6.5" r="0.18"/>
+  <circle cx="11.5" cy="6.5" r="0.18"/>
+  <circle cx="12.5" cy="6.5" r="0.18"/>
+  <circle cx="13.5" cy="6.5" r="0.18"/>
+  <circle cx="14.5" cy="6.5" r="0.18"/>
+  <circle cx="15.5" cy="6.5" r="0.18"/>
+  <circle cx="16.5" cy="6.5" r="0.18"/>
+  <circle cx="17.5" cy="6.5" r="0.18"/>
+  <circle cx="18.5" cy="6.5" r="0.18"/>
+  <circle cx="19.5" cy="6.5" r="0.18"/>
+  <circle cx="3.5" cy="7.5" r="0.18"/>
+  <circle cx="4.5" cy="7.5" r="0.18"/>
+  <circle cx="5.5" cy="7.5" r="0.18"/>
+  <circle cx="6.5" cy="7.5" r="0.18"/>
+  <circle cx="16.5" cy="7.5" r="0.18"/>
+  <circle cx="17.5" cy="7.5" r="0.18"/>
+  <circle cx="18.5" cy="7.5" r="0.18"/>
+  <circle cx="19.5" cy="7.5" r="0.18"/>
+  <circle cx="3.5" cy="8.5" r="0.18"/>
+  <circle cx="4.5" cy="8.5" r="0.18"/>
+  <circle cx="5.5" cy="8.5" r="0.18"/>
+  <circle cx="6.5" cy="8.5" r="0.18"/>
+  <circle cx="16.5" cy="8.5" r="0.18"/>
+  <circle cx="17.5" cy="8.5" r="0.18"/>
+  <circle cx="18.5" cy="8.5" r="0.18"/>
+  <circle cx="19.5" cy="8.5" r="0.18"/>
+  <circle cx="3.5" cy="9.5" r="0.18"/>
+  <circle cx="4.5" cy="9.5" r="0.18"/>
+  <circle cx="5.5" cy="9.5" r="0.18"/>
+  <circle cx="6.5" cy="9.5" r="0.18"/>
+  <circle cx="16.5" cy="9.5" r="0.18"/>
+  <circle cx="17.5" cy="9.5" r="0.18"/>
+  <circle cx="18.5" cy="9.5" r="0.18"/>
+  <circle cx="19.5" cy="9.5" r="0.18"/>
+  <circle cx="3.5" cy="10.5" r="0.18"/>
+  <circle cx="4.5" cy="10.5" r="0.18"/>
+  <circle cx="5.5" cy="10.5" r="0.18"/>
+  <circle cx="6.5" cy="10.5" r="0.18"/>
+  <circle cx="16.5" cy="10.5" r="0.18"/>
+  <circle cx="17.5" cy="10.5" r="0.18"/>
+  <circle cx="18.5" cy="10.5" r="0.18"/>
+  <circle cx="19.5" cy="10.5" r="0.18"/>
+  <circle cx="3.5" cy="11.5" r="0.18"/>
+  <circle cx="4.5" cy="11.5" r="0.18"/>
+  <circle cx="5.5" cy="11.5" r="0.18"/>
+  <circle cx="6.5" cy="11.5" r="0.18"/>
+  <circle cx="16.5" cy="11.5" r="0.18"/>
+  <circle cx="17.5" cy="11.5" r="0.18"/>
+  <circle cx="18.5" cy="11.5" r="0.18"/>
+  <circle cx="19.5" cy="11.5" r="0.18"/>
+  <circle cx="3.5" cy="12.5" r="0.18"/>
+  <circle cx="4.5" cy="12.5" r="0.18"/>
+  <circle cx="5.5" cy="12.5" r="0.18"/>
+  <circle cx="6.5" cy="12.5" r="0.18"/>
+  <circle cx="16.5" cy="12.5" r="0.18"/>
+  <circle cx="17.5" cy="12.5" r="0.18"/>
+  <circle cx="18.5" cy="12.5" r="0.18"/>
+  <circle cx="19.5" cy="12.5" r="0.18"/>
+  <circle cx="3.5" cy="13.5" r="0.18"/>
+  <circle cx="4.5" cy="13.5" r="0.18"/>
+  <circle cx="5.5" cy="13.5" r="0.18"/>
+  <circle cx="6.5" cy="13.5" r="0.18"/>
+  <circle cx="16.5" cy="13.5" r="0.18"/>
+  <circle cx="17.5" cy="13.5" r="0.18"/>
+  <circle cx="18.5" cy="13.5" r="0.18"/>
+  <circle cx="19.5" cy="13.5" r="0.18"/>
+  <circle cx="3.5" cy="14.5" r="0.18"/>
+  <circle cx="4.5" cy="14.5" r="0.18"/>
+  <circle cx="5.5" cy="14.5" r="0.18"/>
+  <circle cx="6.5" cy="14.5" r="0.18"/>
+  <circle cx="16.5" cy="14.5" r="0.18"/>
+  <circle cx="17.5" cy="14.5" r="0.18"/>
+  <circle cx="18.5" cy="14.5" r="0.18"/>
+  <circle cx="19.5" cy="14.5" r="0.18"/>
+  <circle cx="3.5" cy="15.5" r="0.18"/>
+  <circle cx="4.5" cy="15.5" r="0.18"/>
+  <circle cx="5.5" cy="15.5" r="0.18"/>
+  <circle cx="6.5" cy="15.5" r="0.18"/>
+  <circle cx="16.5" cy="15.5" r="0.18"/>
+  <circle cx="17.5" cy="15.5" r="0.18"/>
+  <circle cx="18.5" cy="15.5" r="0.18"/>
+  <circle cx="19.5" cy="15.5" r="0.18"/>
+  <circle cx="3.5" cy="16.5" r="0.18"/>
+  <circle cx="4.5" cy="16.5" r="0.18"/>
+  <circle cx="5.5" cy="16.5" r="0.18"/>
+  <circle cx="6.5" cy="16.5" r="0.18"/>
+  <circle cx="7.5" cy="16.5" r="0.18"/>
+  <circle cx="8.5" cy="16.5" r="0.18"/>
+  <circle cx="9.5" cy="16.5" r="0.18"/>
+  <circle cx="10.5" cy="16.5" r="0.18"/>
+  <circle cx="11.5" cy="16.5" r="0.18"/>
+  <circle cx="12.5" cy="16.5" r="0.18"/>
+  <circle cx="13.5" cy="16.5" r="0.18"/>
+  <circle cx="14.5" cy="16.5" r="0.18"/>
+  <circle cx="15.5" cy="16.5" r="0.18"/>
+  <circle cx="16.5" cy="16.5" r="0.18"/>
+  <circle cx="17.5" cy="16.5" r="0.18"/>
+  <circle cx="18.5" cy="16.5" r="0.18"/>
+  <circle cx="19.5" cy="16.5" r="0.18"/>
+  <circle cx="4.5" cy="17.5" r="0.18"/>
+  <circle cx="5.5" cy="17.5" r="0.18"/>
+  <circle cx="6.5" cy="17.5" r="0.18"/>
+  <circle cx="7.5" cy="17.5" r="0.18"/>
+  <circle cx="8.5" cy="17.5" r="0.18"/>
+  <circle cx="9.5" cy="17.5" r="0.18"/>
+  <circle cx="10.5" cy="17.5" r="0.18"/>
+  <circle cx="11.5" cy="17.5" r="0.18"/>
+  <circle cx="12.5" cy="17.5" r="0.18"/>
+  <circle cx="13.5" cy="17.5" r="0.18"/>
+  <circle cx="14.5" cy="17.5" r="0.18"/>
+  <circle cx="15.5" cy="17.5" r="0.18"/>
+  <circle cx="16.5" cy="17.5" r="0.18"/>
+  <circle cx="17.5" cy="17.5" r="0.18"/>
+  <circle cx="18.5" cy="17.5" r="0.18"/>
+  <circle cx="19.5" cy="17.5" r="0.18"/>
+  <circle cx="5.5" cy="18.5" r="0.18"/>
+  <circle cx="6.5" cy="18.5" r="0.18"/>
+  <circle cx="7.5" cy="18.5" r="0.18"/>
+  <circle cx="8.5" cy="18.5" r="0.18"/>
+  <circle cx="9.5" cy="18.5" r="0.18"/>
+  <circle cx="10.5" cy="18.5" r="0.18"/>
+  <circle cx="11.5" cy="18.5" r="0.18"/>
+  <circle cx="12.5" cy="18.5" r="0.18"/>
+  <circle cx="13.5" cy="18.5" r="0.18"/>
+  <circle cx="14.5" cy="18.5" r="0.18"/>
+  <circle cx="15.5" cy="18.5" r="0.18"/>
+  <circle cx="16.5" cy="18.5" r="0.18"/>
+  <circle cx="17.5" cy="18.5" r="0.18"/>
+  <circle cx="18.5" cy="18.5" r="0.18"/>
+  <circle cx="6.5" cy="19.5" r="0.18"/>
+  <circle cx="7.5" cy="19.5" r="0.18"/>
+  <circle cx="8.5" cy="19.5" r="0.18"/>
+  <circle cx="9.5" cy="19.5" r="0.18"/>
+  <circle cx="10.5" cy="19.5" r="0.18"/>
+  <circle cx="11.5" cy="19.5" r="0.18"/>
+  <circle cx="12.5" cy="19.5" r="0.18"/>
+  <circle cx="13.5" cy="19.5" r="0.18"/>
+  <circle cx="14.5" cy="19.5" r="0.18"/>
+  <circle cx="15.5" cy="19.5" r="0.18"/>
+  <circle cx="16.5" cy="19.5" r="0.18"/>
+  <circle cx="17.5" cy="19.5" r="0.18"/>
+  <circle cx="10.5" cy="20.5" r="0.18"/>
+  <circle cx="11.5" cy="20.5" r="0.18"/>
+  <circle cx="12.5" cy="20.5" r="0.18"/>
+  <circle cx="13.5" cy="20.5" r="0.18"/>
+  <circle cx="22.5" cy="20.5" r="0.18"/>
+  <circle cx="23.5" cy="20.5" r="0.18"/>
+  <circle cx="24.5" cy="20.5" r="0.18"/>
+  <circle cx="25.5" cy="20.5" r="0.18"/>
+  <circle cx="26.5" cy="20.5" r="0.18"/>
+  <circle cx="27.5" cy="20.5" r="0.18"/>
+  <circle cx="28.5" cy="20.5" r="0.18"/>
+  <circle cx="29.5" cy="20.5" r="0.18"/>
+  <circle cx="30.5" cy="20.5" r="0.18"/>
+  <circle cx="31.5" cy="20.5" r="0.18"/>
+  <circle cx="32.5" cy="20.5" r="0.18"/>
+  <circle cx="33.5" cy="20.5" r="0.18"/>
+  <circle cx="10.5" cy="21.5" r="0.18"/>
+  <circle cx="11.5" cy="21.5" r="0.18"/>
+  <circle cx="12.5" cy="21.5" r="0.18"/>
+  <circle cx="13.5" cy="21.5" r="0.18"/>
+  <circle cx="21.5" cy="21.5" r="0.18"/>
+  <circle cx="22.5" cy="21.5" r="0.18"/>
+  <circle cx="23.5" cy="21.5" r="0.18"/>
+  <circle cx="24.5" cy="21.5" r="0.18"/>
+  <circle cx="25.5" cy="21.5" r="0.18"/>
+  <circle cx="26.5" cy="21.5" r="0.18"/>
+  <circle cx="27.5" cy="21.5" r="0.18"/>
+  <circle cx="28.5" cy="21.5" r="0.18"/>
+  <circle cx="29.5" cy="21.5" r="0.18"/>
+  <circle cx="30.5" cy="21.5" r="0.18"/>
+  <circle cx="31.5" cy="21.5" r="0.18"/>
+  <circle cx="32.5" cy="21.5" r="0.18"/>
+  <circle cx="33.5" cy="21.5" r="0.18"/>
+  <circle cx="34.5" cy="21.5" r="0.18"/>
+  <circle cx="10.5" cy="22.5" r="0.18"/>
+  <circle cx="11.5" cy="22.5" r="0.18"/>
+  <circle cx="12.5" cy="22.5" r="0.18"/>
+  <circle cx="13.5" cy="22.5" r="0.18"/>
+  <circle cx="20.5" cy="22.5" r="0.18"/>
+  <circle cx="21.5" cy="22.5" r="0.18"/>
+  <circle cx="22.5" cy="22.5" r="0.18"/>
+  <circle cx="23.5" cy="22.5" r="0.18"/>
+  <circle cx="24.5" cy="22.5" r="0.18"/>
+  <circle cx="25.5" cy="22.5" r="0.18"/>
+  <circle cx="26.5" cy="22.5" r="0.18"/>
+  <circle cx="27.5" cy="22.5" r="0.18"/>
+  <circle cx="28.5" cy="22.5" r="0.18"/>
+  <circle cx="29.5" cy="22.5" r="0.18"/>
+  <circle cx="30.5" cy="22.5" r="0.18"/>
+  <circle cx="31.5" cy="22.5" r="0.18"/>
+  <circle cx="32.5" cy="22.5" r="0.18"/>
+  <circle cx="33.5" cy="22.5" r="0.18"/>
+  <circle cx="34.5" cy="22.5" r="0.18"/>
+  <circle cx="35.5" cy="22.5" r="0.18"/>
+  <circle cx="10.5" cy="23.5" r="0.18"/>
+  <circle cx="11.5" cy="23.5" r="0.18"/>
+  <circle cx="12.5" cy="23.5" r="0.18"/>
+  <circle cx="13.5" cy="23.5" r="0.18"/>
+  <circle cx="20.5" cy="23.5" r="0.18"/>
+  <circle cx="21.5" cy="23.5" r="0.18"/>
+  <circle cx="22.5" cy="23.5" r="0.18"/>
+  <circle cx="23.5" cy="23.5" r="0.18"/>
+  <circle cx="24.5" cy="23.5" r="0.18"/>
+  <circle cx="25.5" cy="23.5" r="0.18"/>
+  <circle cx="26.5" cy="23.5" r="0.18"/>
+  <circle cx="27.5" cy="23.5" r="0.18"/>
+  <circle cx="28.5" cy="23.5" r="0.18"/>
+  <circle cx="29.5" cy="23.5" r="0.18"/>
+  <circle cx="30.5" cy="23.5" r="0.18"/>
+  <circle cx="31.5" cy="23.5" r="0.18"/>
+  <circle cx="32.5" cy="23.5" r="0.18"/>
+  <circle cx="33.5" cy="23.5" r="0.18"/>
+  <circle cx="34.5" cy="23.5" r="0.18"/>
+  <circle cx="35.5" cy="23.5" r="0.18"/>
+  <circle cx="36.5" cy="23.5" r="0.18"/>
+  <circle cx="10.5" cy="24.5" r="0.18"/>
+  <circle cx="11.5" cy="24.5" r="0.18"/>
+  <circle cx="12.5" cy="24.5" r="0.18"/>
+  <circle cx="13.5" cy="24.5" r="0.18"/>
+  <circle cx="20.5" cy="24.5" r="0.18"/>
+  <circle cx="21.5" cy="24.5" r="0.18"/>
+  <circle cx="22.5" cy="24.5" r="0.18"/>
+  <circle cx="23.5" cy="24.5" r="0.18"/>
+  <circle cx="33.5" cy="24.5" r="0.18"/>
+  <circle cx="34.5" cy="24.5" r="0.18"/>
+  <circle cx="35.5" cy="24.5" r="0.18"/>
+  <circle cx="36.5" cy="24.5" r="0.18"/>
+  <circle cx="10.5" cy="25.5" r="0.18"/>
+  <circle cx="11.5" cy="25.5" r="0.18"/>
+  <circle cx="12.5" cy="25.5" r="0.18"/>
+  <circle cx="13.5" cy="25.5" r="0.18"/>
+  <circle cx="20.5" cy="25.5" r="0.18"/>
+  <circle cx="21.5" cy="25.5" r="0.18"/>
+  <circle cx="22.5" cy="25.5" r="0.18"/>
+  <circle cx="23.5" cy="25.5" r="0.18"/>
+  <circle cx="33.5" cy="25.5" r="0.18"/>
+  <circle cx="34.5" cy="25.5" r="0.18"/>
+  <circle cx="35.5" cy="25.5" r="0.18"/>
+  <circle cx="36.5" cy="25.5" r="0.18"/>
+  <circle cx="10.5" cy="26.5" r="0.18"/>
+  <circle cx="11.5" cy="26.5" r="0.18"/>
+  <circle cx="12.5" cy="26.5" r="0.18"/>
+  <circle cx="13.5" cy="26.5" r="0.18"/>
+  <circle cx="14.5" cy="26.5" r="0.18"/>
+  <circle cx="15.5" cy="26.5" r="0.18"/>
+  <circle cx="16.5" cy="26.5" r="0.18"/>
+  <circle cx="17.5" cy="26.5" r="0.18"/>
+  <circle cx="18.5" cy="26.5" r="0.18"/>
+  <circle cx="19.5" cy="26.5" r="0.18"/>
+  <circle cx="20.5" cy="26.5" r="0.18"/>
+  <circle cx="21.5" cy="26.5" r="0.18"/>
+  <circle cx="22.5" cy="26.5" r="0.18"/>
+  <circle cx="23.5" cy="26.5" r="0.18"/>
+  <circle cx="33.5" cy="26.5" r="0.18"/>
+  <circle cx="34.5" cy="26.5" r="0.18"/>
+  <circle cx="35.5" cy="26.5" r="0.18"/>
+  <circle cx="36.5" cy="26.5" r="0.18"/>
+  <circle cx="10.5" cy="27.5" r="0.18"/>
+  <circle cx="11.5" cy="27.5" r="0.18"/>
+  <circle cx="12.5" cy="27.5" r="0.18"/>
+  <circle cx="13.5" cy="27.5" r="0.18"/>
+  <circle cx="14.5" cy="27.5" r="0.18"/>
+  <circle cx="15.5" cy="27.5" r="0.18"/>
+  <circle cx="16.5" cy="27.5" r="0.18"/>
+  <circle cx="17.5" cy="27.5" r="0.18"/>
+  <circle cx="18.5" cy="27.5" r="0.18"/>
+  <circle cx="19.5" cy="27.5" r="0.18"/>
+  <circle cx="20.5" cy="27.5" r="0.18"/>
+  <circle cx="21.5" cy="27.5" r="0.18"/>
+  <circle cx="22.5" cy="27.5" r="0.18"/>
+  <circle cx="23.5" cy="27.5" r="0.18"/>
+  <circle cx="33.5" cy="27.5" r="0.18"/>
+  <circle cx="34.5" cy="27.5" r="0.18"/>
+  <circle cx="35.5" cy="27.5" r="0.18"/>
+  <circle cx="36.5" cy="27.5" r="0.18"/>
+  <circle cx="11.5" cy="28.5" r="0.18"/>
+  <circle cx="12.5" cy="28.5" r="0.18"/>
+  <circle cx="13.5" cy="28.5" r="0.18"/>
+  <circle cx="14.5" cy="28.5" r="0.18"/>
+  <circle cx="15.5" cy="28.5" r="0.18"/>
+  <circle cx="16.5" cy="28.5" r="0.18"/>
+  <circle cx="17.5" cy="28.5" r="0.18"/>
+  <circle cx="18.5" cy="28.5" r="0.18"/>
+  <circle cx="19.5" cy="28.5" r="0.18"/>
+  <circle cx="20.5" cy="28.5" r="0.18"/>
+  <circle cx="21.5" cy="28.5" r="0.18"/>
+  <circle cx="22.5" cy="28.5" r="0.18"/>
+  <circle cx="23.5" cy="28.5" r="0.18"/>
+  <circle cx="33.5" cy="28.5" r="0.18"/>
+  <circle cx="34.5" cy="28.5" r="0.18"/>
+  <circle cx="35.5" cy="28.5" r="0.18"/>
+  <circle cx="36.5" cy="28.5" r="0.18"/>
+  <circle cx="12.5" cy="29.5" r="0.18"/>
+  <circle cx="13.5" cy="29.5" r="0.18"/>
+  <circle cx="14.5" cy="29.5" r="0.18"/>
+  <circle cx="15.5" cy="29.5" r="0.18"/>
+  <circle cx="16.5" cy="29.5" r="0.18"/>
+  <circle cx="17.5" cy="29.5" r="0.18"/>
+  <circle cx="18.5" cy="29.5" r="0.18"/>
+  <circle cx="19.5" cy="29.5" r="0.18"/>
+  <circle cx="20.5" cy="29.5" r="0.18"/>
+  <circle cx="21.5" cy="29.5" r="0.18"/>
+  <circle cx="22.5" cy="29.5" r="0.18"/>
+  <circle cx="23.5" cy="29.5" r="0.18"/>
+  <circle cx="33.5" cy="29.5" r="0.18"/>
+  <circle cx="34.5" cy="29.5" r="0.18"/>
+  <circle cx="35.5" cy="29.5" r="0.18"/>
+  <circle cx="36.5" cy="29.5" r="0.18"/>
+  <circle cx="20.5" cy="30.5" r="0.18"/>
+  <circle cx="21.5" cy="30.5" r="0.18"/>
+  <circle cx="22.5" cy="30.5" r="0.18"/>
+  <circle cx="23.5" cy="30.5" r="0.18"/>
+  <circle cx="33.5" cy="30.5" r="0.18"/>
+  <circle cx="34.5" cy="30.5" r="0.18"/>
+  <circle cx="35.5" cy="30.5" r="0.18"/>
+  <circle cx="36.5" cy="30.5" r="0.18"/>
+  <circle cx="20.5" cy="31.5" r="0.18"/>
+  <circle cx="21.5" cy="31.5" r="0.18"/>
+  <circle cx="22.5" cy="31.5" r="0.18"/>
+  <circle cx="23.5" cy="31.5" r="0.18"/>
+  <circle cx="33.5" cy="31.5" r="0.18"/>
+  <circle cx="34.5" cy="31.5" r="0.18"/>
+  <circle cx="35.5" cy="31.5" r="0.18"/>
+  <circle cx="36.5" cy="31.5" r="0.18"/>
+  <circle cx="20.5" cy="32.5" r="0.18"/>
+  <circle cx="21.5" cy="32.5" r="0.18"/>
+  <circle cx="22.5" cy="32.5" r="0.18"/>
+  <circle cx="23.5" cy="32.5" r="0.18"/>
+  <circle cx="33.5" cy="32.5" r="0.18"/>
+  <circle cx="34.5" cy="32.5" r="0.18"/>
+  <circle cx="35.5" cy="32.5" r="0.18"/>
+  <circle cx="36.5" cy="32.5" r="0.18"/>
+  <circle cx="20.5" cy="33.5" r="0.18"/>
+  <circle cx="21.5" cy="33.5" r="0.18"/>
+  <circle cx="22.5" cy="33.5" r="0.18"/>
+  <circle cx="23.5" cy="33.5" r="0.18"/>
+  <circle cx="24.5" cy="33.5" r="0.18"/>
+  <circle cx="25.5" cy="33.5" r="0.18"/>
+  <circle cx="26.5" cy="33.5" r="0.18"/>
+  <circle cx="27.5" cy="33.5" r="0.18"/>
+  <circle cx="28.5" cy="33.5" r="0.18"/>
+  <circle cx="29.5" cy="33.5" r="0.18"/>
+  <circle cx="30.5" cy="33.5" r="0.18"/>
+  <circle cx="31.5" cy="33.5" r="0.18"/>
+  <circle cx="32.5" cy="33.5" r="0.18"/>
+  <circle cx="33.5" cy="33.5" r="0.18"/>
+  <circle cx="34.5" cy="33.5" r="0.18"/>
+  <circle cx="35.5" cy="33.5" r="0.18"/>
+  <circle cx="36.5" cy="33.5" r="0.18"/>
+  <circle cx="21.5" cy="34.5" r="0.18"/>
+  <circle cx="22.5" cy="34.5" r="0.18"/>
+  <circle cx="23.5" cy="34.5" r="0.18"/>
+  <circle cx="24.5" cy="34.5" r="0.18"/>
+  <circle cx="25.5" cy="34.5" r="0.18"/>
+  <circle cx="26.5" cy="34.5" r="0.18"/>
+  <circle cx="27.5" cy="34.5" r="0.18"/>
+  <circle cx="28.5" cy="34.5" r="0.18"/>
+  <circle cx="29.5" cy="34.5" r="0.18"/>
+  <circle cx="30.5" cy="34.5" r="0.18"/>
+  <circle cx="31.5" cy="34.5" r="0.18"/>
+  <circle cx="32.5" cy="34.5" r="0.18"/>
+  <circle cx="33.5" cy="34.5" r="0.18"/>
+  <circle cx="34.5" cy="34.5" r="0.18"/>
+  <circle cx="35.5" cy="34.5" r="0.18"/>
+  <circle cx="22.5" cy="35.5" r="0.18"/>
+  <circle cx="23.5" cy="35.5" r="0.18"/>
+  <circle cx="24.5" cy="35.5" r="0.18"/>
+  <circle cx="25.5" cy="35.5" r="0.18"/>
+  <circle cx="26.5" cy="35.5" r="0.18"/>
+  <circle cx="27.5" cy="35.5" r="0.18"/>
+  <circle cx="28.5" cy="35.5" r="0.18"/>
+  <circle cx="29.5" cy="35.5" r="0.18"/>
+  <circle cx="30.5" cy="35.5" r="0.18"/>
+  <circle cx="31.5" cy="35.5" r="0.18"/>
+  <circle cx="32.5" cy="35.5" r="0.18"/>
+  <circle cx="33.5" cy="35.5" r="0.18"/>
+  <circle cx="34.5" cy="35.5" r="0.18"/>
+  <circle cx="23.5" cy="36.5" r="0.18"/>
+  <circle cx="24.5" cy="36.5" r="0.18"/>
+  <circle cx="25.5" cy="36.5" r="0.18"/>
+  <circle cx="26.5" cy="36.5" r="0.18"/>
+  <circle cx="27.5" cy="36.5" r="0.18"/>
+  <circle cx="28.5" cy="36.5" r="0.18"/>
+  <circle cx="29.5" cy="36.5" r="0.18"/>
+  <circle cx="30.5" cy="36.5" r="0.18"/>
+  <circle cx="31.5" cy="36.5" r="0.18"/>
+  <circle cx="32.5" cy="36.5" r="0.18"/>
+  <circle cx="33.5" cy="36.5" r="0.18"/>
+</svg>
+</span><p class="title astro-5ysitn4w">Usage</p><ul class="astro-5ysitn4w"><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/pipeline-syntax/" class="astro-5ysitn4w">Pipeline syntax</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/secrets/" class="astro-5ysitn4w">Secrets</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/environments/" class="astro-5ysitn4w">Environments</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/policies/" class="astro-5ysitn4w">Policies</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/libraries/" class="astro-5ysitn4w">Libraries</a></li></ul></div><div class="astro-5ysitn4w"><span class="dot-art copper menu-icon astro-5ysitn4w astro-bc6qcvh3" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#c0873f">
+  <circle cx="5.5" cy="7.5" r="0.18"/>
+  <circle cx="6.5" cy="7.5" r="0.18"/>
+  <circle cx="7.5" cy="7.5" r="0.18"/>
+  <circle cx="5.5" cy="8.5" r="0.18"/>
+  <circle cx="6.5" cy="8.5" r="0.18"/>
+  <circle cx="7.5" cy="8.5" r="0.18"/>
+  <circle cx="8.5" cy="8.5" r="0.18"/>
+  <circle cx="5.5" cy="9.5" r="0.18"/>
+  <circle cx="6.5" cy="9.5" r="0.18"/>
+  <circle cx="7.5" cy="9.5" r="0.18"/>
+  <circle cx="8.5" cy="9.5" r="0.18"/>
+  <circle cx="9.5" cy="9.5" r="0.18"/>
+  <circle cx="6.5" cy="10.5" r="0.18"/>
+  <circle cx="7.5" cy="10.5" r="0.18"/>
+  <circle cx="8.5" cy="10.5" r="0.18"/>
+  <circle cx="9.5" cy="10.5" r="0.18"/>
+  <circle cx="10.5" cy="10.5" r="0.18"/>
+  <circle cx="7.5" cy="11.5" r="0.18"/>
+  <circle cx="8.5" cy="11.5" r="0.18"/>
+  <circle cx="9.5" cy="11.5" r="0.18"/>
+  <circle cx="10.5" cy="11.5" r="0.18"/>
+  <circle cx="11.5" cy="11.5" r="0.18"/>
+  <circle cx="8.5" cy="12.5" r="0.18"/>
+  <circle cx="9.5" cy="12.5" r="0.18"/>
+  <circle cx="10.5" cy="12.5" r="0.18"/>
+  <circle cx="11.5" cy="12.5" r="0.18"/>
+  <circle cx="12.5" cy="12.5" r="0.18"/>
+  <circle cx="9.5" cy="13.5" r="0.18"/>
+  <circle cx="10.5" cy="13.5" r="0.18"/>
+  <circle cx="11.5" cy="13.5" r="0.18"/>
+  <circle cx="12.5" cy="13.5" r="0.18"/>
+  <circle cx="13.5" cy="13.5" r="0.18"/>
+  <circle cx="10.5" cy="14.5" r="0.18"/>
+  <circle cx="11.5" cy="14.5" r="0.18"/>
+  <circle cx="12.5" cy="14.5" r="0.18"/>
+  <circle cx="13.5" cy="14.5" r="0.18"/>
+  <circle cx="14.5" cy="14.5" r="0.18"/>
+  <circle cx="11.5" cy="15.5" r="0.18"/>
+  <circle cx="12.5" cy="15.5" r="0.18"/>
+  <circle cx="13.5" cy="15.5" r="0.18"/>
+  <circle cx="14.5" cy="15.5" r="0.18"/>
+  <circle cx="15.5" cy="15.5" r="0.18"/>
+  <circle cx="12.5" cy="16.5" r="0.18"/>
+  <circle cx="13.5" cy="16.5" r="0.18"/>
+  <circle cx="14.5" cy="16.5" r="0.18"/>
+  <circle cx="15.5" cy="16.5" r="0.18"/>
+  <circle cx="16.5" cy="16.5" r="0.18"/>
+  <circle cx="13.5" cy="17.5" r="0.18"/>
+  <circle cx="14.5" cy="17.5" r="0.18"/>
+  <circle cx="15.5" cy="17.5" r="0.18"/>
+  <circle cx="16.5" cy="17.5" r="0.18"/>
+  <circle cx="17.5" cy="17.5" r="0.18"/>
+  <circle cx="14.5" cy="18.5" r="0.18"/>
+  <circle cx="15.5" cy="18.5" r="0.18"/>
+  <circle cx="16.5" cy="18.5" r="0.18"/>
+  <circle cx="17.5" cy="18.5" r="0.18"/>
+  <circle cx="13.5" cy="19.5" r="0.18"/>
+  <circle cx="14.5" cy="19.5" r="0.18"/>
+  <circle cx="15.5" cy="19.5" r="0.18"/>
+  <circle cx="16.5" cy="19.5" r="0.18"/>
+  <circle cx="17.5" cy="19.5" r="0.18"/>
+  <circle cx="12.5" cy="20.5" r="0.18"/>
+  <circle cx="13.5" cy="20.5" r="0.18"/>
+  <circle cx="14.5" cy="20.5" r="0.18"/>
+  <circle cx="15.5" cy="20.5" r="0.18"/>
+  <circle cx="16.5" cy="20.5" r="0.18"/>
+  <circle cx="11.5" cy="21.5" r="0.18"/>
+  <circle cx="12.5" cy="21.5" r="0.18"/>
+  <circle cx="13.5" cy="21.5" r="0.18"/>
+  <circle cx="14.5" cy="21.5" r="0.18"/>
+  <circle cx="15.5" cy="21.5" r="0.18"/>
+  <circle cx="10.5" cy="22.5" r="0.18"/>
+  <circle cx="11.5" cy="22.5" r="0.18"/>
+  <circle cx="12.5" cy="22.5" r="0.18"/>
+  <circle cx="13.5" cy="22.5" r="0.18"/>
+  <circle cx="14.5" cy="22.5" r="0.18"/>
+  <circle cx="9.5" cy="23.5" r="0.18"/>
+  <circle cx="10.5" cy="23.5" r="0.18"/>
+  <circle cx="11.5" cy="23.5" r="0.18"/>
+  <circle cx="12.5" cy="23.5" r="0.18"/>
+  <circle cx="13.5" cy="23.5" r="0.18"/>
+  <circle cx="8.5" cy="24.5" r="0.18"/>
+  <circle cx="9.5" cy="24.5" r="0.18"/>
+  <circle cx="10.5" cy="24.5" r="0.18"/>
+  <circle cx="11.5" cy="24.5" r="0.18"/>
+  <circle cx="12.5" cy="24.5" r="0.18"/>
+  <circle cx="7.5" cy="25.5" r="0.18"/>
+  <circle cx="8.5" cy="25.5" r="0.18"/>
+  <circle cx="9.5" cy="25.5" r="0.18"/>
+  <circle cx="10.5" cy="25.5" r="0.18"/>
+  <circle cx="11.5" cy="25.5" r="0.18"/>
+  <circle cx="6.5" cy="26.5" r="0.18"/>
+  <circle cx="7.5" cy="26.5" r="0.18"/>
+  <circle cx="8.5" cy="26.5" r="0.18"/>
+  <circle cx="9.5" cy="26.5" r="0.18"/>
+  <circle cx="10.5" cy="26.5" r="0.18"/>
+  <circle cx="5.5" cy="27.5" r="0.18"/>
+  <circle cx="6.5" cy="27.5" r="0.18"/>
+  <circle cx="7.5" cy="27.5" r="0.18"/>
+  <circle cx="8.5" cy="27.5" r="0.18"/>
+  <circle cx="9.5" cy="27.5" r="0.18"/>
+  <circle cx="5.5" cy="28.5" r="0.18"/>
+  <circle cx="6.5" cy="28.5" r="0.18"/>
+  <circle cx="7.5" cy="28.5" r="0.18"/>
+  <circle cx="8.5" cy="28.5" r="0.18"/>
+  <circle cx="5.5" cy="29.5" r="0.18"/>
+  <circle cx="6.5" cy="29.5" r="0.18"/>
+  <circle cx="7.5" cy="29.5" r="0.18"/>
+  <circle cx="19.5" cy="30.5" r="0.18"/>
+  <circle cx="20.5" cy="30.5" r="0.18"/>
+  <circle cx="21.5" cy="30.5" r="0.18"/>
+  <circle cx="22.5" cy="30.5" r="0.18"/>
+  <circle cx="23.5" cy="30.5" r="0.18"/>
+  <circle cx="24.5" cy="30.5" r="0.18"/>
+  <circle cx="25.5" cy="30.5" r="0.18"/>
+  <circle cx="26.5" cy="30.5" r="0.18"/>
+  <circle cx="27.5" cy="30.5" r="0.18"/>
+  <circle cx="28.5" cy="30.5" r="0.18"/>
+  <circle cx="29.5" cy="30.5" r="0.18"/>
+  <circle cx="30.5" cy="30.5" r="0.18"/>
+  <circle cx="31.5" cy="30.5" r="0.18"/>
+  <circle cx="32.5" cy="30.5" r="0.18"/>
+  <circle cx="33.5" cy="30.5" r="0.18"/>
+  <circle cx="34.5" cy="30.5" r="0.18"/>
+  <circle cx="18.5" cy="31.5" r="0.18"/>
+  <circle cx="19.5" cy="31.5" r="0.18"/>
+  <circle cx="20.5" cy="31.5" r="0.18"/>
+  <circle cx="21.5" cy="31.5" r="0.18"/>
+  <circle cx="22.5" cy="31.5" r="0.18"/>
+  <circle cx="23.5" cy="31.5" r="0.18"/>
+  <circle cx="24.5" cy="31.5" r="0.18"/>
+  <circle cx="25.5" cy="31.5" r="0.18"/>
+  <circle cx="26.5" cy="31.5" r="0.18"/>
+  <circle cx="27.5" cy="31.5" r="0.18"/>
+  <circle cx="28.5" cy="31.5" r="0.18"/>
+  <circle cx="29.5" cy="31.5" r="0.18"/>
+  <circle cx="30.5" cy="31.5" r="0.18"/>
+  <circle cx="31.5" cy="31.5" r="0.18"/>
+  <circle cx="32.5" cy="31.5" r="0.18"/>
+  <circle cx="33.5" cy="31.5" r="0.18"/>
+  <circle cx="34.5" cy="31.5" r="0.18"/>
+  <circle cx="18.5" cy="32.5" r="0.18"/>
+  <circle cx="19.5" cy="32.5" r="0.18"/>
+  <circle cx="20.5" cy="32.5" r="0.18"/>
+  <circle cx="21.5" cy="32.5" r="0.18"/>
+  <circle cx="22.5" cy="32.5" r="0.18"/>
+  <circle cx="23.5" cy="32.5" r="0.18"/>
+  <circle cx="24.5" cy="32.5" r="0.18"/>
+  <circle cx="25.5" cy="32.5" r="0.18"/>
+  <circle cx="26.5" cy="32.5" r="0.18"/>
+  <circle cx="27.5" cy="32.5" r="0.18"/>
+  <circle cx="28.5" cy="32.5" r="0.18"/>
+  <circle cx="29.5" cy="32.5" r="0.18"/>
+  <circle cx="30.5" cy="32.5" r="0.18"/>
+  <circle cx="31.5" cy="32.5" r="0.18"/>
+  <circle cx="32.5" cy="32.5" r="0.18"/>
+  <circle cx="33.5" cy="32.5" r="0.18"/>
+  <circle cx="34.5" cy="32.5" r="0.18"/>
+  <circle cx="20.5" cy="33.5" r="0.18"/>
+  <circle cx="21.5" cy="33.5" r="0.18"/>
+  <circle cx="22.5" cy="33.5" r="0.18"/>
+  <circle cx="23.5" cy="33.5" r="0.18"/>
+  <circle cx="24.5" cy="33.5" r="0.18"/>
+  <circle cx="25.5" cy="33.5" r="0.18"/>
+  <circle cx="26.5" cy="33.5" r="0.18"/>
+  <circle cx="27.5" cy="33.5" r="0.18"/>
+  <circle cx="28.5" cy="33.5" r="0.18"/>
+  <circle cx="29.5" cy="33.5" r="0.18"/>
+  <circle cx="30.5" cy="33.5" r="0.18"/>
+  <circle cx="31.5" cy="33.5" r="0.18"/>
+  <circle cx="32.5" cy="33.5" r="0.18"/>
+</svg>
+</span><p class="title astro-5ysitn4w">References</p><ul class="astro-5ysitn4w"><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/reference/api/" class="astro-5ysitn4w">API</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/tech/adr/readme/" class="astro-5ysitn4w">Design records</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/security-and-audits/" class="astro-5ysitn4w">Security and audits</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/usage/metrics/" class="astro-5ysitn4w">Metrics and alerts</a></li></ul></div><div class="astro-5ysitn4w"><span class="dot-art emerald menu-icon astro-5ysitn4w astro-bc6qcvh3" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#c0873f">
+  <circle cx="19.5" cy="1.5" r="0.18"/>
+  <circle cx="20.5" cy="1.5" r="0.18"/>
+  <circle cx="17.5" cy="2.5" r="0.18"/>
+  <circle cx="18.5" cy="2.5" r="0.18"/>
+  <circle cx="19.5" cy="2.5" r="0.18"/>
+  <circle cx="20.5" cy="2.5" r="0.18"/>
+  <circle cx="21.5" cy="2.5" r="0.18"/>
+  <circle cx="22.5" cy="2.5" r="0.18"/>
+  <circle cx="16.5" cy="3.5" r="0.18"/>
+  <circle cx="17.5" cy="3.5" r="0.18"/>
+  <circle cx="18.5" cy="3.5" r="0.18"/>
+  <circle cx="19.5" cy="3.5" r="0.18"/>
+  <circle cx="20.5" cy="3.5" r="0.18"/>
+  <circle cx="21.5" cy="3.5" r="0.18"/>
+  <circle cx="22.5" cy="3.5" r="0.18"/>
+  <circle cx="23.5" cy="3.5" r="0.18"/>
+  <circle cx="15.5" cy="4.5" r="0.18"/>
+  <circle cx="16.5" cy="4.5" r="0.18"/>
+  <circle cx="17.5" cy="4.5" r="0.18"/>
+  <circle cx="18.5" cy="4.5" r="0.18"/>
+  <circle cx="19.5" cy="4.5" r="0.18"/>
+  <circle cx="20.5" cy="4.5" r="0.18"/>
+  <circle cx="21.5" cy="4.5" r="0.18"/>
+  <circle cx="22.5" cy="4.5" r="0.18"/>
+  <circle cx="23.5" cy="4.5" r="0.18"/>
+  <circle cx="24.5" cy="4.5" r="0.18"/>
+  <circle cx="15.5" cy="5.5" r="0.18"/>
+  <circle cx="16.5" cy="5.5" r="0.18"/>
+  <circle cx="17.5" cy="5.5" r="0.18"/>
+  <circle cx="18.5" cy="5.5" r="0.18"/>
+  <circle cx="21.5" cy="5.5" r="0.18"/>
+  <circle cx="22.5" cy="5.5" r="0.18"/>
+  <circle cx="23.5" cy="5.5" r="0.18"/>
+  <circle cx="24.5" cy="5.5" r="0.18"/>
+  <circle cx="15.5" cy="6.5" r="0.18"/>
+  <circle cx="16.5" cy="6.5" r="0.18"/>
+  <circle cx="17.5" cy="6.5" r="0.18"/>
+  <circle cx="18.5" cy="6.5" r="0.18"/>
+  <circle cx="21.5" cy="6.5" r="0.18"/>
+  <circle cx="22.5" cy="6.5" r="0.18"/>
+  <circle cx="23.5" cy="6.5" r="0.18"/>
+  <circle cx="24.5" cy="6.5" r="0.18"/>
+  <circle cx="15.5" cy="7.5" r="0.18"/>
+  <circle cx="16.5" cy="7.5" r="0.18"/>
+  <circle cx="17.5" cy="7.5" r="0.18"/>
+  <circle cx="18.5" cy="7.5" r="0.18"/>
+  <circle cx="21.5" cy="7.5" r="0.18"/>
+  <circle cx="22.5" cy="7.5" r="0.18"/>
+  <circle cx="23.5" cy="7.5" r="0.18"/>
+  <circle cx="24.5" cy="7.5" r="0.18"/>
+  <circle cx="15.5" cy="8.5" r="0.18"/>
+  <circle cx="16.5" cy="8.5" r="0.18"/>
+  <circle cx="17.5" cy="8.5" r="0.18"/>
+  <circle cx="18.5" cy="8.5" r="0.18"/>
+  <circle cx="19.5" cy="8.5" r="0.18"/>
+  <circle cx="20.5" cy="8.5" r="0.18"/>
+  <circle cx="21.5" cy="8.5" r="0.18"/>
+  <circle cx="22.5" cy="8.5" r="0.18"/>
+  <circle cx="23.5" cy="8.5" r="0.18"/>
+  <circle cx="24.5" cy="8.5" r="0.18"/>
+  <circle cx="15.5" cy="9.5" r="0.18"/>
+  <circle cx="16.5" cy="9.5" r="0.18"/>
+  <circle cx="17.5" cy="9.5" r="0.18"/>
+  <circle cx="18.5" cy="9.5" r="0.18"/>
+  <circle cx="19.5" cy="9.5" r="0.18"/>
+  <circle cx="20.5" cy="9.5" r="0.18"/>
+  <circle cx="21.5" cy="9.5" r="0.18"/>
+  <circle cx="22.5" cy="9.5" r="0.18"/>
+  <circle cx="23.5" cy="9.5" r="0.18"/>
+  <circle cx="14.5" cy="10.5" r="0.18"/>
+  <circle cx="15.5" cy="10.5" r="0.18"/>
+  <circle cx="16.5" cy="10.5" r="0.18"/>
+  <circle cx="17.5" cy="10.5" r="0.18"/>
+  <circle cx="18.5" cy="10.5" r="0.18"/>
+  <circle cx="19.5" cy="10.5" r="0.18"/>
+  <circle cx="20.5" cy="10.5" r="0.18"/>
+  <circle cx="21.5" cy="10.5" r="0.18"/>
+  <circle cx="22.5" cy="10.5" r="0.18"/>
+  <circle cx="13.5" cy="11.5" r="0.18"/>
+  <circle cx="14.5" cy="11.5" r="0.18"/>
+  <circle cx="15.5" cy="11.5" r="0.18"/>
+  <circle cx="16.5" cy="11.5" r="0.18"/>
+  <circle cx="17.5" cy="11.5" r="0.18"/>
+  <circle cx="18.5" cy="11.5" r="0.18"/>
+  <circle cx="19.5" cy="11.5" r="0.18"/>
+  <circle cx="20.5" cy="11.5" r="0.18"/>
+  <circle cx="21.5" cy="11.5" r="0.18"/>
+  <circle cx="12.5" cy="12.5" r="0.18"/>
+  <circle cx="13.5" cy="12.5" r="0.18"/>
+  <circle cx="14.5" cy="12.5" r="0.18"/>
+  <circle cx="15.5" cy="12.5" r="0.18"/>
+  <circle cx="16.5" cy="12.5" r="0.18"/>
+  <circle cx="11.5" cy="13.5" r="0.18"/>
+  <circle cx="12.5" cy="13.5" r="0.18"/>
+  <circle cx="13.5" cy="13.5" r="0.18"/>
+  <circle cx="14.5" cy="13.5" r="0.18"/>
+  <circle cx="15.5" cy="13.5" r="0.18"/>
+  <circle cx="10.5" cy="14.5" r="0.18"/>
+  <circle cx="11.5" cy="14.5" r="0.18"/>
+  <circle cx="12.5" cy="14.5" r="0.18"/>
+  <circle cx="13.5" cy="14.5" r="0.18"/>
+  <circle cx="14.5" cy="14.5" r="0.18"/>
+  <circle cx="4.5" cy="15.5" r="0.18"/>
+  <circle cx="5.5" cy="15.5" r="0.18"/>
+  <circle cx="6.5" cy="15.5" r="0.18"/>
+  <circle cx="7.5" cy="15.5" r="0.18"/>
+  <circle cx="8.5" cy="15.5" r="0.18"/>
+  <circle cx="9.5" cy="15.5" r="0.18"/>
+  <circle cx="10.5" cy="15.5" r="0.18"/>
+  <circle cx="11.5" cy="15.5" r="0.18"/>
+  <circle cx="12.5" cy="15.5" r="0.18"/>
+  <circle cx="13.5" cy="15.5" r="0.18"/>
+  <circle cx="31.5" cy="15.5" r="0.18"/>
+  <circle cx="32.5" cy="15.5" r="0.18"/>
+  <circle cx="33.5" cy="15.5" r="0.18"/>
+  <circle cx="34.5" cy="15.5" r="0.18"/>
+  <circle cx="35.5" cy="15.5" r="0.18"/>
+  <circle cx="3.5" cy="16.5" r="0.18"/>
+  <circle cx="4.5" cy="16.5" r="0.18"/>
+  <circle cx="5.5" cy="16.5" r="0.18"/>
+  <circle cx="6.5" cy="16.5" r="0.18"/>
+  <circle cx="7.5" cy="16.5" r="0.18"/>
+  <circle cx="8.5" cy="16.5" r="0.18"/>
+  <circle cx="9.5" cy="16.5" r="0.18"/>
+  <circle cx="10.5" cy="16.5" r="0.18"/>
+  <circle cx="11.5" cy="16.5" r="0.18"/>
+  <circle cx="12.5" cy="16.5" r="0.18"/>
+  <circle cx="30.5" cy="16.5" r="0.18"/>
+  <circle cx="31.5" cy="16.5" r="0.18"/>
+  <circle cx="32.5" cy="16.5" r="0.18"/>
+  <circle cx="33.5" cy="16.5" r="0.18"/>
+  <circle cx="34.5" cy="16.5" r="0.18"/>
+  <circle cx="35.5" cy="16.5" r="0.18"/>
+  <circle cx="36.5" cy="16.5" r="0.18"/>
+  <circle cx="2.5" cy="17.5" r="0.18"/>
+  <circle cx="3.5" cy="17.5" r="0.18"/>
+  <circle cx="4.5" cy="17.5" r="0.18"/>
+  <circle cx="5.5" cy="17.5" r="0.18"/>
+  <circle cx="6.5" cy="17.5" r="0.18"/>
+  <circle cx="7.5" cy="17.5" r="0.18"/>
+  <circle cx="8.5" cy="17.5" r="0.18"/>
+  <circle cx="9.5" cy="17.5" r="0.18"/>
+  <circle cx="10.5" cy="17.5" r="0.18"/>
+  <circle cx="11.5" cy="17.5" r="0.18"/>
+  <circle cx="29.5" cy="17.5" r="0.18"/>
+  <circle cx="30.5" cy="17.5" r="0.18"/>
+  <circle cx="31.5" cy="17.5" r="0.18"/>
+  <circle cx="32.5" cy="17.5" r="0.18"/>
+  <circle cx="33.5" cy="17.5" r="0.18"/>
+  <circle cx="34.5" cy="17.5" r="0.18"/>
+  <circle cx="35.5" cy="17.5" r="0.18"/>
+  <circle cx="36.5" cy="17.5" r="0.18"/>
+  <circle cx="37.5" cy="17.5" r="0.18"/>
+  <circle cx="2.5" cy="18.5" r="0.18"/>
+  <circle cx="3.5" cy="18.5" r="0.18"/>
+  <circle cx="4.5" cy="18.5" r="0.18"/>
+  <circle cx="5.5" cy="18.5" r="0.18"/>
+  <circle cx="6.5" cy="18.5" r="0.18"/>
+  <circle cx="7.5" cy="18.5" r="0.18"/>
+  <circle cx="8.5" cy="18.5" r="0.18"/>
+  <circle cx="9.5" cy="18.5" r="0.18"/>
+  <circle cx="10.5" cy="18.5" r="0.18"/>
+  <circle cx="11.5" cy="18.5" r="0.18"/>
+  <circle cx="12.5" cy="18.5" r="0.18"/>
+  <circle cx="13.5" cy="18.5" r="0.18"/>
+  <circle cx="14.5" cy="18.5" r="0.18"/>
+  <circle cx="15.5" cy="18.5" r="0.18"/>
+  <circle cx="16.5" cy="18.5" r="0.18"/>
+  <circle cx="17.5" cy="18.5" r="0.18"/>
+  <circle cx="18.5" cy="18.5" r="0.18"/>
+  <circle cx="19.5" cy="18.5" r="0.18"/>
+  <circle cx="20.5" cy="18.5" r="0.18"/>
+  <circle cx="21.5" cy="18.5" r="0.18"/>
+  <circle cx="22.5" cy="18.5" r="0.18"/>
+  <circle cx="23.5" cy="18.5" r="0.18"/>
+  <circle cx="24.5" cy="18.5" r="0.18"/>
+  <circle cx="25.5" cy="18.5" r="0.18"/>
+  <circle cx="26.5" cy="18.5" r="0.18"/>
+  <circle cx="27.5" cy="18.5" r="0.18"/>
+  <circle cx="28.5" cy="18.5" r="0.18"/>
+  <circle cx="29.5" cy="18.5" r="0.18"/>
+  <circle cx="30.5" cy="18.5" r="0.18"/>
+  <circle cx="31.5" cy="18.5" r="0.18"/>
+  <circle cx="32.5" cy="18.5" r="0.18"/>
+  <circle cx="33.5" cy="18.5" r="0.18"/>
+  <circle cx="34.5" cy="18.5" r="0.18"/>
+  <circle cx="35.5" cy="18.5" r="0.18"/>
+  <circle cx="36.5" cy="18.5" r="0.18"/>
+  <circle cx="37.5" cy="18.5" r="0.18"/>
+  <circle cx="1.5" cy="19.5" r="0.18"/>
+  <circle cx="2.5" cy="19.5" r="0.18"/>
+  <circle cx="3.5" cy="19.5" r="0.18"/>
+  <circle cx="4.5" cy="19.5" r="0.18"/>
+  <circle cx="8.5" cy="19.5" r="0.18"/>
+  <circle cx="9.5" cy="19.5" r="0.18"/>
+  <circle cx="10.5" cy="19.5" r="0.18"/>
+  <circle cx="11.5" cy="19.5" r="0.18"/>
+  <circle cx="12.5" cy="19.5" r="0.18"/>
+  <circle cx="13.5" cy="19.5" r="0.18"/>
+  <circle cx="14.5" cy="19.5" r="0.18"/>
+  <circle cx="15.5" cy="19.5" r="0.18"/>
+  <circle cx="16.5" cy="19.5" r="0.18"/>
+  <circle cx="17.5" cy="19.5" r="0.18"/>
+  <circle cx="18.5" cy="19.5" r="0.18"/>
+  <circle cx="19.5" cy="19.5" r="0.18"/>
+  <circle cx="20.5" cy="19.5" r="0.18"/>
+  <circle cx="21.5" cy="19.5" r="0.18"/>
+  <circle cx="22.5" cy="19.5" r="0.18"/>
+  <circle cx="23.5" cy="19.5" r="0.18"/>
+  <circle cx="24.5" cy="19.5" r="0.18"/>
+  <circle cx="25.5" cy="19.5" r="0.18"/>
+  <circle cx="26.5" cy="19.5" r="0.18"/>
+  <circle cx="27.5" cy="19.5" r="0.18"/>
+  <circle cx="28.5" cy="19.5" r="0.18"/>
+  <circle cx="29.5" cy="19.5" r="0.18"/>
+  <circle cx="30.5" cy="19.5" r="0.18"/>
+  <circle cx="31.5" cy="19.5" r="0.18"/>
+  <circle cx="35.5" cy="19.5" r="0.18"/>
+  <circle cx="36.5" cy="19.5" r="0.18"/>
+  <circle cx="37.5" cy="19.5" r="0.18"/>
+  <circle cx="38.5" cy="19.5" r="0.18"/>
+  <circle cx="1.5" cy="20.5" r="0.18"/>
+  <circle cx="2.5" cy="20.5" r="0.18"/>
+  <circle cx="3.5" cy="20.5" r="0.18"/>
+  <circle cx="4.5" cy="20.5" r="0.18"/>
+  <circle cx="8.5" cy="20.5" r="0.18"/>
+  <circle cx="9.5" cy="20.5" r="0.18"/>
+  <circle cx="10.5" cy="20.5" r="0.18"/>
+  <circle cx="11.5" cy="20.5" r="0.18"/>
+  <circle cx="12.5" cy="20.5" r="0.18"/>
+  <circle cx="13.5" cy="20.5" r="0.18"/>
+  <circle cx="14.5" cy="20.5" r="0.18"/>
+  <circle cx="15.5" cy="20.5" r="0.18"/>
+  <circle cx="16.5" cy="20.5" r="0.18"/>
+  <circle cx="17.5" cy="20.5" r="0.18"/>
+  <circle cx="18.5" cy="20.5" r="0.18"/>
+  <circle cx="19.5" cy="20.5" r="0.18"/>
+  <circle cx="20.5" cy="20.5" r="0.18"/>
+  <circle cx="21.5" cy="20.5" r="0.18"/>
+  <circle cx="22.5" cy="20.5" r="0.18"/>
+  <circle cx="23.5" cy="20.5" r="0.18"/>
+  <circle cx="24.5" cy="20.5" r="0.18"/>
+  <circle cx="25.5" cy="20.5" r="0.18"/>
+  <circle cx="26.5" cy="20.5" r="0.18"/>
+  <circle cx="27.5" cy="20.5" r="0.18"/>
+  <circle cx="28.5" cy="20.5" r="0.18"/>
+  <circle cx="29.5" cy="20.5" r="0.18"/>
+  <circle cx="30.5" cy="20.5" r="0.18"/>
+  <circle cx="31.5" cy="20.5" r="0.18"/>
+  <circle cx="35.5" cy="20.5" r="0.18"/>
+  <circle cx="36.5" cy="20.5" r="0.18"/>
+  <circle cx="37.5" cy="20.5" r="0.18"/>
+  <circle cx="38.5" cy="20.5" r="0.18"/>
+  <circle cx="2.5" cy="21.5" r="0.18"/>
+  <circle cx="3.5" cy="21.5" r="0.18"/>
+  <circle cx="4.5" cy="21.5" r="0.18"/>
+  <circle cx="5.5" cy="21.5" r="0.18"/>
+  <circle cx="6.5" cy="21.5" r="0.18"/>
+  <circle cx="7.5" cy="21.5" r="0.18"/>
+  <circle cx="8.5" cy="21.5" r="0.18"/>
+  <circle cx="9.5" cy="21.5" r="0.18"/>
+  <circle cx="10.5" cy="21.5" r="0.18"/>
+  <circle cx="11.5" cy="21.5" r="0.18"/>
+  <circle cx="12.5" cy="21.5" r="0.18"/>
+  <circle cx="13.5" cy="21.5" r="0.18"/>
+  <circle cx="14.5" cy="21.5" r="0.18"/>
+  <circle cx="15.5" cy="21.5" r="0.18"/>
+  <circle cx="16.5" cy="21.5" r="0.18"/>
+  <circle cx="17.5" cy="21.5" r="0.18"/>
+  <circle cx="18.5" cy="21.5" r="0.18"/>
+  <circle cx="19.5" cy="21.5" r="0.18"/>
+  <circle cx="20.5" cy="21.5" r="0.18"/>
+  <circle cx="21.5" cy="21.5" r="0.18"/>
+  <circle cx="22.5" cy="21.5" r="0.18"/>
+  <circle cx="23.5" cy="21.5" r="0.18"/>
+  <circle cx="24.5" cy="21.5" r="0.18"/>
+  <circle cx="25.5" cy="21.5" r="0.18"/>
+  <circle cx="26.5" cy="21.5" r="0.18"/>
+  <circle cx="27.5" cy="21.5" r="0.18"/>
+  <circle cx="28.5" cy="21.5" r="0.18"/>
+  <circle cx="29.5" cy="21.5" r="0.18"/>
+  <circle cx="30.5" cy="21.5" r="0.18"/>
+  <circle cx="31.5" cy="21.5" r="0.18"/>
+  <circle cx="32.5" cy="21.5" r="0.18"/>
+  <circle cx="33.5" cy="21.5" r="0.18"/>
+  <circle cx="34.5" cy="21.5" r="0.18"/>
+  <circle cx="35.5" cy="21.5" r="0.18"/>
+  <circle cx="36.5" cy="21.5" r="0.18"/>
+  <circle cx="37.5" cy="21.5" r="0.18"/>
+  <circle cx="2.5" cy="22.5" r="0.18"/>
+  <circle cx="3.5" cy="22.5" r="0.18"/>
+  <circle cx="4.5" cy="22.5" r="0.18"/>
+  <circle cx="5.5" cy="22.5" r="0.18"/>
+  <circle cx="6.5" cy="22.5" r="0.18"/>
+  <circle cx="7.5" cy="22.5" r="0.18"/>
+  <circle cx="8.5" cy="22.5" r="0.18"/>
+  <circle cx="9.5" cy="22.5" r="0.18"/>
+  <circle cx="10.5" cy="22.5" r="0.18"/>
+  <circle cx="28.5" cy="22.5" r="0.18"/>
+  <circle cx="29.5" cy="22.5" r="0.18"/>
+  <circle cx="30.5" cy="22.5" r="0.18"/>
+  <circle cx="31.5" cy="22.5" r="0.18"/>
+  <circle cx="32.5" cy="22.5" r="0.18"/>
+  <circle cx="33.5" cy="22.5" r="0.18"/>
+  <circle cx="34.5" cy="22.5" r="0.18"/>
+  <circle cx="35.5" cy="22.5" r="0.18"/>
+  <circle cx="36.5" cy="22.5" r="0.18"/>
+  <circle cx="37.5" cy="22.5" r="0.18"/>
+  <circle cx="3.5" cy="23.5" r="0.18"/>
+  <circle cx="4.5" cy="23.5" r="0.18"/>
+  <circle cx="5.5" cy="23.5" r="0.18"/>
+  <circle cx="6.5" cy="23.5" r="0.18"/>
+  <circle cx="7.5" cy="23.5" r="0.18"/>
+  <circle cx="8.5" cy="23.5" r="0.18"/>
+  <circle cx="9.5" cy="23.5" r="0.18"/>
+  <circle cx="27.5" cy="23.5" r="0.18"/>
+  <circle cx="28.5" cy="23.5" r="0.18"/>
+  <circle cx="29.5" cy="23.5" r="0.18"/>
+  <circle cx="30.5" cy="23.5" r="0.18"/>
+  <circle cx="31.5" cy="23.5" r="0.18"/>
+  <circle cx="32.5" cy="23.5" r="0.18"/>
+  <circle cx="33.5" cy="23.5" r="0.18"/>
+  <circle cx="34.5" cy="23.5" r="0.18"/>
+  <circle cx="35.5" cy="23.5" r="0.18"/>
+  <circle cx="36.5" cy="23.5" r="0.18"/>
+  <circle cx="4.5" cy="24.5" r="0.18"/>
+  <circle cx="5.5" cy="24.5" r="0.18"/>
+  <circle cx="6.5" cy="24.5" r="0.18"/>
+  <circle cx="7.5" cy="24.5" r="0.18"/>
+  <circle cx="8.5" cy="24.5" r="0.18"/>
+  <circle cx="26.5" cy="24.5" r="0.18"/>
+  <circle cx="27.5" cy="24.5" r="0.18"/>
+  <circle cx="28.5" cy="24.5" r="0.18"/>
+  <circle cx="29.5" cy="24.5" r="0.18"/>
+  <circle cx="30.5" cy="24.5" r="0.18"/>
+  <circle cx="31.5" cy="24.5" r="0.18"/>
+  <circle cx="32.5" cy="24.5" r="0.18"/>
+  <circle cx="33.5" cy="24.5" r="0.18"/>
+  <circle cx="34.5" cy="24.5" r="0.18"/>
+  <circle cx="35.5" cy="24.5" r="0.18"/>
+  <circle cx="25.5" cy="25.5" r="0.18"/>
+  <circle cx="26.5" cy="25.5" r="0.18"/>
+  <circle cx="27.5" cy="25.5" r="0.18"/>
+  <circle cx="28.5" cy="25.5" r="0.18"/>
+  <circle cx="29.5" cy="25.5" r="0.18"/>
+  <circle cx="24.5" cy="26.5" r="0.18"/>
+  <circle cx="25.5" cy="26.5" r="0.18"/>
+  <circle cx="26.5" cy="26.5" r="0.18"/>
+  <circle cx="27.5" cy="26.5" r="0.18"/>
+  <circle cx="28.5" cy="26.5" r="0.18"/>
+  <circle cx="23.5" cy="27.5" r="0.18"/>
+  <circle cx="24.5" cy="27.5" r="0.18"/>
+  <circle cx="25.5" cy="27.5" r="0.18"/>
+  <circle cx="26.5" cy="27.5" r="0.18"/>
+  <circle cx="27.5" cy="27.5" r="0.18"/>
+  <circle cx="18.5" cy="28.5" r="0.18"/>
+  <circle cx="19.5" cy="28.5" r="0.18"/>
+  <circle cx="20.5" cy="28.5" r="0.18"/>
+  <circle cx="21.5" cy="28.5" r="0.18"/>
+  <circle cx="22.5" cy="28.5" r="0.18"/>
+  <circle cx="23.5" cy="28.5" r="0.18"/>
+  <circle cx="24.5" cy="28.5" r="0.18"/>
+  <circle cx="25.5" cy="28.5" r="0.18"/>
+  <circle cx="26.5" cy="28.5" r="0.18"/>
+  <circle cx="17.5" cy="29.5" r="0.18"/>
+  <circle cx="18.5" cy="29.5" r="0.18"/>
+  <circle cx="19.5" cy="29.5" r="0.18"/>
+  <circle cx="20.5" cy="29.5" r="0.18"/>
+  <circle cx="21.5" cy="29.5" r="0.18"/>
+  <circle cx="22.5" cy="29.5" r="0.18"/>
+  <circle cx="23.5" cy="29.5" r="0.18"/>
+  <circle cx="24.5" cy="29.5" r="0.18"/>
+  <circle cx="25.5" cy="29.5" r="0.18"/>
+  <circle cx="16.5" cy="30.5" r="0.18"/>
+  <circle cx="17.5" cy="30.5" r="0.18"/>
+  <circle cx="18.5" cy="30.5" r="0.18"/>
+  <circle cx="19.5" cy="30.5" r="0.18"/>
+  <circle cx="20.5" cy="30.5" r="0.18"/>
+  <circle cx="21.5" cy="30.5" r="0.18"/>
+  <circle cx="22.5" cy="30.5" r="0.18"/>
+  <circle cx="23.5" cy="30.5" r="0.18"/>
+  <circle cx="24.5" cy="30.5" r="0.18"/>
+  <circle cx="15.5" cy="31.5" r="0.18"/>
+  <circle cx="16.5" cy="31.5" r="0.18"/>
+  <circle cx="17.5" cy="31.5" r="0.18"/>
+  <circle cx="18.5" cy="31.5" r="0.18"/>
+  <circle cx="19.5" cy="31.5" r="0.18"/>
+  <circle cx="20.5" cy="31.5" r="0.18"/>
+  <circle cx="21.5" cy="31.5" r="0.18"/>
+  <circle cx="22.5" cy="31.5" r="0.18"/>
+  <circle cx="23.5" cy="31.5" r="0.18"/>
+  <circle cx="24.5" cy="31.5" r="0.18"/>
+  <circle cx="15.5" cy="32.5" r="0.18"/>
+  <circle cx="16.5" cy="32.5" r="0.18"/>
+  <circle cx="17.5" cy="32.5" r="0.18"/>
+  <circle cx="18.5" cy="32.5" r="0.18"/>
+  <circle cx="21.5" cy="32.5" r="0.18"/>
+  <circle cx="22.5" cy="32.5" r="0.18"/>
+  <circle cx="23.5" cy="32.5" r="0.18"/>
+  <circle cx="24.5" cy="32.5" r="0.18"/>
+  <circle cx="15.5" cy="33.5" r="0.18"/>
+  <circle cx="16.5" cy="33.5" r="0.18"/>
+  <circle cx="17.5" cy="33.5" r="0.18"/>
+  <circle cx="18.5" cy="33.5" r="0.18"/>
+  <circle cx="21.5" cy="33.5" r="0.18"/>
+  <circle cx="22.5" cy="33.5" r="0.18"/>
+  <circle cx="23.5" cy="33.5" r="0.18"/>
+  <circle cx="24.5" cy="33.5" r="0.18"/>
+  <circle cx="15.5" cy="34.5" r="0.18"/>
+  <circle cx="16.5" cy="34.5" r="0.18"/>
+  <circle cx="17.5" cy="34.5" r="0.18"/>
+  <circle cx="18.5" cy="34.5" r="0.18"/>
+  <circle cx="21.5" cy="34.5" r="0.18"/>
+  <circle cx="22.5" cy="34.5" r="0.18"/>
+  <circle cx="23.5" cy="34.5" r="0.18"/>
+  <circle cx="24.5" cy="34.5" r="0.18"/>
+  <circle cx="15.5" cy="35.5" r="0.18"/>
+  <circle cx="16.5" cy="35.5" r="0.18"/>
+  <circle cx="17.5" cy="35.5" r="0.18"/>
+  <circle cx="18.5" cy="35.5" r="0.18"/>
+  <circle cx="19.5" cy="35.5" r="0.18"/>
+  <circle cx="20.5" cy="35.5" r="0.18"/>
+  <circle cx="21.5" cy="35.5" r="0.18"/>
+  <circle cx="22.5" cy="35.5" r="0.18"/>
+  <circle cx="23.5" cy="35.5" r="0.18"/>
+  <circle cx="24.5" cy="35.5" r="0.18"/>
+  <circle cx="16.5" cy="36.5" r="0.18"/>
+  <circle cx="17.5" cy="36.5" r="0.18"/>
+  <circle cx="18.5" cy="36.5" r="0.18"/>
+  <circle cx="19.5" cy="36.5" r="0.18"/>
+  <circle cx="20.5" cy="36.5" r="0.18"/>
+  <circle cx="21.5" cy="36.5" r="0.18"/>
+  <circle cx="22.5" cy="36.5" r="0.18"/>
+  <circle cx="23.5" cy="36.5" r="0.18"/>
+  <circle cx="17.5" cy="37.5" r="0.18"/>
+  <circle cx="18.5" cy="37.5" r="0.18"/>
+  <circle cx="19.5" cy="37.5" r="0.18"/>
+  <circle cx="20.5" cy="37.5" r="0.18"/>
+  <circle cx="21.5" cy="37.5" r="0.18"/>
+  <circle cx="22.5" cy="37.5" r="0.18"/>
+  <circle cx="19.5" cy="38.5" r="0.18"/>
+  <circle cx="20.5" cy="38.5" r="0.18"/>
+</svg>
+</span><p class="title astro-5ysitn4w">Compare</p><ul class="astro-5ysitn4w"><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/jenkins/" class="astro-5ysitn4w">Jenkins</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/tekton/" class="astro-5ysitn4w">Tekton</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/argo-workflows/" class="astro-5ysitn4w">Argo Workflows</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/drone/" class="astro-5ysitn4w">Drone</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/woodpecker/" class="astro-5ysitn4w">Woodpecker</a></li><li class="astro-5ysitn4w"><a href="/scarab-ci/beta/compare/hatchet/" class="astro-5ysitn4w">Hatchet</a></li></ul></div></div></div></details><script type="module">var e=document.querySelector(`details.docs-menu`);e&&(e.addEventListener(`keydown`,t=>{t.key===`Escape`&&e.open&&(e.open=!1,e.querySelector(`summary`)?.focus())}),e.addEventListener(`focusout`,t=>{t.relatedTarget&&!e.contains(t.relatedTarget)&&(e.open=!1)}),document.addEventListener(`click`,t=>{e.contains(t.target)||(e.open=!1)}));</script><nav class="nav-bar astro-tahnhu4v"><a class="astro-tahnhu4v" href="/scarab-ci/beta/articles/">Chronicle</a><a class="astro-tahnhu4v" href="https://demo-scarab.ahiravan.dev/" target="_blank" rel="noopener">Demo</a></nav></div><div class="top-tools astro-f4o4cylh"><docs-search data-base="/scarab-ci/beta/"><button type="button" class="open" aria-keyshortcuts="Control+K"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"></path></svg><span>Search</span><kbd>Ctrl K</kbd></button><dialog aria-label="Search the docs"><div class="bar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"></path></svg><input type="text" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-label="Search the docs" placeholder="Search the docs" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button type="button" class="close" aria-label="Close the search">esc</button></div><div class="results" id="search-results" role="listbox" aria-label="Results"></div><div class="foot"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> open</span><span class="status" role="status"></span></div></dialog></docs-search><script type="module" src="/scarab-ci/beta/_astro/Search.astro_astro_type_script_index_0_lang.C9F5uiFC.js"></script><a href="https://github.com/thulasi-ram/scarab-ci" rel="me" class="sl-flex button astro-bs4vfkht" data-variant="ghost"><span class="sr-only astro-bs4vfkht">GitHub</span><svg aria-hidden="true" class="astro-bs4vfkht astro-n5k4ipy7" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a><starlight-theme-lucode-select class="astro-7vkpjdjh"><button aria-label="Select theme" aria-live="polite" class="sl-flex button astro-7vkpjdjh" title="Select theme" data-variant="ghost"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="sun astro-7vkpjdjh"><circle cx="12" cy="12" r="4" class="astro-7vkpjdjh"></circle><path d="M12 2v2" class="astro-7vkpjdjh"></path><path d="M12 20v2" class="astro-7vkpjdjh"></path><path d="m4.93 4.93 1.41 1.41" class="astro-7vkpjdjh"></path><path d="m17.66 17.66 1.41 1.41" class="astro-7vkpjdjh"></path><path d="M2 12h2" class="astro-7vkpjdjh"></path><path d="M20 12h2" class="astro-7vkpjdjh"></path><path d="m6.34 17.66-1.41 1.41" class="astro-7vkpjdjh"></path><path d="m19.07 4.93-1.41 1.41" class="astro-7vkpjdjh"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="moon astro-7vkpjdjh"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" class="astro-7vkpjdjh"> </path></svg><span class="sr-only astro-7vkpjdjh">Toggle theme</span></button></starlight-theme-lucode-select><script>
+    // eslint-disable-next-line no-undef
+    StarlightThemeProvider.updatePickers();
+</script><script type="module">var e=`starlight-theme`;function t(e){return e===`auto`||e===`dark`||e===`light`?e:`auto`}function n(){return t(typeof localStorage<`u`&&localStorage.getItem(e))}function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}function i(){return matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`}function a(e){StarlightThemeProvider.updatePickers(e),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)}),customElements.define(`starlight-theme-lucode-select`,class extends HTMLElement{constructor(){super(),a(n());let e=this.querySelector(`button`);e?.addEventListener(`click`,()=>{let n=t(document.documentElement.dataset.theme),r=n===`dark`?`light`:n===`light`?`dark`:`auto`;a(r),e?.setAttribute(`aria-label`,`${r} theme`)})}});</script><scarab-version-select data-root="/scarab-ci/" data-base="/scarab-ci/beta/" data-version="beta" hidden="true" class="astro-jcjov46q"><button type="button" class="vs-button astro-jcjov46q" aria-expanded="false" aria-controls="vs-list" aria-label="Documentation version: latest (beta)"><span class="vs-current astro-jcjov46q">latest (beta)</span><svg class="vs-caret astro-jcjov46q" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="astro-jcjov46q"></path></svg></button><ul id="vs-list" class="vs-list astro-jcjov46q" aria-label="Documentation versions" hidden></ul></scarab-version-select><script type="module" src="/scarab-ci/beta/_astro/VersionSelect.astro_astro_type_script_index_0_lang.Dp0l6UGS.js"></script></div></div></div></header><main class="astro-6hobpl37"><div class="container-wrapper astro-6hobpl37"><div class="container container-wrapper-main astro-6hobpl37"><aside class="aside astro-6hobpl37"><div class="sidebar astro-5xeag62i"><div class="sidebar-border-gradient astro-5xeag62i"></div><div class="sidebar-spacer astro-5xeag62i"></div><div class="sidebar-fade-top astro-5xeag62i"></div><div class="container-sidebar astro-5xeag62i"><div class="sidebar-entries astro-5xeag62i"><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Get started</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/get-started/overview/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Overview</span></a><a href="/scarab-ci/beta/get-started/deploy-helm/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Installation</span></a><a href="/scarab-ci/beta/get-started/backup-and-restore/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Backup and restore</span></a><a href="/scarab-ci/beta/get-started/run-locally/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Run locally</span></a><a href="/scarab-ci/beta/get-started/local-development/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Local development</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Pipelines</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/usage/pipeline-syntax/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Pipeline syntax</span></a><a href="/scarab-ci/beta/usage/environment-variables/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Environment variables</span></a><a href="/scarab-ci/beta/usage/file-parameters/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">File parameters</span></a><a href="/scarab-ci/beta/usage/libraries/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Libraries</span></a><a href="/scarab-ci/beta/usage/runs/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Runs</span></a><a href="/scarab-ci/beta/usage/run-logs/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Run logs</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Deploying</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/usage/environments/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Environments</span></a><a href="/scarab-ci/beta/usage/cloud-identities/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Cloud identities</span></a><a href="/scarab-ci/beta/usage/deploying-with-argo-cd/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Deploying with Argo CD</span></a><a href="/scarab-ci/beta/usage/pushing-to-ecr/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Pushing to Amazon ECR</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Secrets and access</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/usage/secrets/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Secrets</span></a><a href="/scarab-ci/beta/usage/policies/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Policies</span></a><a href="/scarab-ci/beta/usage/fork-run-approval/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Fork Run approval</span></a><a href="/scarab-ci/beta/usage/groups/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Groups</span></a><a href="/scarab-ci/beta/usage/api-tokens/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">API tokens</span></a><a href="/scarab-ci/beta/usage/service-accounts/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Service accounts</span></a><a href="/scarab-ci/beta/usage/security-and-audits/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Security and audits</span></a><a href="/scarab-ci/beta/usage/access-reviews/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Access reviews and leavers</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Integrations</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/usage/github-apps/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Your own GitHub App</span></a><a href="/scarab-ci/beta/usage/connected-apps/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Connected apps</span></a><a href="/scarab-ci/beta/usage/mcp-plugin/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Using Scarab from Claude</span></a><a href="/scarab-ci/beta/usage/sending-events/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Sending events</span></a><a href="/scarab-ci/beta/usage/plugin-ui/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Plugin UI (framed)</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Running Scarab</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/usage/metrics/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Metrics and alerts</span></a><a href="/scarab-ci/beta/usage/repairs/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Repairs</span></a><a href="/scarab-ci/beta/usage/repository-differences/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Repository differences</span></a><a href="/scarab-ci/beta/usage/config-export/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Exporting settings</span></a><a href="/scarab-ci/beta/usage/org-settings-from-helm/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Org settings from Helm</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Compare</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/compare/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Which one fits?</span></a><a href="/scarab-ci/beta/compare/jenkins/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Jenkins</span></a><a href="/scarab-ci/beta/compare/tekton/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Tekton</span></a><a href="/scarab-ci/beta/compare/argo-workflows/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Argo Workflows</span></a><a href="/scarab-ci/beta/compare/drone/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Drone</span></a><a href="/scarab-ci/beta/compare/woodpecker/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Woodpecker</span></a><a href="/scarab-ci/beta/compare/hatchet/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Hatchet</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">Chronicle</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/articles/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">All articles</span></a></div></div><div class="container-sidebar-entry astro-k3wmqijo"><h4 class="entry-title astro-k3wmqijo">References</h4><div class="container-group-link astro-k3wmqijo"><a href="/scarab-ci/beta/reference/api/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">API</span></a><a href="/scarab-ci/beta/tech/adr/readme/" aria-current="page" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Design records</span></a><a href="/scarab-ci/beta/tech/context/" aria-current="false" class="entry-link astro-k3wmqijo"><span class="entry-link-inner astro-k3wmqijo">Thesis &amp; language</span></a></div></div></div><div class="sidebar-fade-bottom astro-5xeag62i"></div></div></div><script>
+  (() => {
+    const box = document.querySelector('.container-sidebar');
+    const link = box?.querySelector('a[aria-current="page"]');
+    if (!box || !link) return;
+    const b = box.getBoundingClientRect();
+    const l = link.getBoundingClientRect();
+    // 4rem: the fade over the last rows.
+    if (l.bottom > b.bottom - 64) box.scrollTop += l.top - b.top - b.height / 2;
+  })();
+</script></aside><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><main class="container-main astro-c4hhlov6" data-slot="docs"><div class="main astro-c4hhlov6"><main data-pagefind-body data-pagefind-meta="section:References" data-pagefind-filter="tier:4" class="astro-vdxcvpsm" lang="en" dir="ltr"><scarab-version-notice data-root="/scarab-ci/" data-base="/scarab-ci/beta/" data-version="beta" data-pagefind-ignore="true" hidden="true" class="astro-lnhkisss">These docs are a <strong class="astro-lnhkisss">beta</strong>: they describe the main branch, which may have changes that are not released yet. <a href="/scarab-ci/beta/" class="astro-lnhkisss">The latest release is <span data-latest class="astro-lnhkisss"></span> →</a></scarab-version-notice><script type="module" src="/scarab-ci/beta/_astro/VersionBanner.astro_astro_type_script_index_0_lang.CBIzEJdl.js"></script><div data-slot="doc-title" class="astro-5dl4r4d3"><div data-slot="doc-title-header" class="astro-5dl4r4d3"><h1 id="_top" class="astro-5dl4r4d3">0114. An Org is not a forge account</h1><div data-slot="doc-title-actions" class="astro-5dl4r4d3"><a data-slot="button" data-size="icon-md" href="/scarab-ci/beta/tech/adr/0113-an-admin-deletes-one-runs-files-early/" class="astro-i6idhh3o link-button secondary astro-5dl4r4d3"><svg aria-hidden="true" class="astro-5dl4r4d3 astro-n5k4ipy7" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg></a></div></div><!--  --></div><div class="markdown-wrapper astro-q6e3s5kt"><div class="sl-markdown-content astro-q6e3s5kt"><ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2027-01-02</li>
+<li><strong>Deciders:</strong> thulasi.ram (architect)</li>
+<li><strong>Builds on:</strong> 0046 (forge connections), 0049 (roles), 0060 (Org settings), 0089 (one GitHub App per connection),
+0111 (how access ends), 0112 (the starter does not approve), 0113 (early deletion)</li>
+<li><strong>Changes:</strong> the rule that an Org’s name is the forge owner of its repositories (CONTEXT.md, <em>Org</em>; git-bug 19b0a45)</li>
+<li><strong>Confirmed by the owner:</strong>
+<ul>
+<li>a Run belongs to one Org. Several Orgs can enable one repository, each with its own Project, from the first release on;</li>
+<li>Scarab is beta: the upgrade stops the old server first, and the notes say so. Nothing is built for an older server beside a new one;</li>
+<li>the first use of an account needs an install-wide owner, even when the account owns the Org’s GitHub App, and an owner can take the
+approval back, which stops work at once (section 2);</li>
+<li>a move carries no secrets and no roles. Runs made before it stay in the old Org, and the Project starts afresh in the new one (section 7);</li>
+<li><code dir="auto">from_run</code> does not reach across Orgs (section 6);</li>
+<li>a repository that comes back to an Org gets its old Project and id, and the admin picks which old settings come back (section 9)</li>
+</ul>
+</li>
+<li><strong>Built:</strong> nothing. The code facts below were read at 3c28fd2a1.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="context">Context</h2><a class="sl-anchor-link" href="#context"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Context”</span></a></div>
+<p>Acme has one GitHub organization, <code dir="auto">acme</code>, and one Scarab install. Its tech team and its business team both want to write pipelines.
+They want different people, secrets and admins, so they want two Orgs, <code dir="auto">acme-tech</code> and <code dir="auto">acme-biz</code>.</p>
+<p>Scarab cannot do that. An Org’s name must be the GitHub owner of its repositories, so every repository of <code dir="auto">acme</code> is in the Org <code dir="auto">acme</code>. A
+role on one repository separates who reads what, but an Org admin administers all of it. The other way out is a second GitHub
+organization, which changes how the company uses GitHub to suit Scarab.</p>
+<p>The rule gives one thing we must keep: proof that an Org may use a repository. Without it, an admin of <code dir="auto">acme-biz</code> could enable
+<code dir="auto">acme/payments</code> and read its code and logs. It also holds up code that was written on top of it:</p>
+<ul>
+<li>Binding refuses a repository whose owner is not the connection’s Org (<code dir="auto">repos.rs</code>, <code dir="auto">forge/connections.rs</code>), and so does the router.</li>
+<li>Launch uses <code dir="auto">repo.owner</code> as the Org. It picks the secrets, Environments, Policies, library permissions, concurrency group, Cache and Run
+number by it. About 130 lines of the server’s <code dir="auto">launch</code>, <code dir="auto">exec</code>, <code dir="auto">api</code> and <code dir="auto">base</code> modules mention <code dir="auto">repo.owner</code>; each is either the Org or
+the forge’s owner, and the type does not say which.</li>
+</ul>
+<div class="sl-heading-wrapper level-h3"><h3 id="example">Example</h3><a class="sl-anchor-link" href="#example"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Example”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>GitHub repository</th>
+<th><code dir="auto">acme-tech</code></th>
+<th><code dir="auto">acme-biz</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">acme/repo1</code>, <code dir="auto">repo2</code>, <code dir="auto">repo3</code></td>
+<td>enabled</td>
+<td></td>
+</tr>
+<tr>
+<td><code dir="auto">acme/repo4</code></td>
+<td>enabled</td>
+<td>wants it too</td>
+</tr>
+<tr>
+<td><code dir="auto">acme/repo5</code>, <code dir="auto">repo6</code></td>
+<td></td>
+<td>enabled</td>
+</tr>
+</tbody>
+</table>
+<p>Each Org has its own GitHub App, installed on <code dir="auto">acme</code> with the repositories it needs.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="decision">Decision</h2><a class="sl-anchor-link" href="#decision"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Decision”</span></a></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="1-three-names-for-three-things">1. Three names for three things</h3><a class="sl-anchor-link" href="#1-three-names-for-three-things"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “1. Three names for three things”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Thing</th>
+<th>Example</th>
+<th>Who decides it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Org</strong></td>
+<td><code dir="auto">acme-biz</code></td>
+<td>Scarab: a name chosen when the Org is made</td>
+</tr>
+<tr>
+<td><strong>Forge account</strong></td>
+<td><code dir="auto">acme</code>, by its immutable id</td>
+<td>the forge</td>
+</tr>
+<tr>
+<td><strong>Project</strong></td>
+<td><code dir="auto">acme-biz/repo5</code>, bound to the repository <code dir="auto">acme/repo5</code></td>
+<td>an Org admin enables it</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>An Org uses one forge account. An account may serve several Orgs.</li>
+<li>One GitHub installation serves one Org. GitHub installs an App once on an account, so a second Org on <code dir="auto">acme</code> needs a second App (ADR 0089).
+The server’s own App can serve one of them.</li>
+<li>A Project’s name is still the repository’s name. One account for each Org keeps that unique.</li>
+<li><strong>A Run belongs to one Org.</strong> Nothing a Run reads or writes is chosen by the repository’s owner.</li>
+</ul>
+<p>An Org named like its account goes on as it is. Installing the server’s App on a new account still makes the Org of that name.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="2-an-install-wide-owner-approves-the-first-use-of-an-account">2. An install-wide owner approves the first use of an account</h3><a class="sl-anchor-link" href="#2-an-install-wide-owner-approves-the-first-use-of-an-account"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “2. An install-wide owner approves the first use of an account”</span></a></div>
+<p>An Org may use an account without asking when they have the same name and today’s checks pass. Any other pair needs an install-wide
+owner, in a browser, with a passkey. The approval is stored as (Org, forge host, account id), never as a login, and is a security event in
+the Org and in every Org that already uses the account. Later connections of that Org to that account need no new approval.</p>
+<p>Today a registered App is accepted when the account that owns the App is the one it is installed on. That stays as a check and is no longer
+enough by itself for an Org of another name.</p>
+<p>What an approval opens is what the installation covers. An App installed on <em>All repositories</em> lets the Org’s admins enable any repository
+of <code dir="auto">acme</code> that is free, and read its code and logs. The approval page shows which it is, and asks for <em>Only select repositories</em>.</p>
+<p>In a Helm-managed connection (<code dir="auto">scarab.connections</code>), a new field names the account. The operator writes it, which is the approval, and taking
+it out takes the approval back.</p>
+<p><strong>An owner can take an approval back</strong>, also while repositories are enabled, because it is what they reach for in an emergency. New Runs,
+new Steps and new forge tokens stop at once, so the approval is read at each launch and each token and not only when a repository is enabled. The
+owner is offered to cancel the Runs that are going. Nothing is deleted, and a new approval brings it all back. An approval does not expire. The
+access review shows its age.</p>
+<p>Two later changes are events in every Org on the account: an installation that grows from selected repositories to all of them, and a new
+Org that the server’s App makes by name on an account others already use.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="3-launch-is-given-the-project-once-as-a-type">3. Launch is given the Project once, as a type</h3><a class="sl-anchor-link" href="#3-launch-is-given-the-project-once-as-a-type"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “3. Launch is given the Project once, as a type”</span></a></div>
+<p>A delivery, a schedule, a dispatch or a follow-up finds its Project once, at the start. After that, launch carries a <code dir="auto">ProjectRef { org, project }</code> beside the event’s <code dir="auto">RepoRef</code>. <code dir="auto">RepoRef</code> is for the forge: reading files, cloning, posting a status. No code in <code dir="auto">launch</code>
+can make an Org from a <code dir="auto">RepoRef</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Starts from</th>
+<th>Finds its Project by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A GitHub delivery</td>
+<td>the App (or the server’s installation) it came from, and the repository</td>
+</tr>
+<tr>
+<td>A Forgejo delivery</td>
+<td>the connection in the URL, and the repository</td>
+</tr>
+<tr>
+<td>A schedule or a dispatch</td>
+<td>the Project it is stored under, or is asked for</td>
+</tr>
+<tr>
+<td>A follow-up (<code dir="auto">on: upstream:</code>), a Rerun, a Retry</td>
+<td><code dir="auto">runs.tenant_org</code> and <code dir="auto">tenant_project</code> of the Run it follows</td>
+</tr>
+</tbody>
+</table>
+<p>The forge adapter is found by Project too, so a Step’s token is always minted by its own Org’s App. Inside GitHub, that token reaches only
+what that installation covers.</p>
+<p>A search for <code dir="auto">.owner</code> is no proof that none is left. The test fixtures will bind every repository to an Org with another name than its
+owner, so the existing suite fails wherever the two are mixed up.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="4-several-orgs-can-enable-one-repository">4. Several Orgs can enable one repository</h3><a class="sl-anchor-link" href="#4-several-orgs-can-enable-one-repository"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “4. Several Orgs can enable one repository”</span></a></div>
+<p>Each Org has its own Project of the repository, with its own Runs, secrets, roles, schedules and numbers. In the example, a push to <code dir="auto">repo4</code>
+reaches Scarab twice, once from each App, and each delivery starts the Runs of its own Org. The store keys a Project by (Org, project), and
+the rule of one row for each repository goes.</p>
+<p>Somebody who only needs to read or start the Runs of <code dir="auto">acme-tech/repo4</code> needs no second Project. A role on that one is enough.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="5-what-a-shared-repository-runs">5. What a shared repository runs</h3><a class="sl-anchor-link" href="#5-what-a-shared-repository-runs"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “5. What a shared repository runs”</span></a></div>
+<p><strong>Each Project has a pipeline directory.</strong> The default is <code dir="auto">.scarab/</code>. Any other is one directory under it, such as <code dir="auto">.scarab/biz/</code>, so the
+rules that protect <code dir="auto">.scarab/</code> cover it. <code dir="auto">lib</code> is refused, because <code dir="auto">.scarab/lib/</code> holds reusable files. Discovery does not descend, so a
+Project on <code dir="auto">.scarab/</code> does not read <code dir="auto">.scarab/biz/</code>.</p>
+<p>When a second Org enables the repository, the form asks for the directory and suggests <code dir="auto">.scarab/&lt;org&gt;/</code>. Choosing one that another
+Org reads is allowed, with a warning, because one push then does everything twice:</p>
+<table>
+<thead>
+<tr>
+<th>Pipeline in a shared directory</th>
+<th>In <code dir="auto">acme-tech</code></th>
+<th>In <code dir="auto">acme-biz</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">ci</code></td>
+<td>runs</td>
+<td>runs again</td>
+</tr>
+<tr>
+<td><code dir="auto">publish</code>, with no Environment</td>
+<td>publishes</td>
+<td>publishes again</td>
+</tr>
+<tr>
+<td><code dir="auto">deploy</code> to <code dir="auto">prod</code></td>
+<td>deploys</td>
+<td>refused when <code dir="auto">acme-biz</code> has no <code dir="auto">prod</code>, and the commit gets a failed status</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Status names.</strong> GitHub keeps one status for each name on a commit, whichever App posted it. One Project of a repository has the short name,
+<code dir="auto">scarab/&lt;pipeline&gt;</code>: the first one enabled, or one enabled while no other is active. Any other posts <code dir="auto">scarab@&lt;org&gt;/&lt;pipeline&gt;</code>. Every
+name today is <code dir="auto">scarab</code> or starts with <code dir="auto">scarab/</code>, so no pipeline name can produce the second form. When the
+Project with the short name is disabled, one that is already active keeps its long name, because branch protection may wait for either.
+An install-wide owner can move the short name.</p>
+<p><strong>Who cannot share.</strong> A GitHub connection that uses a token, and a Forgejo repository still on the old shared webhook. Their deliveries do not
+say which connection they are for.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="6-what-stays-apart-and-what-does-not">6. What stays apart, and what does not</h3><a class="sl-anchor-link" href="#6-what-stays-apart-and-what-does-not"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “6. What stays apart, and what does not”</span></a></div>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Between two Orgs of one repository</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Secrets, Environments, Policies, roles, groups, libraries</td>
+<td>apart</td>
+</tr>
+<tr>
+<td>Concurrency groups, superseded Runs, Cache, Run numbers, in-flight limits</td>
+<td>apart: keyed by Project. A deploy in one Org does not wait for one in the other, and a shared repository gets the in-flight limit twice</td>
+</tr>
+<tr>
+<td>Follow-ups, <code dir="auto">from_run</code>, Uploads</td>
+<td>inside one Org. A file must not leave the Org whose roles guard it</td>
+</tr>
+<tr>
+<td>The starter and the approver (ADR 0112)</td>
+<td>judged for each Run. One push makes two Runs with one Actor, and each Org’s Environment has its own rule</td>
+</tr>
+<tr>
+<td>Fork Run approval</td>
+<td>asked in each Org</td>
+</tr>
+<tr>
+<td>Cloud identity tokens</td>
+<td><code dir="auto">sub</code> is the identity, and <code dir="auto">scarab.org</code> is the Org. <code dir="auto">scarab.repository_id</code> is the same in both, so a trust rule that checks only that accepts both. Every trust example checks <code dir="auto">scarab.org</code>, and the identity’s page warns when its repository is in two Orgs</td>
+</tr>
+<tr>
+<td>Sign-in, sessions, passkeys, install-wide owners, roles on all Orgs, ending a person’s access</td>
+<td>shared, as between any two Orgs</td>
+</tr>
+<tr>
+<td><strong>Masking of secrets in logs</strong></td>
+<td><strong>apart, which is a gap</strong>: a Run’s log is masked with what that Run was given. A secret of the other Org that it prints is not masked, and the leaked-value match looks in one Org</td>
+</tr>
+<tr>
+<td><strong>Who can push</strong></td>
+<td><strong>shared</strong></td>
+</tr>
+</tbody>
+</table>
+<p>The last row is a limit no Scarab setting removes. Whoever can push to <code dir="auto">repo4</code> can change both directories, and their code then runs with
+what each Org gives that repository. The Org with the weaker rules decides what a pusher can reach there. Environments with approvers and
+branch rules protect secrets. GitHub’s CODEOWNERS on <code dir="auto">.scarab/biz/</code> helps when branch protection requires it.</p>
+<p>The forge shows some of it to both teams: a commit’s statuses carry pipeline names and descriptions of both Orgs. The links behind them
+answer 403 to people without a role.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="7-splitting-an-org-that-exists">7. Splitting an Org that exists</h3><a class="sl-anchor-link" href="#7-splitting-an-org-that-exists"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “7. Splitting an Org that exists”</span></a></div>
+<p><strong>Keep <code dir="auto">acme</code> and add <code dir="auto">acme-biz</code>.</strong> This needs no move for most installs. <code dir="auto">acme</code> stays the tech team’s Org with its Runs, secrets and
+trust rules. Only the repositories that change teams move. This is what the docs will say to do.</p>
+<p><code dir="auto">acme</code> then means a team and no longer the company, so the guide says what to do that day: review who is admin of <code dir="auto">acme</code>, because everyone
+who was goes on reading the business team’s old Runs.</p>
+<p><strong>A move is Disable in one Org and Enable in the other.</strong> An admin of <code dir="auto">acme</code> disables <code dir="auto">repo5</code>, which archives the Project (section 9). An
+admin of <code dir="auto">acme-biz</code> enables it, which makes a new one. Each step is in its own Org’s log, and no command with access to the database is needed.
+Disabling first gives the new Project <code dir="auto">.scarab/</code> and the short status name. Enabling first leaves no gap, and then a push runs in both
+Orgs, or the new Project needs a directory of its own.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Runs, logs, artifacts, security log</td>
+<td>stay in <code dir="auto">acme</code>, readable. They cannot be rerun</td>
+</tr>
+<tr>
+<td>Roles on the Project that an admin of <code dir="auto">acme</code> gave</td>
+<td>stay, and now only give reading</td>
+</tr>
+<tr>
+<td>Roles the forge gave</td>
+<td>end when the Project is archived, one event each: Scarab may have no way to check them later. The dialog says how many people that is</td>
+</tr>
+<tr>
+<td>API tokens and service account roles for the Project</td>
+<td>revoked</td>
+</tr>
+<tr>
+<td>Secrets, overlays, grants, cloud identities</td>
+<td>stay in the archived Project, off. The new Project starts with none: a secret carried over would be usable by every pusher under the new Org’s rules, which its admins never looked at</td>
+</tr>
+<tr>
+<td>Cache</td>
+<td>not carried. The first Runs are slower</td>
+</tr>
+<tr>
+<td>Run number</td>
+<td>the new Project starts at #1</td>
+</tr>
+</tbody>
+</table>
+<p>The Enable form lists the names of what the old Project had, to a person who administers both Orgs, so they know what to set. Carrying
+secrets or roles over is left for later.</p>
+<p><strong>Runs that are not finished.</strong> Disable asks whether to cancel them or let them end. They go on with the old Org’s App. A Run that has
+ended can still owe the forge something: a token to revoke, or a status to post. So an archived Project remembers its connection, and uses it
+for the Runs it has and for nothing new. When the connection is gone too, the tokens run out by themselves and the status stays as it was.</p>
+<p><strong>Cloud trust rules</strong> change in three steps: accept both Orgs, move, then drop the old one. Changing the rule first would fail the last Runs.</p>
+<p><strong>An Org that loses its last connection.</strong> Nothing checks its forge-given roles again: the member listing goes through connections. They end
+when the connection is removed, one event each.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="8-an-owner-sees-who-uses-an-account">8. An owner sees who uses an account</h3><a class="sl-anchor-link" href="#8-an-owner-sees-who-uses-an-account"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “8. An owner sees who uses an account”</span></a></div>
+<p>An Org that has its account’s name needed no approval, and is shown as <em>by name</em>. Evidence is kept for each Org, so “who can run code from <code dir="auto">acme/repo4</code>” has an answer in each. Install-wide owners get a page: forge account, the
+Orgs approved for it, and the repositories each has enabled. The access review without <code dir="auto">org</code> names the account beside each repository.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="9-a-project-has-an-id-and-can-be-archived">9. A Project has an id, and can be archived</h3><a class="sl-anchor-link" href="#9-a-project-has-an-id-and-can-be-archived"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “9. A Project has an id, and can be archived”</span></a></div>
+<p>A Project has no record of its own today. It is the name (Org, repository name), and disabling it deletes the binding, with the forge’s id of
+the repository. Enabling a repository of that name later brings back the old secrets, roles, Runs and Run numbers, even when it is a
+different repository on the forge.</p>
+<p>We add a <code dir="auto">projects</code> table: an id Scarab makes, the Org, the name, the forge host and the forge’s id of the repository, and a state,
+<code dir="auto">active</code> or <code dir="auto">archived</code>. Disable archives the Project and deletes nothing. The other tables keep their key
+(Org, name), so this is one new table and not a migration of all of them.</p>
+<p>An archived Project can be read by people who hold a role on it. It takes no delivery, schedule, dispatch or Rerun. Retention goes on as for any
+other. Hiding archived Projects from lists, and deleting one, are left for later.</p>
+<table>
+<thead>
+<tr>
+<th>What comes to the Org</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">acme/repo5</code> moves from <code dir="auto">acme</code> to <code dir="auto">acme-biz</code></td>
+<td>a new Project with a new id, and Run #1. The old one is archived in <code dir="auto">acme</code></td>
+</tr>
+<tr>
+<td><strong>The same repository comes back to <code dir="auto">acme</code></strong> (the forge’s id is the same)</td>
+<td>the old Project, with <strong>the same id</strong>. Its Runs are there and numbers go on: #412, then #413</td>
+</tr>
+<tr>
+<td>It had another name on the forge when it came back</td>
+<td>the same Project and id. Giving it the new name touches every table keyed by name, so it is refused at first, and the answer says why</td>
+</tr>
+<tr>
+<td><strong>Another repository with the same name</strong> (another forge id)</td>
+<td>not the same Project. Refused while the archived one holds the name, unless an admin takes the old Project over, as the Repair for a recreated repository does today</td>
+</tr>
+<tr>
+<td>The old Project has no recorded forge id</td>
+<td>nothing proves it is the same. The admin confirms</td>
+</tr>
+</tbody>
+</table>
+<p><strong>There and back.</strong> <code dir="auto">repo5</code> is live in <code dir="auto">acme-biz</code>, and the tech team wants it again:</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th><code dir="auto">acme/repo5</code></th>
+<th><code dir="auto">acme-biz/repo5</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Before the first move</td>
+<td>active, Runs #1 to #412</td>
+<td></td>
+</tr>
+<tr>
+<td>Moved to <code dir="auto">acme-biz</code></td>
+<td>archived</td>
+<td>active, a new id, Runs #1 to #30</td>
+</tr>
+<tr>
+<td><code dir="auto">acme</code> enables it again</td>
+<td>active, the same id as before, next Run #413</td>
+<td>goes on, Run #31 and later</td>
+</tr>
+<tr>
+<td><code dir="auto">acme-biz</code> disables it</td>
+<td>goes on</td>
+<td>archived, its Runs stay</td>
+</tr>
+<tr>
+<td><code dir="auto">acme-biz</code> enables it again later</td>
+<td>goes on</td>
+<td>active, its own old id, and its numbers go on</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code dir="auto">acme</code> needs no permission from <code dir="auto">acme-biz</code>, and does not take the repository from it: both have it until one disables it. The form says that
+another Org has it, and asks for a directory when that Org reads the one <code dir="auto">acme</code> had.</li>
+<li>The Enable form lists the secrets, roles, overlays, grants and cloud identities the old Project had, with the date each was last changed and
+nothing ticked. What the admin ticks is on again when the Project becomes active, so no Run starts in between without it. The rest stays off.</li>
+<li>Schedules are read from the repository as it is now. A slot that passed while the Project was archived is not made up for.</li>
+<li>The Project’s page says that it was archived from one date to another.</li>
+<li>A page or form names the other Org only to somebody who may read it. Anybody else reads “another Org”.</li>
+<li>Each Org keeps one Project for a repository, however often it moves.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="boundary-cases">Boundary cases</h2><a class="sl-anchor-link" href="#boundary-cases"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Boundary cases”</span></a></div>
+<p>“Today” is what the code does if only the bind check were removed.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="access-and-identity">Access and identity</h3><a class="sl-anchor-link" href="#access-and-identity"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Access and identity”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Today</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A member check asks about the Org’s name.</strong> With no recorded login, Scarab asks the forge about the Org’s name. A token connection has no account id to compare. If another GitHub organization is called <code dir="auto">acme-tech</code>, its “not a member” counts, and <code dir="auto">LeftOrg</code> takes forge-given roles, tokens, approver and group places</td>
+<td>access is lost and nothing gives it back</td>
+<td>Ask only about a recorded account id. Without one, an Org of another name has no member check and takes nothing away. This test is written first. An App connection with an account id is safe now: it asks under the installation’s login</td>
+</tr>
+<tr>
+<td>A Forgejo connection is assigned to an Org</td>
+<td>the account is read again by the Org’s name</td>
+<td>the account is part of the approval and is never looked up by the Org’s name</td>
+</tr>
+<tr>
+<td>One person leaves <code dir="auto">acme</code></td>
+<td></td>
+<td>found once for each Org, each with its own event. That is right</td>
+</tr>
+<tr>
+<td>Two connections on one account</td>
+<td>count twice against the limit of 5 that turns off the check at sign-in</td>
+<td>count accounts</td>
+</tr>
+<tr>
+<td>Every member of <code dir="auto">acme</code> is listed on both Members pages, with no role</td>
+<td></td>
+<td>Accepted. Being listed gives nothing. The page says that the account is shared</td>
+</tr>
+<tr>
+<td><strong>Re-sync collaborators</strong> in both Orgs</td>
+<td></td>
+<td>gives the same people the same role in both. It is a button, and its dialog says so</td>
+</tr>
+<tr>
+<td>An account is renamed on GitHub</td>
+<td></td>
+<td>no Org changes its name. The new login is stored with the account id. The owner in the bindings is repaired as today</td>
+</tr>
+<tr>
+<td>A repository is transferred to another account</td>
+<td></td>
+<td>its account id no longer matches, so it becomes unreachable. It does not follow to an Org that uses the new account</td>
+</tr>
+<tr>
+<td>A stranger registers a GitHub account called <code dir="auto">acme-biz</code> and installs the server’s App</td>
+<td>left unassigned: the Org exists with another account</td>
+<td>the same</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h3"><h3 id="bindings-and-deliveries">Bindings and deliveries</h3><a class="sl-anchor-link" href="#bindings-and-deliveries"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Bindings and deliveries”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Today</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Re-sync in <code dir="auto">acme</code> reaches <code dir="auto">acme/repo5</code>, enabled in <code dir="auto">acme-biz</code></strong></td>
+<td>it is moved to <code dir="auto">acme</code>: a connection whose Org is not the owner counts as a mistake to repair</td>
+<td>“serves the repository” means the account matches. A repository leaves an Org only by Disable</td>
+</tr>
+<tr>
+<td><code dir="auto">acme-biz</code> enables <code dir="auto">repo1</code>, a tech repository</td>
+<td></td>
+<td>it can, if its installation covers it, and the tech team’s Project is not touched. Every Org that has the repository gets an event. An install-wide owner sees it on the page of section 8 and can disable it</td>
+</tr>
+<tr>
+<td>One App is uninstalled, the other stays</td>
+<td></td>
+<td>only that Org’s Project is unreachable. The other goes on</td>
+</tr>
+<tr>
+<td>One of two deliveries is late or lost</td>
+<td>the head check is keyed by owner and name</td>
+<td>keyed by Project, so one Org’s delivery never makes the other’s look old</td>
+</tr>
+<tr>
+<td>A redelivery</td>
+<td>recorded for each registered App</td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code dir="auto">/deploy</code> as a comment</td>
+<td></td>
+<td>each Org answers with the pipelines of its own directory</td>
+</tr>
+<tr>
+<td>The server’s App is installed on <code dir="auto">acme</code>, and an Org wants to give its installation to another</td>
+<td></td>
+<td>allowed only when no Project is bound through it</td>
+</tr>
+<tr>
+<td>The Org’s App is suspended between a launch and a clone</td>
+<td></td>
+<td>the Step fails as it does today. The other Org’s App is never tried</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h3"><h3 id="runs-and-files">Runs and files</h3><a class="sl-anchor-link" href="#runs-and-files"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Runs and files”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A Rerun of an old Run after its Project moved</td>
+<td>refused, and the answer names the new Org only to somebody who may read it</td>
+</tr>
+<tr>
+<td>The pipeline directory changes</td>
+<td>schedules are read again. A Run that exists keeps the path it was created with</td>
+</tr>
+<tr>
+<td>Two Projects with the same file and different Policies</td>
+<td>each is judged by its own Org. One may be refused while the other runs</td>
+</tr>
+<tr>
+<td>A cron schedule in a shared directory</td>
+<td>fires in each Org</td>
+</tr>
+<tr>
+<td>Deleting one Run’s files (ADR 0113) when a Run of the other Org uses them</td>
+<td>the files stay. The preview counts that Run and does not name it</td>
+</tr>
+<tr>
+<td>Two Orgs store the same bytes</td>
+<td>no change: the Depot already marks files by <code dir="auto">runs.tenant_org</code></td>
+</tr>
+<tr>
+<td><code dir="auto">${{ event.repo.owner }}</code> in a pipeline</td>
+<td>stays the forge’s owner, <code dir="auto">acme</code>. An image name such as <code dir="auto">ghcr.io/acme/app</code> keeps working</td>
+</tr>
+<tr>
+<td>A private library in <code dir="auto">acme/shared</code></td>
+<td>each Org installs it through its own connection, and only when its installation covers it</td>
+</tr>
+<tr>
+<td>A branch protection rule that accepts a status from one GitHub App</td>
+<td>must be changed when a repository moves to an Org with another App. The Enable form says so</td>
+</tr>
+<tr>
+<td>A secret is rotated in <code dir="auto">acme-biz</code> and the old value is still in the archived Project</td>
+<td>the old one is off, and an admin of <code dir="auto">acme</code> can delete it. The list of an Org’s secrets shows archived Projects</td>
+</tr>
+<tr>
+<td>A Run of a Project with no binding</td>
+<td>reading it, its logs, its retention and the early deletion of its files must work. Nothing in the read routes asks for the binding today; section 7 rests on it, so it gets a test</td>
+</tr>
+<tr>
+<td>A push lands between Disable and Enable</td>
+<td>starts nothing in either Org</td>
+</tr>
+<tr>
+<td>The Project with the short status name is disabled, and branch protection requires that name</td>
+<td>merges wait until an owner moves the name or the rule changes. The Disable dialog says so</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h3"><h3 id="upgrade-and-rollback">Upgrade and rollback</h3><a class="sl-anchor-link" href="#upgrade-and-rollback"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Upgrade and rollback”</span></a></div>
+<p>The upgrade stops every old server, then starts the new one. The notes give the steps in order, so a person or an agent can follow them.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>An old server is left running</strong></td>
+<td>it takes the owner as the Org, and with two rows for one repository it could start a Run in the wrong Org. The migration gives the table of bindings a new name, so each of its lookups fails and it starts nothing</td>
+</tr>
+<tr>
+<td>Rollback</td>
+<td>the revert script refuses while an Org uses an account of another name, or a repository is enabled in two Orgs. Disable those first</td>
+</tr>
+<tr>
+<td>An install where every Org has its account’s name</td>
+<td>the migration runs at the first start, and nothing else changes</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="order-of-work">Order of work</h2><a class="sl-anchor-link" href="#order-of-work"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Order of work”</span></a></div>
+<ol>
+<li>The member check of the first boundary case, with its test. It is a small change and stands alone.</li>
+<li><code dir="auto">ProjectRef</code> through launch, and the fixtures with two names. No behaviour changes.</li>
+<li>Accounts, approvals, the <code dir="auto">projects</code> table, the new bind rule, pipeline directories, status names and the owner’s page.</li>
+</ol>
+<p>Steps 2 and 3 ship in one release.</p>
+<p>Code starts after PRs 451 and 452 are in <code dir="auto">main</code>: they change <code dir="auto">webhooks.rs</code> and <code dir="auto">launch/given/files.rs</code>.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="consequences">Consequences</h2><a class="sl-anchor-link" href="#consequences"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Consequences”</span></a></div>
+<ul>
+<li>Teams of one company get their own admins without a second GitHub organization.</li>
+<li>An Org keeps its name when the account is renamed.</li>
+<li>A second Org on an account needs a GitHub App of its own, which somebody has to register and look after.</li>
+<li>Nothing tells an Org admin that another Org has approved access to the same account except the event in the log. Install-wide owners see it.</li>
+<li>A mistake in step 2 gives a Run another Org’s secrets. That is why it is a type, and why it is reviewed on its own before step 3.</li>
+<li>CONTEXT.md (<em>Org</em>, <em>Project</em>), the install guide and the page on GitHub Apps change when this is built.</li>
+<li>The upgrade has downtime: deliveries that arrive while no server runs have to be redelivered from the forge.</li>
+</ul>
+<div class="sl-heading-wrapper level-h2"><h2 id="alternatives-considered">Alternatives considered</h2><a class="sl-anchor-link" href="#alternatives-considered"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Alternatives considered”</span></a></div>
+<ul>
+<li><strong>A command that moves a Project with its secrets and roles.</strong> Less to set up again. It gives the new Org’s pushers secrets, and people roles,
+that no admin of that Org chose. It also needs access to the database and the encryption key.</li>
+<li><strong>One Org, with a role on each repository.</strong> Works today. An Org admin still administers everything, so the business team has no admin of its
+own. It stays the right answer for people who only need to read or start Runs.</li>
+<li><strong>A second GitHub organization.</strong> Works today, with no code. The company changes its GitHub for Scarab.</li>
+<li><strong>Teams inside an Org</strong>, which hold roles on sets of repositories. Smaller, and it would save clicks. Secrets, Environments, Policies and
+plugins would still belong to one set of admins. ADR 0098 also decided that groups give no roles.</li>
+<li><strong>An Org with a random id, and a name that can change.</strong> It makes renaming safe. Roles, secrets, URLs, cloud tokens and Depot marks all hold the
+name today, so it is a migration of everything for a rename nobody has asked for. This ADR does not stand in its way.</li>
+<li><strong>A repository is enabled in one Org at a time, for good or for the first release.</strong> Simpler, and an old server could run beside a new one.
+Two teams on one repository would share secrets and approvals until the next release, to protect installs that a beta does not have to protect.</li>
+<li><strong>Every Org runs every pipeline of a shared repository.</strong> No setting. Every push publishes and deploys twice.</li>
+<li><strong><code dir="auto">org:</code> in the pipeline file.</strong> The file says where it belongs. It puts Scarab’s Org names in the repository, and whoever can push picks the Org.</li>
+<li><strong>One Project shown in two Orgs.</strong> One set of Runs. Two sets of admins would then own one set of secrets, and there is no answer to whose
+Policy counts.</li>
+<li><strong>Moving old Runs in a split.</strong> One place to look. It rewrites evidence, breaks links in old statuses, and needs every table that names an Org.</li>
+</ul>
+</div></div><!-- footer --><footer class="astro-l3glpecf"><div class="pagination-links print:hidden astro-urgzmesl"><a class="prev astro-urgzmesl" href="/scarab-ci/beta/tech/adr/0113-an-admin-deletes-one-runs-files-early/" rel="prev"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="astro-urgzmesl"><path d="m15 18-6-6 6-6" class="astro-urgzmesl"></path></svg>0113. An admin deletes one Run&#39;s files early</a></div></footer></main></div><div class="toc astro-c4hhlov6"><on-this-page class="astro-hasoujoj"><nav aria-labelledby="on-this-page" class="astro-hasoujoj"><p id="on-this-page" class="astro-hasoujoj">On this page</p><ul class="astro-hasoujoj"><li class="astro-hasoujoj"><a href="#_top" class="astro-hasoujoj">Overview</a></li><li class="astro-hasoujoj"><a href="#context" class="astro-hasoujoj">Context</a></li><li class="sub astro-hasoujoj"><a href="#example" class="astro-hasoujoj">Example</a></li><li class="astro-hasoujoj"><a href="#decision" class="astro-hasoujoj">Decision</a></li><li class="sub astro-hasoujoj"><a href="#1-three-names-for-three-things" class="astro-hasoujoj">1. Three names for three things</a></li><li class="sub astro-hasoujoj"><a href="#2-an-install-wide-owner-approves-the-first-use-of-an-account" class="astro-hasoujoj">2. An install-wide owner approves the first use of an account</a></li><li class="sub astro-hasoujoj"><a href="#3-launch-is-given-the-project-once-as-a-type" class="astro-hasoujoj">3. Launch is given the Project once, as a type</a></li><li class="sub astro-hasoujoj"><a href="#4-several-orgs-can-enable-one-repository" class="astro-hasoujoj">4. Several Orgs can enable one repository</a></li><li class="sub astro-hasoujoj"><a href="#5-what-a-shared-repository-runs" class="astro-hasoujoj">5. What a shared repository runs</a></li><li class="sub astro-hasoujoj"><a href="#6-what-stays-apart-and-what-does-not" class="astro-hasoujoj">6. What stays apart, and what does not</a></li><li class="sub astro-hasoujoj"><a href="#7-splitting-an-org-that-exists" class="astro-hasoujoj">7. Splitting an Org that exists</a></li><li class="sub astro-hasoujoj"><a href="#8-an-owner-sees-who-uses-an-account" class="astro-hasoujoj">8. An owner sees who uses an account</a></li><li class="sub astro-hasoujoj"><a href="#9-a-project-has-an-id-and-can-be-archived" class="astro-hasoujoj">9. A Project has an id, and can be archived</a></li><li class="astro-hasoujoj"><a href="#boundary-cases" class="astro-hasoujoj">Boundary cases</a></li><li class="sub astro-hasoujoj"><a href="#access-and-identity" class="astro-hasoujoj">Access and identity</a></li><li class="sub astro-hasoujoj"><a href="#bindings-and-deliveries" class="astro-hasoujoj">Bindings and deliveries</a></li><li class="sub astro-hasoujoj"><a href="#runs-and-files" class="astro-hasoujoj">Runs and files</a></li><li class="sub astro-hasoujoj"><a href="#upgrade-and-rollback" class="astro-hasoujoj">Upgrade and rollback</a></li><li class="astro-hasoujoj"><a href="#order-of-work" class="astro-hasoujoj">Order of work</a></li><li class="astro-hasoujoj"><a href="#consequences" class="astro-hasoujoj">Consequences</a></li><li class="astro-hasoujoj"><a href="#alternatives-considered" class="astro-hasoujoj">Alternatives considered</a></li></ul></nav></on-this-page><script type="module">customElements.define(`on-this-page`,class extends HTMLElement{connectedCallback(){let e=[...this.querySelectorAll(`a`)].flatMap(e=>{let t=document.getElementById(decodeURIComponent(e.hash.slice(1)));return t?[{link:e,heading:t}]:[]}),t,n=!1,r=()=>{n=!1;let r=window.innerHeight/4,i=((window.scrollY>0&&window.innerHeight+window.scrollY>=document.body.scrollHeight-2?e:e.filter(e=>e.heading.getBoundingClientRect().top<=r)).at(-1)??e[0])?.link;if(!i||i===t)return;t?.removeAttribute(`aria-current`),i.setAttribute(`aria-current`,`true`),t=i;let a=this.getBoundingClientRect(),o=i.getBoundingClientRect();(o.top<a.top+48||o.bottom>a.bottom-48)&&(this.scrollTop+=o.top-a.top-a.height/2)},i=()=>{n||requestAnimationFrame(r),n=!0};window.addEventListener(`scroll`,i,{passive:!0}),window.addEventListener(`resize`,i),r()}});</script></div></main></div></div></main><footer class="astro-6hobpl37"><div data-slot="footer-text" class="astro-6hobpl37">Scarab — a CI engine for Kubernetes: forge-native, on a durable core. Themed with <a href="https://github.com/lucas-labs/lucode-starlight-theme">Lucode Starlight</a>.</div></footer></div><div popover="auto" id="drawer" class="astro-cn5bvrke"><button class="sheet-overlay astro-cn5bvrke" popovertarget="drawer" popovertargetaction="hide"></button><div class="content astro-cn5bvrke"><div class="header astro-cn5bvrke"><button class="drag-icon astro-cn5bvrke" popovertarget="drawer" popovertargetaction="hide"><span class="astro-cn5bvrke"></span></button></div><div class="body astro-cn5bvrke"><div class="links-nav astro-cn5bvrke"><a href="/scarab-ci/beta/articles/" class="astro-cn5bvrke">Chronicle</a><a href="https://demo-scarab.ahiravan.dev/" target="_blank" rel="noopener" class="astro-cn5bvrke">Demo</a></div><div class="links-docs astro-cn5bvrke"><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Get started</h4><a href="/scarab-ci/beta/get-started/overview/" class="astro-cn5bvrke" data-active="false">Overview</a><a href="/scarab-ci/beta/get-started/deploy-helm/" class="astro-cn5bvrke" data-active="false">Installation</a><a href="/scarab-ci/beta/get-started/backup-and-restore/" class="astro-cn5bvrke" data-active="false">Backup and restore</a><a href="/scarab-ci/beta/get-started/run-locally/" class="astro-cn5bvrke" data-active="false">Run locally</a><a href="/scarab-ci/beta/get-started/local-development/" class="astro-cn5bvrke" data-active="false">Local development</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Pipelines</h4><a href="/scarab-ci/beta/usage/pipeline-syntax/" class="astro-cn5bvrke" data-active="false">Pipeline syntax</a><a href="/scarab-ci/beta/usage/environment-variables/" class="astro-cn5bvrke" data-active="false">Environment variables</a><a href="/scarab-ci/beta/usage/file-parameters/" class="astro-cn5bvrke" data-active="false">File parameters</a><a href="/scarab-ci/beta/usage/libraries/" class="astro-cn5bvrke" data-active="false">Libraries</a><a href="/scarab-ci/beta/usage/runs/" class="astro-cn5bvrke" data-active="false">Runs</a><a href="/scarab-ci/beta/usage/run-logs/" class="astro-cn5bvrke" data-active="false">Run logs</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Deploying</h4><a href="/scarab-ci/beta/usage/environments/" class="astro-cn5bvrke" data-active="false">Environments</a><a href="/scarab-ci/beta/usage/cloud-identities/" class="astro-cn5bvrke" data-active="false">Cloud identities</a><a href="/scarab-ci/beta/usage/deploying-with-argo-cd/" class="astro-cn5bvrke" data-active="false">Deploying with Argo CD</a><a href="/scarab-ci/beta/usage/pushing-to-ecr/" class="astro-cn5bvrke" data-active="false">Pushing to Amazon ECR</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Secrets and access</h4><a href="/scarab-ci/beta/usage/secrets/" class="astro-cn5bvrke" data-active="false">Secrets</a><a href="/scarab-ci/beta/usage/policies/" class="astro-cn5bvrke" data-active="false">Policies</a><a href="/scarab-ci/beta/usage/fork-run-approval/" class="astro-cn5bvrke" data-active="false">Fork Run approval</a><a href="/scarab-ci/beta/usage/groups/" class="astro-cn5bvrke" data-active="false">Groups</a><a href="/scarab-ci/beta/usage/api-tokens/" class="astro-cn5bvrke" data-active="false">API tokens</a><a href="/scarab-ci/beta/usage/service-accounts/" class="astro-cn5bvrke" data-active="false">Service accounts</a><a href="/scarab-ci/beta/usage/security-and-audits/" class="astro-cn5bvrke" data-active="false">Security and audits</a><a href="/scarab-ci/beta/usage/access-reviews/" class="astro-cn5bvrke" data-active="false">Access reviews and leavers</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Integrations</h4><a href="/scarab-ci/beta/usage/github-apps/" class="astro-cn5bvrke" data-active="false">Your own GitHub App</a><a href="/scarab-ci/beta/usage/connected-apps/" class="astro-cn5bvrke" data-active="false">Connected apps</a><a href="/scarab-ci/beta/usage/mcp-plugin/" class="astro-cn5bvrke" data-active="false">Using Scarab from Claude</a><a href="/scarab-ci/beta/usage/sending-events/" class="astro-cn5bvrke" data-active="false">Sending events</a><a href="/scarab-ci/beta/usage/plugin-ui/" class="astro-cn5bvrke" data-active="false">Plugin UI (framed)</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Running Scarab</h4><a href="/scarab-ci/beta/usage/metrics/" class="astro-cn5bvrke" data-active="false">Metrics and alerts</a><a href="/scarab-ci/beta/usage/repairs/" class="astro-cn5bvrke" data-active="false">Repairs</a><a href="/scarab-ci/beta/usage/repository-differences/" class="astro-cn5bvrke" data-active="false">Repository differences</a><a href="/scarab-ci/beta/usage/config-export/" class="astro-cn5bvrke" data-active="false">Exporting settings</a><a href="/scarab-ci/beta/usage/org-settings-from-helm/" class="astro-cn5bvrke" data-active="false">Org settings from Helm</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Compare</h4><a href="/scarab-ci/beta/compare/" class="astro-cn5bvrke" data-active="false">Which one fits?</a><a href="/scarab-ci/beta/compare/jenkins/" class="astro-cn5bvrke" data-active="false">Jenkins</a><a href="/scarab-ci/beta/compare/tekton/" class="astro-cn5bvrke" data-active="false">Tekton</a><a href="/scarab-ci/beta/compare/argo-workflows/" class="astro-cn5bvrke" data-active="false">Argo Workflows</a><a href="/scarab-ci/beta/compare/drone/" class="astro-cn5bvrke" data-active="false">Drone</a><a href="/scarab-ci/beta/compare/woodpecker/" class="astro-cn5bvrke" data-active="false">Woodpecker</a><a href="/scarab-ci/beta/compare/hatchet/" class="astro-cn5bvrke" data-active="false">Hatchet</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">Chronicle</h4><a href="/scarab-ci/beta/articles/" class="astro-cn5bvrke" data-active="false">All articles</a></div><div class="container-sidebar-entry astro-cn5bvrke"><h4 class="entry-title astro-cn5bvrke">References</h4><a href="/scarab-ci/beta/reference/api/" class="astro-cn5bvrke" data-active="false">API</a><a href="/scarab-ci/beta/tech/adr/readme/" class="astro-cn5bvrke" data-active="false">Design records</a><a href="/scarab-ci/beta/tech/context/" class="astro-cn5bvrke" data-active="false">Thesis &amp; language</a></div></div></div></div></div><script type="module">var e=document.getElementById(`drawer`);e&&e.addEventListener(`toggle`,e=>{let t=e.newState===`open`;document.documentElement.style.overflow=t?`hidden`:``,document.body.style.overflow=t?`hidden`:``});</script></body></html>
