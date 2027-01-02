@@ -291,7 +291,7 @@ jobs:
           toolchain: stable
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest,cargo-llvm-cov
       - name: Run the suite — this is the test verdict AND the coverage run
@@ -468,7 +468,7 @@ jobs:
           node-version: 24 # as docs.yml
           cache: npm
           cache-dependency-path: ui/scarab-docs-ui/package-lock.json
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: just
       - name: just docs build
