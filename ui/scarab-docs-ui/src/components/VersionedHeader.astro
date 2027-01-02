@@ -1,5 +1,5 @@
 ---
-// Header override: lucode's header, then the docs version dropdown.
+// Header override: our Docs menu, lucode's header, then the docs version dropdown.
 //
 // Not a ThemeSelect override, though that is where a picker usually goes:
 // lucode's Header imports its OWN ThemeSelect directly rather than through
@@ -7,8 +7,38 @@
 // Overriding Header makes lucode log that it skipped its own Header override;
 // that is expected — we render it right here.
 import LucodeHeader from 'lucode-starlight/components/overrides/Header.astro';
+import DocsMenu from './DocsMenu.astro';
 import VersionSelect from './VersionSelect.astro';
 ---
 
+<DocsMenu />
 <LucodeHeader />
 <VersionSelect />
+
+<style is:global>
+  /* The theme's header has no slot beside its links. Its title wrapper gives up
+     its box, so the title, the Docs menu and the links share one row in order:
+     logo, Docs, links, search and icons, version. */
+  .docs-menu {
+    display: none;
+    order: 1;
+  }
+  header .nav-bar {
+    order: 1;
+  }
+  header .header-right {
+    order: 2;
+  }
+  header scarab-version-select {
+    order: 3;
+  }
+  /* The width at which the theme shows its title; below it, the drawer. */
+  @media (min-width: 768px) {
+    .docs-menu {
+      display: block;
+    }
+    header .site-title-wrapper {
+      display: contents;
+    }
+  }
+</style>
