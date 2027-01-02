@@ -16,7 +16,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, migrated_db};
 use async_trait::async_trait;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
@@ -286,7 +286,7 @@ async fn scheduler_deposed_mid_admit_writes_nothing(db: Arc<dyn Db>) {
 // --- Postgres: row locks, stalls and bounds ---------------------------------
 
 async fn pg_bounded() -> Option<(Arc<PostgresDb>, crate::common::TestDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone()).with_leader_tx_bound(BOUND);
     db.migrate().await.unwrap();
     Some((Arc::new(db), tdb))
@@ -328,7 +328,9 @@ async fn takeover_by_b(db: &dyn Db, within: Duration) -> (LeaderTerm, Duration) 
 /// it, never between the term check and the commit.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_a_takeover_is_ordered_after_an_inflight_fenced_write() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     // A bound well past the takeover's 1 s wait, so A's write is still in
     // flight when B gives up.
     let db = Arc::new(
@@ -374,8 +376,10 @@ async fn pg_a_takeover_is_ordered_after_an_inflight_fenced_write() {
 /// sees nothing blocked, and still sees A's write once it blocks.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_the_blocked_write_wait_ignores_other_databases() {
-    let Some(own) = fresh_db().await else { return };
-    let Some(decoy) = fresh_db().await else {
+    let Some(own) = migrated_db().await else {
+        return;
+    };
+    let Some(decoy) = migrated_db().await else {
         own.cleanup().await;
         return;
     };
@@ -654,7 +658,7 @@ async fn pg_a_timed_out_fenced_write_defers_the_leg_quietly() {
 }
 
 async fn pg() -> Option<(Arc<PostgresDb>, crate::common::TestDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     Some((Arc::new(db), tdb))

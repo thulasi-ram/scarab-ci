@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, migrated_db};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ChallengePurpose, ChallengeStore, ConfirmationKind, IdentityError, Passkey, PasskeyStore,
@@ -110,7 +110,7 @@ fn token(id: &str) -> StepUpConfirmationRequester {
 }
 
 async fn db() -> Option<(crate::common::TestDb, PostgresDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     Some((tdb, db))
@@ -939,7 +939,9 @@ async fn orgs_of_lists_the_orgs_a_subject_is_bound_in() {
 /// The break-glass reads (never writes) the applied schema version.
 #[tokio::test]
 async fn schema_version_reads_the_applied_migrations() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = fresh_db().await else {
+        return;
+    };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     assert_eq!(db.schema_version().await.unwrap(), None);
     db.migrate().await.unwrap();

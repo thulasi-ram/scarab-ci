@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::{sql::runs, PostgresDb};
 use scarab_engine::stores::*;
 use scarab_engine::Timestamp;
@@ -36,7 +36,7 @@ async fn explain(tx: &mut sqlx::PgConnection, name: &str, args: &str) -> String 
 /// Runs found last, after a read of every Step and Attempt.
 #[tokio::test]
 async fn the_statements_by_whether_a_run_ended_can_use_their_index() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -129,7 +129,7 @@ async fn the_statements_by_whether_a_run_ended_can_use_their_index() {
 /// at all.
 #[tokio::test]
 async fn the_mark_and_the_counts_miss_no_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

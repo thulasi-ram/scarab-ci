@@ -7,7 +7,7 @@
 //! writing a connection never changes the App it names; only
 //! `set_connection_github_app` does.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{
     github_app_credential_ref, github_app_of, ForgeConnection, ForgeConnectionStore, ForgeKind,
@@ -229,7 +229,7 @@ async fn github_apps_in_memory() {
 
 #[tokio::test]
 async fn github_apps_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

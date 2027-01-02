@@ -6,7 +6,7 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
@@ -64,7 +64,9 @@ fn filter() -> SecurityEventFilter {
 
 #[tokio::test]
 async fn the_log_refuses_every_update_and_delete() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
 
@@ -108,7 +110,9 @@ async fn the_log_refuses_every_update_and_delete() {
 /// stranger's, never a revoked member's.
 #[tokio::test]
 async fn an_org_sees_its_events_and_its_members_passkey_events_only() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
 
@@ -257,7 +261,9 @@ async fn an_org_sees_its_events_and_its_members_passkey_events_only() {
 /// there). Keyset pages over a filter neither repeat nor skip a row.
 #[tokio::test]
 async fn the_time_range_and_target_filters_narrow_every_page() {
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     db.grant(
@@ -407,7 +413,7 @@ fn text(e: impl Debug) -> String {
 /// A database with one of each thing [`run`] changes, and the person who
 /// maintains `prod` and is in the group.
 async fn world() -> Option<(crate::common::TestDb, PostgresDb, String)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

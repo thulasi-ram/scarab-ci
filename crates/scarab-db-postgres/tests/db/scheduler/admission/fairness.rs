@@ -3,7 +3,7 @@
 //! higher-priority work admits first. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{RunGuard, RunId, RunStatus, Scheduler, Timestamp};
@@ -35,7 +35,7 @@ async fn status(db: &PostgresDb, id: &str) -> RunStatus {
 /// A project's in-flight runs cannot exceed its cap; the rest wait Pending.
 #[tokio::test]
 async fn per_project_cap_holds() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -68,7 +68,7 @@ async fn per_project_cap_holds() {
 /// busy project admits.
 #[tokio::test]
 async fn no_project_cap_by_default() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -96,7 +96,7 @@ async fn no_project_cap_by_default() {
 /// other runs.
 #[tokio::test]
 async fn a_suspended_run_does_not_count_toward_the_project_cap() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -143,7 +143,7 @@ async fn a_suspended_run_does_not_count_toward_the_project_cap() {
 /// The global in-flight cap holds across projects.
 #[tokio::test]
 async fn global_cap_holds() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -174,7 +174,7 @@ async fn global_cap_holds() {
 /// created later.
 #[tokio::test]
 async fn higher_priority_admits_first() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -204,7 +204,7 @@ async fn higher_priority_admits_first() {
 /// steps or `when:` skips are still being written.
 #[tokio::test]
 async fn a_run_being_created_is_not_active_until_finished() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -230,7 +230,7 @@ async fn a_run_being_created_is_not_active_until_finished() {
 /// A2). The owner is compared as written.
 #[tokio::test]
 async fn the_project_cap_counts_every_spelling_of_the_project() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

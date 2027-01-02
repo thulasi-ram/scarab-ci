@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{blocked_count, fresh_db, wait_until_blocked, TestDb};
+use crate::common::{blocked_count, migrated_db, wait_until_blocked, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{
     github_app_credential_ref, ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind,
@@ -88,7 +88,7 @@ fn github(id: &str, credential_ref: &str, installation: u64) -> ForgeConnection 
 }
 
 async fn seeded() -> (TestDb, Arc<PostgresDb>) {
-    let tdb = fresh_db().await.expect("SCARAB_TEST_DATABASE_URL");
+    let tdb = migrated_db().await.expect("SCARAB_TEST_DATABASE_URL");
     let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     db.migrate().await.unwrap();
     db.insert_github_app(&RegisteredGithubApp {

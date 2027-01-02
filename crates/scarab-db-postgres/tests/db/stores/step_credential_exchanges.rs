@@ -3,7 +3,7 @@
 //! one count. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
@@ -59,7 +59,7 @@ async fn start_for(
 /// identity that has none.
 #[tokio::test]
 async fn an_exchange_keeps_the_repository_id_and_the_target() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -90,7 +90,7 @@ async fn an_exchange_keeps_the_repository_id_and_the_target() {
 /// Environment admitted a Step nobody approved; and a row that says both.
 #[tokio::test]
 async fn an_exchange_before_approval_keeps_its_environment_from_an_older_server() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -143,7 +143,7 @@ async fn an_exchange_before_approval_keeps_its_environment_from_an_older_server(
 /// expiry, or recorded without a bound.
 #[tokio::test]
 async fn an_exchange_keeps_the_strings_its_responses_carried() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -192,7 +192,7 @@ async fn an_exchange_keeps_the_strings_its_responses_carried() {
 /// refused; a refusal recorded for another installation or past expiry.
 #[tokio::test]
 async fn an_exchange_keeps_the_clouds_last_answer_when_it_was_a_refusal() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -241,7 +241,7 @@ async fn an_exchange_keeps_the_clouds_last_answer_when_it_was_a_refusal() {
 /// token drives any number of calls with the certificate core issued.
 #[tokio::test]
 async fn an_exchange_token_takes_a_bounded_number_of_calls() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

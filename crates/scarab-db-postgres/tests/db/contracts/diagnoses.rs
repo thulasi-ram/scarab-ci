@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{blocked_count, fresh_db, TestDb};
+use crate::common::{blocked_count, migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoRef};
 use scarab_identity::SecurityEvent;
@@ -72,7 +72,7 @@ fn admin() -> RepairHow {
 /// A migrated database with Forgejo connection `fj` (account 7) and
 /// `acme/app` bound through it, recording forge id 11.
 async fn seeded() -> Option<(TestDb, Arc<PostgresDb>)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     db.migrate().await.unwrap();
     db.put_connection(&ForgeConnection {

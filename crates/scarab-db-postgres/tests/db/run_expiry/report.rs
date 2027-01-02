@@ -1,7 +1,7 @@
 //! What the report counts, and what it reads for that. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::run_expiry::{OldRuns, RunExpiryReport};
 use scarab_db_postgres::sql::run_expiry::{ENDED, PAST_PERIOD};
 use scarab_db_postgres::PostgresDb;
@@ -16,7 +16,7 @@ const PERIOD: i64 = 400 * DAY;
 const OLD: i64 = NOW - PERIOD - DAY;
 
 async fn migrated() -> Option<(TestDb, PostgresDb)> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     Some((tdb, db))

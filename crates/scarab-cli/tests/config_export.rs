@@ -63,8 +63,8 @@ impl TestDb {
     }
 }
 
-/// A throwaway database (as `validate_plugin_connections.rs`).
-async fn fresh_db(name: &str) -> Option<TestDb> {
+/// A throwaway database, migrated (as `validate_plugin_connections.rs`).
+async fn migrated_db(name: &str) -> Option<TestDb> {
     let Ok(admin_url) = std::env::var("SCARAB_TEST_DATABASE_URL") else {
         if std::env::var("SCARAB_TEST_REQUIRE_PG").is_ok_and(|v| v == "1") {
             panic!("PG-backed test skipped but SCARAB_TEST_REQUIRE_PG=1");
@@ -76,22 +76,7 @@ async fn fresh_db(name: &str) -> Option<TestDb> {
     };
     // The shape `deploy/test-services/env.sh` drops leftovers by.
     let dbname = format!("scarab_cli_export_{name}_test_{}_0", std::process::id());
-    let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
-    for sql in [
-        format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"),
-        format!("CREATE DATABASE {dbname}"),
-    ] {
-        sqlx::query(&sql).execute(&admin).await.expect("test db");
-    }
-    admin.close().await;
-    let (base, query) = match admin_url.split_once('?') {
-        Some((b, q)) => (b, format!("?{q}")),
-        None => (admin_url.as_str(), String::new()),
-    };
-    let head = base.rsplit_once('/').map_or(base, |(h, _)| h);
-    let pool = PgPool::connect(&format!("{head}/{dbname}{query}"))
-        .await
-        .expect("connect test db");
+    let pool = scarab_testkit::postgres::create_migrated(&admin_url, &dbname).await;
     Some(TestDb {
         pool,
         admin_url,
@@ -353,7 +338,7 @@ fn not_read(doc: &Value, reason: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
-    let Some(tdb) = fresh_db("snapshot").await else {
+    let Some(tdb) = migrated_db("snapshot").await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
@@ -581,7 +566,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn values_for_the_chart_put_back_change_nothing() {
     use reqwest::Method;
-    let Some(tdb) = fresh_db("chart").await else {
+    let Some(tdb) = migrated_db("chart").await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));

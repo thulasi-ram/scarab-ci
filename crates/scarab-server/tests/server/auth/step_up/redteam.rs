@@ -700,7 +700,7 @@ async fn merge_harness() -> Option<(
     Arc<scarab_db_postgres::PostgresDb>,
     SoftPasskey,
 )> {
-    let tdb = crate::common::fresh_db().await?;
+    let tdb = crate::common::migrated_db().await?;
     let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     for (provider, ext, handle) in [("okta", "amy-sub", "amy"), ("default", "666", "mallory")] {
@@ -879,7 +879,7 @@ async fn a_confirmed_github_merge_records_the_org_memberships() {
     use super::super::org_members::{app_pem, forge, github_connection, oauth_config, ACME};
     use scarab_forge::ForgeConnectionStore;
 
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         return;
     };
     let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));

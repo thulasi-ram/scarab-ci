@@ -52,6 +52,7 @@ scarab-server = { path = "../scarab-server" }
 # throwaway database per test (tests/common/mod.rs) — migrated through the
 # control plane's own path, because the Depot under test never migrates.
 scarab-db-postgres = { workspace = true }
+scarab-testkit = { workspace = true, features = ["postgres"] }
 sqlx = { workspace = true }
 scarab-storage-s3 = { workspace = true }
 scarab-executor-k8s = { workspace = true }

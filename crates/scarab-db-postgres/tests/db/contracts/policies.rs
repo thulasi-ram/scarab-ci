@@ -4,7 +4,7 @@
 //! `SCARAB_TEST_DATABASE_URL` is unset — see `common`). The style of
 //! `contracts/db/`.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_policy::decision::{PolicyOutcome, PolicyResult};
 use scarab_policy::evaluate::{evaluate, MatchContext};
@@ -30,7 +30,7 @@ macro_rules! contract_test {
 
             #[tokio::test]
             async fn postgres() {
-                let Some(tdb) = fresh_db().await else {
+                let Some(tdb) = migrated_db().await else {
                     eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                     return;
                 };
@@ -60,7 +60,7 @@ contract_test!(
 /// read back.
 #[tokio::test]
 async fn a_source_left_stale_by_an_older_server_is_not_read_back() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -4,7 +4,7 @@
 //! Attempts existed (a pre-upgrade suspended run) still releases. Skips cleanly
 //! when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -65,7 +65,7 @@ async fn resolutions(db: &PostgresDb, run: &RunId, gate: &str) -> Vec<(AttemptId
 /// it, so the gate still waits; it releases at 81000 = c's finish + 60s.
 #[tokio::test]
 async fn per_gate_clock_is_frozen_across_a_scheduler_restart() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -220,7 +220,7 @@ async fn seed_legacy_suspended_run(db: &PostgresDb, run: &RunId) {
 /// that a1 rather than minting another.
 #[tokio::test]
 async fn a_legacy_gate_with_no_attempt_still_releases() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -633,7 +633,7 @@ macro_rules! pg_and_inmemory {
     ($pg:ident, $mem:ident, $scenario:ident) => {
         #[tokio::test]
         async fn $pg() {
-            let Some(tdb) = fresh_db().await else {
+            let Some(tdb) = migrated_db().await else {
                 eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                 return;
             };

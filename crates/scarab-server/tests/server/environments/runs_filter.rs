@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{Db, DeployContext, RunId, Timestamp};
@@ -71,7 +71,7 @@ async fn get_ids(app: &axum::Router, uri: &str) -> (StatusCode, Vec<String>) {
 
 #[tokio::test]
 async fn repo_runs_filter_by_environment_in_the_query() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));

@@ -661,7 +661,7 @@ async fn a_stored_policy_that_no_longer_compiles_denies() {
 /// PolicyStore.
 #[tokio::test]
 async fn postgres_records_the_refusal_in_the_org_log_and_the_audit_with_its_run() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -729,7 +729,7 @@ async fn refuse_inserts(pool: &sqlx::PgPool, table: &str) {
 /// now: when the Run's row cannot be written, no decision is left.
 #[tokio::test]
 async fn postgres_a_run_that_cannot_be_written_leaves_no_allow_decision() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -755,7 +755,7 @@ async fn postgres_a_run_that_cannot_be_written_leaves_no_allow_decision() {
 /// recorded, no Run is created.
 #[tokio::test]
 async fn postgres_a_decision_that_cannot_be_written_creates_no_run() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -803,7 +803,7 @@ fn rt_record(run: &str, id: &str) -> DecisionRecord {
 /// must not be left behind naming it a second time.
 #[tokio::test]
 async fn postgres_a_duplicate_run_id_leaves_no_second_decision() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -838,7 +838,7 @@ async fn postgres_a_duplicate_run_id_leaves_no_second_decision() {
 /// concurrency group, and out of `creating`.
 #[tokio::test]
 async fn postgres_an_audit_run_with_a_concurrency_group_is_complete() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -876,7 +876,7 @@ async fn postgres_an_audit_run_with_a_concurrency_group_is_complete() {
 /// of the Run goes to `db`, which never got its row.
 #[tokio::test]
 async fn a_policy_store_that_is_not_the_run_store_still_creates_the_run() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

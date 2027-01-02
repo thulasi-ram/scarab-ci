@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, watch};
 use tower::ServiceExt;
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, OAuthClientMetadataHost, OAuthStore, Principal,
@@ -300,7 +300,7 @@ pub(super) async fn browser(app: &Router, credential: &str) -> Browser {
 /// `mcp` installed in `acme`, amy a Member there, `claude.ai` an allowed
 /// metadata host serving the client's document, and the stand-in Plugin up.
 pub(super) async fn world() -> Option<World> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let clock = Arc::new(FakeClock::new(CLOCK_START_MS));

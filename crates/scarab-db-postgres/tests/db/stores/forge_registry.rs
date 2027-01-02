@@ -4,7 +4,7 @@
 //!
 //! Skips cleanly when SCARAB_TEST_DATABASE_URL is unset (see `common`).
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{
     DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal, ForgeConnection,
@@ -47,7 +47,7 @@ fn repo(owner: &str, name: &str) -> RepoRef {
 
 #[tokio::test]
 async fn registration_and_resolution_round_trip() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -168,7 +168,7 @@ async fn registration_and_resolution_round_trip() {
 /// row a human created" (a collision that must refuse the boot).
 #[tokio::test]
 async fn connection_ownership_is_durable_and_defaults_to_the_database() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -284,7 +284,7 @@ impl WebhookSecretStore for UntilAnotherWaits {
 /// connections read before the locks.
 #[tokio::test]
 async fn one_of_two_starting_servers_deletes_a_moved_connections_secret() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -336,7 +336,7 @@ async fn one_of_two_starting_servers_deletes_a_moved_connections_secret() {
 /// killed: a commit before the refusal, or a write outside the transaction.
 #[tokio::test]
 async fn a_refused_connections_block_writes_nothing() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -429,7 +429,7 @@ async fn a_refused_connections_block_writes_nothing() {
 
 #[tokio::test]
 async fn a_bind_never_moves_a_repo_across_orgs() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -511,7 +511,7 @@ async fn a_bind_never_moves_a_repo_across_orgs() {
 /// enter it, and it outlives the connection that brought it.
 #[tokio::test]
 async fn orgs_are_recorded_and_outlive_their_connections() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -565,7 +565,7 @@ async fn orgs_are_recorded_and_outlive_their_connections() {
 /// holds it still updates the binding.
 #[tokio::test]
 async fn a_bind_never_moves_a_repo_off_a_connection_that_serves_an_org() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -623,7 +623,7 @@ async fn until_a_backend_waits(pool: &sqlx::PgPool) {
 /// let a repo go, and such a repo could not leave.
 #[tokio::test]
 async fn a_repo_held_by_another_orgs_connection_moves_to_its_owners() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -665,7 +665,7 @@ async fn a_repo_held_by_another_orgs_connection_moves_to_its_owners() {
 /// second bind overwrite the first.
 #[tokio::test]
 async fn a_bind_waiting_on_an_uncommitted_bind_is_refused_once_it_commits() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -759,7 +759,7 @@ async fn assign_in_flight<'c>(
 /// connection that then served acme.
 #[tokio::test]
 async fn a_bind_through_a_connection_being_assigned_is_held_to_its_new_org() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -801,7 +801,7 @@ async fn a_bind_through_a_connection_being_assigned_is_held_to_its_new_org() {
 /// and assign both.
 #[tokio::test]
 async fn two_assigns_to_one_org_are_decided_one_after_the_other() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -871,7 +871,7 @@ async fn two_assigns_to_one_org_are_decided_one_after_the_other() {
 /// names it, so its admins are not refused on every connection route.
 #[tokio::test]
 async fn the_org_list_includes_orgs_only_a_binding_names() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -899,7 +899,7 @@ async fn the_org_list_includes_orgs_only_a_binding_names() {
 /// delivery replaces it while a delivery without an account id keeps the id.
 #[tokio::test]
 async fn the_account_login_is_kept_and_follows_a_rename() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -940,7 +940,7 @@ async fn the_account_login_is_kept_and_follows_a_rename() {
 /// whatever its org.
 #[tokio::test]
 async fn a_forgejo_connection_assigned_to_another_org_drops_the_old_account() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1018,7 +1018,7 @@ type Seeded = (
 /// marked unreachable, in `owner`, `name` order, at most `limit`.
 #[tokio::test]
 async fn admin_read_repo_ids_filters_orders_and_limits_as_the_in_memory_store() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1087,7 +1087,7 @@ async fn admin_read_repo_ids_filters_orders_and_limits_as_the_in_memory_store() 
 /// takes every delivery of the name and leaves the id out of a credential.
 #[tokio::test]
 async fn a_negative_forge_id_is_an_error_not_a_missing_one() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

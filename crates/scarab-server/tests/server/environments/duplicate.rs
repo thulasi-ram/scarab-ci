@@ -1,7 +1,7 @@
 //! Duplicating an org Environment and its display name over HTTP (git-bug
 //! d002a0c), with step-up **enforced**.
 //!
-//! The Environment store is a *real* Postgres (`fresh_db`; skipped without
+//! The Environment store is a *real* Postgres (`migrated_db`; skipped without
 //! `SCARAB_TEST_DATABASE_URL`). The secret store is the in-memory
 //! `FakeSecrets`, wrapped where a test needs it to fail part-way — the
 //! secret backend is the external the duplicate cannot share a transaction
@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{DeployContext, RunId, Timestamp};
@@ -167,7 +167,7 @@ struct Fixture {
 async fn fixture(
     wrap: impl FnOnce(Arc<FakeSecrets>) -> Arc<dyn SecretProvider>,
 ) -> Option<Fixture> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.put_org_environment(&OrgEnvironment {

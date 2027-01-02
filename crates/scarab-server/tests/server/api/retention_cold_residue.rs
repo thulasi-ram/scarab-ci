@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{AttemptId, Clock, Db, RunId, RunStatus, StepId, Timestamp};
@@ -69,7 +69,7 @@ async fn seed_live_run_with_dir(
 /// that reaches the torn objects.
 #[tokio::test]
 async fn cas_gc_detects_reachable_objects_missing_from_cold_only() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -239,7 +239,7 @@ async fn cas_gc_detects_reachable_objects_missing_from_cold_only() {
 /// alarmed gauge goes non-zero, a false alarm on every settle.
 #[tokio::test]
 async fn residue_under_a_fresh_root_is_suppressed_not_alarmed() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -333,7 +333,7 @@ async fn residue_under_a_fresh_root_is_suppressed_not_alarmed() {
 /// (Relies on nextest process-per-test isolation, like every gauge test here.)
 #[tokio::test]
 async fn residue_gauges_are_zeroed_on_a_non_leader_pass() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -557,7 +557,7 @@ async fn torn_fixture(
 /// suppressing wholesale on a configured probe (the NoneDurable pass again).
 #[tokio::test]
 async fn a_pack_durable_object_is_not_torn_cold_residue() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -664,7 +664,7 @@ async fn a_pack_durable_object_is_not_torn_cold_residue() {
 /// down, residue may be pack-durable false positives" from real torn cold.
 #[tokio::test]
 async fn a_durable_index_probe_error_does_not_suppress_the_detector() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

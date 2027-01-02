@@ -4,7 +4,7 @@
 //! A third connection holds the run row so the two writers queue on it in a
 //! known order. Skipped when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::{blocked_count, fresh_db, wait_until_blocked};
+use crate::common::{blocked_count, migrated_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
@@ -87,7 +87,7 @@ async fn status_of(db: &PostgresDb, step: &str) -> StepStatus {
 /// reopens it and re-arms `test`.
 #[tokio::test]
 async fn a_settle_that_commits_first_makes_the_rerun_plan_again() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -128,7 +128,7 @@ async fn a_settle_that_commits_first_makes_the_rerun_plan_again() {
 /// loses on the intervention count, and the Run goes on.
 #[tokio::test]
 async fn a_rerun_that_commits_first_makes_the_settle_lose() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -190,7 +190,7 @@ async fn reruns(db: &PostgresDb) -> usize {
 /// Kills: the count compared once before the replan loop, where both pass.
 #[tokio::test]
 async fn two_reruns_that_name_one_count_land_once() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -224,7 +224,7 @@ async fn two_reruns_that_name_one_count_land_once() {
 /// first one left it.
 #[tokio::test]
 async fn a_rerun_sent_again_after_its_commit_lost_its_answer_is_refused() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -264,7 +264,7 @@ async fn a_rerun_sent_again_after_its_commit_lost_its_answer_is_refused() {
 /// against the snapshot from before the Rerun.
 #[tokio::test]
 async fn an_admission_write_that_waits_for_a_rerun_writes_nothing() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -373,7 +373,7 @@ fn launch(s: &StepRun) -> Result<StepLaunch, DbError> {
 /// a cancel that commits over Steps claimed after it read them.
 #[tokio::test]
 async fn an_intervention_a_claim_and_a_birth_never_deadlock() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -6,7 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::common::{fresh_db, TestDb};
+use crate::common::{migrated_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{AttemptId, Clock, Db, RunId, RunStatus, StepId, Timestamp};
 use scarab_server::retention::{sweep_cas, CasSweepReport, DepotDurableIndex, GcConfig};
@@ -192,7 +192,7 @@ fn keys(found: &[scarab_server::retention::ColdResidue]) -> Vec<String> {
 /// root dropped for good (the next pass is quiet).
 #[tokio::test]
 async fn what_expired_during_the_pass_is_no_alarm_and_what_a_live_root_shares_is_one_later() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -242,7 +242,7 @@ async fn what_expired_during_the_pass_is_no_alarm_and_what_a_live_root_shares_is
 /// never ends); the error taken for a missing tree (the garbage is deleted).
 #[tokio::test]
 async fn a_pass_waits_for_a_depot_that_does_not_answer_and_then_gives_up() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -282,7 +282,7 @@ async fn a_pass_waits_for_a_depot_that_does_not_answer_and_then_gives_up() {
 /// Mutation killed: forgetting on the walk's word alone.
 #[tokio::test]
 async fn a_root_that_came_back_during_the_pass_is_not_forgotten() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

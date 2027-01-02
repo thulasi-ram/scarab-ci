@@ -2,7 +2,7 @@
 //! index rows, the value ledger and its purge, retention tombstones.
 
 use super::*;
-use crate::common::revert_down_to;
+use crate::common::{fresh_db, revert_down_to};
 
 fn stream_id(step: &str, attempt: &str) -> LogStreamId {
     LogStreamId::new(
@@ -854,7 +854,7 @@ contract_test!(
 /// server built before the ledger writes it. Kills: the constraint dropped.
 #[tokio::test]
 async fn an_insert_without_a_term_is_refused() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1369,7 +1369,7 @@ contract_test!(
 /// epoch compared with no allowance for clock skew.
 #[tokio::test]
 async fn an_attempt_claimed_just_before_the_epoch_by_clock_skew_is_closed() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1412,7 +1412,7 @@ async fn an_attempt_claimed_just_before_the_epoch_by_clock_skew_is_closed() {
 /// Kills: legacy rows for steps only.
 #[tokio::test]
 async fn a_legacy_shared_service_is_pending_once_torn_down_and_forgotten_after() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1519,7 +1519,7 @@ async fn migration_0099_adds_no_validated_check_to_log_chunks() {
 /// reads the old rows only when the stream row is missing.
 #[tokio::test]
 async fn a_stream_with_rows_from_before_0_7_continues_at_their_end() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1572,7 +1572,7 @@ async fn a_stream_with_rows_from_before_0_7_continues_at_their_end() {
 /// a migration row behind.
 #[tokio::test]
 async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
