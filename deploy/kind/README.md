@@ -291,9 +291,16 @@ on, and leaves it there; `just stack up` switches it back to dev. It runs every
 live suite in passes, and all passes run even when one fails; the exit code is
 non-zero when any failed:
 
+`e2e-passes.sh` is the table of the passes, in the order they run. A whole run
+takes them all in one cluster. `just test e2e part=a` (or `b`, `c`) takes the
+passes of one part: the cluster suites and plugin-argocd in a; e2e, file-inputs,
+the Forgejo passes, web-ui and restore in b; crash_resume and signed-in in c. The
+`depot-authz` gate runs in each part.
+
 | Pass | What |
 |---|---|
 | e2e | `crates/scarab-e2e`: happy path, cancel, rerun Takes |
+| file-inputs | the file parameter cases of `crates/scarab-e2e`, one at a time: one person may hold one upload at a time |
 | forgejo-adapter | `scarab-forge-forgejo` `tests/live.rs` against the real Forgejo: pick-list pagination, hook signing, the push payload |
 | forgejo-onboarding | add connection → pick-list → bind → hook → real push → Run, through the server; one test at a time |
 | forgejo-https | the forge_token cases, over https |
@@ -307,7 +314,11 @@ non-zero when any failed:
 `just test e2e <filter>` passes a nextest filter to every nextest pass; the
 plugin-argocd, web-ui, restore and signed-in passes run only when the filter is part of their name
 (so `just test e2e argocd` runs that one alone, with the nextest passes matching
-nothing). The test binaries
+nothing).
+
+`e2e.sh` builds the release's binaries first, then builds the CLI and the test
+binaries while the cluster comes up (output in `.state/e2e-build.log`). When that
+build fails, the run stops before the first pass and prints it. The test binaries
 run on the host. `test-env.sh` gives them what the host cannot reach directly:
 
 - Postgres (for the e2e case that seeds a connection), Forgejo, the Depot and
@@ -678,15 +689,23 @@ does. Chaos mode installs nothing.
 ## CI
 
 `.github/workflows/e2e.yml` runs `just test e2e` on PRs labelled `ci:full` and
-weekly, so CI creates the same cluster with the same `up.sh`. A PR without the
+weekly, so CI creates the same cluster with the same `up.sh`. On a PR it runs the
+three parts as the jobs `e2e-a`, `e2e-b` and `e2e-c`, each in its own cluster. Each
+hands on the names of the passes that passed and how many tests ran in each, and
+the last job, `e2e`, fails unless every part ended with `success` and together
+they ran the table: each pass once, each gate in every part, none without a test
+(`scripts/e2e_parts.py`). The weekly run, and one started by hand, is the job
+`e2e-whole`, every pass in one cluster: restore
+then copies what the other passes left, and crash_resume restarts a server with
+the history of the whole run. A PR without the
 label runs `ci.yml` only (the workspace suite, no cluster). The runner gets
 pinned kind, kubectl, Helm 4 and zig from `.github/actions/kind-tools`, and
 `cargo-zigbuild`. With `cargo-zigbuild` installed, `up.sh` builds for
 `x86_64-unknown-linux-gnu.2.36` there too: a plain `cargo build` on
 ubuntu-latest links a newer glibc than the runtime image's (bookworm, 2.36).
 `.github/workflows/e2e-cache.yml` compiles the same dependencies on main
-(`e2e-build.sh`, no cluster) when their cache entry is missing, and the e2e job
-only reads that entry.
+(`e2e-build.sh`, no cluster) when their cache entry is missing, and the e2e jobs
+only read that entry.
 On a Linux runner the kind network's gateway is a host address, so the
 Pod-side probe in `test-env.sh` finds it.
 

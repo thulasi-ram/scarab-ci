@@ -73,14 +73,18 @@ ui: _vitest
 # SIGKILLs the server from the kind node), and last the cases that need a person,
 # with login turned on for the release (deploy/kind/signed-in.sh). See
 # deploy/kind/e2e.sh.
-# CI runs this recipe (.github/workflows/e2e.yml). Zero auto-retries: a red run
+# CI runs this recipe (.github/workflows/e2e.yml): on a pull request as three jobs,
+# `just test e2e part=a`, `part=b` and `part=c`, each with a cluster of its own,
+# and weekly as one. deploy/kind/e2e-passes.sh says which pass is in which part;
+# the depot-authz gate is in each. Zero auto-retries: a red run
 # is a real bug, not flake to mask. Every pass runs; the exit code is non-zero
 # when any failed. The release stays in e2e mode afterwards; `just stack up`
 # switches it back.
 # The depot-authz gate runs around the passes: no Step may read a blob its
 # workspace token does not cover (`workspace.blobAuthz`), and one read made on
 # purpose must be counted. `just test e2e depot-authz` runs it alone.
-# Usage: `just test e2e` | `just test e2e crash_resume` (a nextest filter,
+# Usage: `just test e2e` | `just test e2e part=b` | `just test e2e crash_resume`
+# (a nextest filter,
 # applied to every nextest pass; the Argo CD, browser, restore and signed-in passes
 # run only when the filter is part of their name, `plugin-argocd`, `web-ui`,
 # `restore` and `signed-in`).

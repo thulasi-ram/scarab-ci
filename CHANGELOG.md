@@ -123,6 +123,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
   release. It checks that the Runs, secrets and settings are there and that the Runs go on, and that the checks of the guide fail with
   another master key and with a missing file.
+- **`just test e2e part=<a|b|c>`** runs one of three parts of the suite. CI runs them side by side on a pull request labelled `ci:full`,
+  and its `e2e` check passes only when together they ran every pass. `just test e2e` still runs everything in one cluster.
 
 ### Documentation
 

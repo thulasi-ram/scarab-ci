@@ -17,6 +17,12 @@
 #                    absence is correct on an unrelated PR (the same case that
 #                    makes path-filtered required checks hang a real ruleset)
 #   advisory         reported, never blocks — a tier serving probation
+#   together         <workflow>/<job> ...: checks listed above that run or skip
+#                    as one; when one ran, a skip of another fails the gate. With
+#                    the ci:full label they must have run
+#
+# A check whose workflow run has not ended counts as pending while it is missing:
+# GitHub makes the check of a job only when the jobs it `needs` have ended.
 #
 # "DID NOT RUN" HAS TWO SHAPES and the tier is what decides, not the shape: a
 # workflow-level `paths:` filter makes a check ABSENT,
@@ -73,12 +79,22 @@ required-if-run  ci/ui-tests            # UI no-DOM vitest suites
 required-if-run  ci/docs-build          # `just docs build`: the docs site builds
 
 # Every live suite (`just test e2e`: the scarab-e2e crate, Forgejo over
-# https, the executor and plugin cluster suites, the Argo CD plugin,
-# crash_resume). Runs on a PR
+# https, the executor and plugin cluster suites, the Argo CD plugin, the web UI,
+# restore, crash_resume, signed-in). Runs on a PR
 # only under the ci:full label, so on any other PR it skips, which is correct.
+# In three parts, each on a runner and a cluster of its own; `e2e/e2e` is the
+# last job, which fails unless the parts passed and together ran every pass. The
+# parts have lines of their own and are named jobs, no matrix (a line cannot hold
+# a name with a space): if the last job were ever skipped, which reads as
+# filtered out, a failed part still fails the gate.
 # It replaces `kind/cluster-tests` (2026-11-01), which ran the cluster suites
 # alone and had been required since 2026-07-25.
-required-if-run  e2e/e2e                # `just test e2e` on the kind release
+required-if-run  e2e/e2e-a              # `just test e2e part=a`: the cluster suites, the Argo CD plugin
+required-if-run  e2e/e2e-b              # part=b: the scarab-e2e crate, Forgejo, the web UI, restore
+required-if-run  e2e/e2e-c              # part=c: crash_resume, signed-in
+required-if-run  e2e/e2e                # the parts passed, and add up to `just test e2e`
+required-if-run  e2e/e2e-whole          # every pass in one cluster: weekly on main; started by hand on a PR's branch it counts
+together         e2e/e2e-a e2e/e2e-b e2e/e2e-c e2e/e2e
 
 # Path-filtered (`chart` in .github/path-filters.yml) on PRs; on a `v*` tag it
 # is the job that PUBLISHES the chart, so a red render here is a release that
