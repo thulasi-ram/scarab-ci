@@ -66,7 +66,7 @@ nothing about them.
 | When | Where a failure shows | Is the image public by then? |
 |---|---|---|
 | a push to main (`image.yml`, job `scan`) | a warning on the run; `edge` is published | yes |
-| a `v*` tag (same job) | the `image` run of the tag is red | Only by digest and as `sha-<commit>`. No version tag, `latest`, chart or GitHub Release names it, and it is not signed |
+| a `v*` tag (same job) | the `image` run of the tag is red | Only by digest and as `candidate-<commit>`. No other tag, no chart and no GitHub Release names it, and it is not signed |
 | Mondays, on the newest release (`image-scan.yml`) | the `image-scan` run is red, and GitHub mails the person who last edited its schedule | yes, since the release |
 
 The table of findings is in the run's job summary. `just check images <tag>` runs

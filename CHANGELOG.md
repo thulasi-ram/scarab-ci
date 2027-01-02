@@ -149,6 +149,10 @@ release.yml uses that version's section as the GitHub Release text. See
     `code` first.
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
+- **A `sha-<commit>` image tag names only a signed image.** The tag was set before the image was scanned and signed, so for some minutes, or for
+  good when the scan stopped a release, it named an image without a signature. Until then the image is now tagged `candidate-<commit>`, which
+  nothing deploys.
+  [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
 ### Bug Fixes
 

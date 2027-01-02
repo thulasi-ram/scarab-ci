@@ -20,18 +20,19 @@
 #
 # - PRs: build only, amd64 only, no push (catch a broken Dockerfile). Nothing
 #   is signed.
-# - push to main: build + push, tagged by commit SHA (`sha-<sha>`), then `edge`.
+# - push to main: build + push, then tagged by commit SHA (`sha-<sha>`) and `edge`.
 # - v* tags: build + push a release, tagged with the semver + `latest`, then
 #   the chart, then the GitHub Release (release.yml, called from here).
 #
 # THE ORDER after `build`, all on the digest of the multi-arch manifest list:
-#   merge    creates it under `sha-<sha>` and passes its digest on
+#   merge    creates it under `candidate-<sha>` and passes its digest on
 #   scan     SBOM per platform, and CVEs; a critical one with a fix stops a tag
 #   sign     build provenance and SBOM attestations, then the cosign signature
-#   publish  `edge`, or the semver tags and `latest`
+#   publish  `sha-<sha>`, and `edge`, or the semver tags and `latest`
 #   chart    pushes the chart (tags only), and sign-chart signs its digest
 #   release  the GitHub Release, with every digest and the SBOMs
-# So `edge`, `latest` and a version never name an image that is not signed. The
+# So only a `candidate-<sha>` tag can name an image that is not signed; a
+# manifest list needs some tag to be pushed. Nothing deploys a candidate. The
 # signature is keyless: the certificate names this workflow file and its ref,
 # and there is no key to keep. How to check one: "Verify a release" in the
 # docs (ui/scarab-docs-ui/src/content/docs/get-started/deploy-helm.mdx).
@@ -362,7 +363,7 @@ jobs:
           retention-days: 1
 
   # Stitch each built image's per-arch digests into one multi-arch manifest list
-  # tagged `sha-<sha>`, and point the same tag at the digest `changes` chose for
+  # tagged `candidate-<sha>`, and point the same tag at the digest `changes` chose for
   # each image it re-tags. ONE job, not one per image: each of those ran ~20s and
   # billed a whole minute.
   #
@@ -415,10 +416,10 @@ jobs:
             local img="$1" how="$2"
             shift 2
             docker buildx imagetools create --metadata-file /tmp/created.json \
-              -t "$IMAGE_BASE/$img:sha-$GITHUB_SHA" "$@"
+              -t "$IMAGE_BASE/$img:candidate-$GITHUB_SHA" "$@"
             digest=$(jq -er '."containerimage.descriptor".digest' /tmp/created.json)
             digests=$(jq -c --arg img "$img" --arg digest "$digest" '.[$img] = $digest' <<< "$digests")
-            echo "**$img**: \`$IMAGE_BASE/$img:sha-$GITHUB_SHA\` \`$digest\` ($how)" >> "$GITHUB_STEP_SUMMARY"
+            echo "**$img**: \`$IMAGE_BASE/$img:candidate-$GITHUB_SHA\` \`$digest\` ($how)" >> "$GITHUB_STEP_SUMMARY"
           }
           for img in $(jq -r '.[]' <<< "$BUILT"); do
             mapfile -t sources < <(for f in /tmp/digests/digests-"$img"-[0-9]*/*; do
@@ -440,7 +441,7 @@ jobs:
   # without an OIDC token or write access.
   #
   # On a tag a critical finding with a fix fails the job. The image can then be
-  # pulled by digest and as `sha-<sha>`, and no version, `latest`, chart or
+  # pulled by digest and as `candidate-<sha>`, and no other tag, chart or
   # Release names it. On main it is a warning, which is the time to fix it.
   scan:
     needs: [changes, merge]
@@ -581,8 +582,8 @@ jobs:
           IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/image.yml@${{ github.ref }}
         run: scripts/sec/cosign_sign.sh "$NAME@$DIGEST" "$IDENTITY"
 
-  # The tags people use: `edge` on main; the semver tags and `latest` on a
-  # release. Built and re-tagged images alike.
+  # The tags people use: `sha-<sha>`, and `edge` on main; the semver tags and
+  # `latest` on a release. Built and re-tagged images alike.
   publish:
     needs: [changes, merge, sign]
     if: >-
@@ -597,13 +598,14 @@ jobs:
 
       # One metadata run for every image: `img` is a placeholder stripped below,
       # so each image gets exactly the tag set metadata-action computes. A
-      # dispatch on another branch computes none, and keeps its `sha-<sha>`.
+      # dispatch on another branch gets `sha-<sha>` only.
       - name: Docker metadata (tags)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: img
           tags: |
+            type=raw,value=sha-${{ github.sha }}
             type=edge,branch=main
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -623,7 +625,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t tags < <(jq -r '.tags[] | sub("^img:"; "")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          if (( ${#tags[@]} == 0 )); then echo "no tag besides sha-$GITHUB_SHA"; exit 0; fi
+          if (( ${#tags[@]} == 0 )); then echo "::error::no tag to publish"; exit 1; fi
           jq -r 'to_entries[] | "\(.key) \(.value)"' <<< "$DIGESTS" | while read -r img digest; do
             args=()
             for t in "${tags[@]}"; do args+=(-t "$IMAGE_BASE/$img:$t"); done
