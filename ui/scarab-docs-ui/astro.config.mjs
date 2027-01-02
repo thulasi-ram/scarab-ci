@@ -80,12 +80,9 @@ export default defineConfig({
         lucode({
           // Links are relative to the site root; Starlight prepends `base`
           // (/scarab-ci/) itself — including it here would double it.
+          // Two links only: every other section is in the sidebar.
           navLinks: [
             { label: 'Get Started', link: '/get-started/overview/' },
-            { label: 'Usage', link: '/usage/pipeline-syntax/' },
-            { label: 'Compare', link: '/compare/' },
-            { label: 'Chronicle', link: '/articles/' },
-            { label: 'References', link: '/reference/api/' },
             // The public demo. Absolute URLs are passed through untouched by
             // the theme (it only rewrites relative links), so no base here.
             {
