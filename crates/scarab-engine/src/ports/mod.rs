@@ -1844,11 +1844,11 @@ pub trait RetentionStore: Send + Sync {
     async fn pruned_log_streams(&self, run: &RunId) -> Result<Vec<crate::LogStreamId>, DbError>;
 
     /// Take over up to `limit` Runs that a server built before
-    /// [`pruned_log_streams`](Self::pruned_log_streams) pruned: mark every log
+    /// [`pruned_log_streams`](Self::pruned_log_streams) pruned before `before`: mark every log
     /// unit each has now as pruned, and queue it for the second delete of this
     /// version. Until then such a Run takes no new stream, as that server
     /// deletes all its bodies by prefix.
-    async fn adopt_old_log_prunes(&self, limit: u32) -> Result<(), DbError>;
+    async fn adopt_old_log_prunes(&self, before: Timestamp, limit: u32) -> Result<(), DbError>;
 
     /// The second delete of `run`'s bodies is done.
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError>;

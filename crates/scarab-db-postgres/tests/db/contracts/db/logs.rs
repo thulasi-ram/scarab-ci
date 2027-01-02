@@ -963,16 +963,9 @@ async fn a_pruned_attempt_takes_no_stream_and_the_next_one_does(db: &dyn Db) {
     db.record_attempt(&run, &deploy, &attempt("a1", 0))
         .await
         .unwrap();
-    db.set_run_service(
-        None,
-        &run,
-        1,
-        "pg",
-        scarab_engine::ServiceStatus::TornDown,
-        None,
-    )
-    .await
-    .unwrap();
+    db.create_run_service(None, &run, 1, "pg", Timestamp(0))
+        .await
+        .unwrap();
     let logged = stream_id("build", "a1");
     db.write_log_unit(&logged, None, 0, None, Timestamp(0))
         .await
@@ -1070,7 +1063,11 @@ async fn a_run_an_older_server_pruned_takes_no_stream_until_it_is_taken_over() {
         .await
         .unwrap();
     assert!(refused(&db, &stream_id("build", "a2")).await);
-    db.adopt_old_log_prunes(10).await.unwrap();
+    // Pruned at 5: an older server may still be at it.
+    db.adopt_old_log_prunes(Timestamp(5), 10).await.unwrap();
+    let a3 = stream_id("build", "a3");
+    assert!(refused(&db, &a3).await, "not taken over yet");
+    db.adopt_old_log_prunes(Timestamp(6), 10).await.unwrap();
     for old in ["a1", "a2"] {
         assert!(refused(&db, &stream_id("build", old)).await, "{old}");
     }

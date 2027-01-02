@@ -548,6 +548,11 @@ async fn delete_objects(
 /// time.
 const REDELETE_AFTER_MS: i64 = 10 * 60 * 1000;
 
+/// How old a prune of an older server is before this one takes the Run over, and the Run
+/// stores logs again. That server deletes the Run's bodies by prefix 10 minutes after the
+/// prune, and may still be at it with a lease that ran out.
+const ADOPT_AFTER_MS: i64 = 30 * 60 * 1000;
+
 /// The second delete of the bodies of runs pruned more than
 /// [`REDELETE_AFTER_MS`] ago: those under `logs/{run}/` of a stream that was
 /// pruned. An Attempt of a later Rerun or Retry has its own stream, and its bodies
@@ -557,7 +562,7 @@ async fn redelete_pruned_logs(
     store: &Arc<dyn ObjectStore>,
     now: Timestamp,
 ) -> Result<(), String> {
-    db.adopt_old_log_prunes(SWEEP_BATCH)
+    db.adopt_old_log_prunes(Timestamp(now.0 - ADOPT_AFTER_MS), SWEEP_BATCH)
         .await
         .map_err(|e| e.to_string())?;
     let runs = db

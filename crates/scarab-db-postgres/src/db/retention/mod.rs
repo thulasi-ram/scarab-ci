@@ -263,14 +263,16 @@ impl RetentionStore for PostgresDb {
         Ok(Some(files))
     }
 
-    async fn adopt_old_log_prunes(&self, limit: u32) -> Result<(), DbError> {
+    async fn adopt_old_log_prunes(&self, before: Timestamp, limit: u32) -> Result<(), DbError> {
         let mut tx = self.pool().begin().await.map_err(db_err)?;
         let runs: Vec<(String, i64)> = sqlx::query_as(
             "DELETE FROM log_prune_pending WHERE run_id IN (
-                 SELECT run_id FROM log_prune_pending ORDER BY pruned_at LIMIT $1)
+                 SELECT run_id FROM log_prune_pending WHERE pruned_at < $2
+                 ORDER BY pruned_at LIMIT $1)
              RETURNING run_id, pruned_at",
         )
         .bind(i64::from(limit))
+        .bind(before.0)
         .fetch_all(&mut *tx)
         .await
         .map_err(db_err)?;

@@ -458,7 +458,7 @@ impl RetentionStore for InMemoryDb {
     }
 
     /// No older server writes to this store.
-    async fn adopt_old_log_prunes(&self, _limit: u32) -> Result<(), DbError> {
+    async fn adopt_old_log_prunes(&self, _before: Timestamp, _limit: u32) -> Result<(), DbError> {
         Ok(())
     }
 
