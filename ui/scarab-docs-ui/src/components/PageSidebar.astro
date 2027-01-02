@@ -1,0 +1,113 @@
+---
+// PageSidebar override: "On this page". The theme's list cannot be scrolled, so
+// a long page's last links were out of reach, and it marks "Overview" however
+// far down the reader is. This one scrolls and marks the heading being read.
+const { toc } = Astro.locals.starlightRoute;
+const links = (toc?.items ?? []).flatMap((item) => [item, ...item.children]);
+---
+
+{
+  links.length > 0 && (
+    <on-this-page>
+      <nav aria-labelledby="on-this-page">
+        <p id="on-this-page">{Astro.locals.t('tableOfContents.onThisPage')}</p>
+        <ul>
+          {links.map((link) => (
+            <li class:list={{ sub: link.depth > 2 }}>
+              <a href={`#${link.slug}`}>{link.text}</a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </on-this-page>
+  )
+}
+
+<script>
+  customElements.define(
+    'on-this-page',
+    class extends HTMLElement {
+      connectedCallback() {
+        const places = [...this.querySelectorAll('a')].flatMap((link) => {
+          const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+          return heading ? [{ link, heading }] : [];
+        });
+        let current: HTMLAnchorElement | undefined;
+        let waiting = false;
+        const mark = () => {
+          waiting = false;
+          // The last heading above the top quarter of the window; at the end of
+          // the page, the last one, which may be too low to get there.
+          const line = window.innerHeight / 4;
+          const atEnd = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.body.scrollHeight - 2;
+          const read = atEnd ? places : places.filter((p) => p.heading.getBoundingClientRect().top <= line);
+          const link = (read.at(-1) ?? places[0])?.link;
+          if (!link || link === current) return;
+          current?.removeAttribute('aria-current');
+          link.setAttribute('aria-current', 'true');
+          current = link;
+          // Keep it in view, by moving this list and never the page.
+          const box = this.getBoundingClientRect();
+          const at = link.getBoundingClientRect();
+          if (at.top < box.top + 48 || at.bottom > box.bottom - 48) {
+            this.scrollTop += at.top - box.top - box.height / 2;
+          }
+        };
+        const soon = () => {
+          if (!waiting) requestAnimationFrame(mark);
+          waiting = true;
+        };
+        window.addEventListener('scroll', soon, { passive: true });
+        window.addEventListener('resize', soon);
+        mark();
+      }
+    },
+  );
+</script>
+
+<style>
+  on-this-page {
+    position: sticky;
+    top: calc(var(--header-height) + 1px);
+    display: block;
+    max-height: calc(100vh - var(--header-height) - 1px);
+    padding-block: 1rem 2.5rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  p {
+    margin: 0 0 0.875rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    color: var(--muted-foreground);
+  }
+  ul {
+    display: grid;
+    gap: 0.8125rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    margin: 0;
+    line-height: 1.25rem;
+  }
+  .sub {
+    padding-left: 1rem;
+  }
+  a {
+    display: block;
+    font-size: 0.8rem;
+    line-height: 1.25rem;
+    color: var(--muted-foreground);
+    text-decoration: none;
+  }
+  a:hover,
+  a[aria-current] {
+    color: var(--foreground);
+  }
+  a[aria-current] {
+    font-weight: 500;
+  }
+</style>

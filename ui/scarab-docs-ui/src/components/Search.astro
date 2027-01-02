@@ -124,6 +124,9 @@ import { DOCS_BASE } from '../lib/docs-env.mjs';
         open.setAttribute('aria-keyshortcuts', 'Meta+K');
       }
       open.addEventListener('click', () => this.#open());
+      for (const early of ['pointerenter', 'focus']) {
+        open.addEventListener(early, () => this.#load().catch(() => {}), { once: true });
+      }
       this.querySelector('.close')!.addEventListener('click', () => this.#dialog.close());
       window.addEventListener('keydown', (e) => {
         if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
@@ -179,6 +182,8 @@ import { DOCS_BASE } from '../lib/docs-env.mjs';
       const asked = ++this.#asked;
       const term = this.#input.value.trim();
       if (!term) return this.#say('Type to search the guides, the API and the design records.');
+      // The first search loads the index, which takes a moment on a slow line.
+      if (!this.#options().length) this.#say('Searching…');
       try {
         const pagefind = await this.#load();
         const found = await Promise.all(

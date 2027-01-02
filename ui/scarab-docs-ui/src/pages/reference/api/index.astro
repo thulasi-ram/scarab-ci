@@ -2,6 +2,7 @@
 // The API reference's front page: a card for each group, then every operation.
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import ApiRows from '../../../components/ApiRows.astro';
+import Filter from '../../../components/Filter.astro';
 import { groups, markdown, security } from '../../../lib/api';
 import { iconTile, type IconName } from '../../../lib/icon-tile';
 
@@ -39,18 +40,12 @@ const headings = [
   }}
   headings={headings}
 >
-  <div class="api-index not-content">
+  <div class="api-index not-content" data-filtered>
     <p class="lead">
       The web UI and the CLI use this API. Send an API token as{' '}
       <code>Authorization: Bearer</code>; see <a href="#authentication">Authentication</a>.
     </p>
-    <label class="filter" data-pagefind-ignore>
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"></path>
-      </svg>
-      <input type="search" placeholder={`Filter ${total} operations`} aria-label="Filter the operations" autocomplete="off" />
-    </label>
-    <p class="none" role="status" hidden>No operation matches.</p>
+    <Filter label={`Filter ${total} operations`} none="No operation matches." />
 
     <nav class="cards" aria-label="Groups">
       {
@@ -94,26 +89,6 @@ const headings = [
   </div>
 </StarlightPage>
 
-<script>
-  const root = document.querySelector('.api-index');
-  const input = root?.querySelector('input');
-  input?.addEventListener('input', () => {
-    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
-    let found = 0;
-    for (const group of root!.querySelectorAll<HTMLElement>('[data-group]')) {
-      let inGroup = 0;
-      for (const row of group.querySelectorAll<HTMLElement>('[data-find]')) {
-        row.hidden = !words.every((word) => row.dataset.find!.includes(word));
-        if (!row.hidden) inGroup++;
-      }
-      group.hidden = inGroup === 0;
-      found += inGroup;
-    }
-    root!.classList.toggle('filtered', words.length > 0);
-    root!.querySelector<HTMLElement>('.none')!.hidden = found > 0;
-  });
-</script>
-
 <style is:global>
   body:has(.api-index) [data-slot='docs'] .main {
     max-width: 50rem;
@@ -136,32 +111,6 @@ const headings = [
   .api-index :global(:is(.lead, .prose) a) {
     color: var(--scarab-emerald);
   }
-  .filter {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    margin-bottom: 1.5rem;
-    padding: 0 0.875rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    color: var(--muted-foreground);
-  }
-  .filter:focus-within {
-    border-color: var(--scarab-emerald);
-  }
-  .filter input {
-    flex: 1;
-    min-width: 0;
-    padding: 0.625rem 0;
-    border: 0;
-    outline: 0;
-    background: none;
-    font: 400 0.90625rem/1.4 var(--sl-font);
-    color: var(--foreground);
-  }
-  .filter input::placeholder {
-    color: var(--muted-foreground);
-  }
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
@@ -169,7 +118,7 @@ const headings = [
     padding: 1px;
     background: var(--border);
   }
-  .filtered .cards {
+  [data-filtered='yes'] .cards {
     display: none;
   }
   .cards a {

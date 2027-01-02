@@ -177,6 +177,7 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The docs search is grouped**: guides first, then articles and comparisons, the references and the design records, each under its
   own heading, and it works from the keyboard. The [API reference](https://thulasi-ram.github.io/scarab-ci/reference/api/) lists its
   operations by group with a filter, and each operation's page shows the request and the answer beside the text.
+  The [design records](https://thulasi-ram.github.io/scarab-ci/tech/adr/readme/) have one page too, in place of a list in the sidebar.
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.
