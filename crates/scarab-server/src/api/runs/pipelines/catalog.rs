@@ -221,6 +221,8 @@ fn secret_steps(
     out
 }
 
+/// List the pipelines a person can start at a ref
+///
 /// The manually-dispatchable catalog at a ref. Resolves `ref` to a
 /// concrete commit (echoed back), enumerates every `.scarab/*.{yaml,yml}` at it
 /// (direct children only — `.scarab/lib/**` is excluded, mirroring webhook
@@ -321,6 +323,8 @@ pub(crate) async fn list_pipelines(
     Ok(Json(PipelineCatalogResponse { sha, pipelines }))
 }
 
+/// List a repository's branches and tags
+///
 /// `GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a
 /// searchable ref picker, backed by the repo's `ForgeConnection`.
 /// `q`, when set, is a case-insensitive substring the ref name must contain
@@ -404,6 +408,8 @@ pub(crate) async fn list_refs(
     }))
 }
 
+/// Get a pipeline's launch parameters
+///
 /// The compiled, typed launch-parameter schema for one selected pipeline
 /// — the on-selection describe. Resolves `ref` to a concrete
 /// commit (echoed back), reads the named pipeline there, and **fully compiles**

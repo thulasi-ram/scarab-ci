@@ -291,7 +291,7 @@ async fn remove_copied_secrets(
         ("env" = String, Path, description = "the environment to copy")
     ),
     request_body = DuplicateOrgEnvironmentRequest,
-    summary = "Duplicate an org Environment, its rules, eligibility, overlays, grants and secrets",
+    summary = "Duplicate an org Environment with its rules, grants and secrets",
     responses(
         (status = 201, body = DuplicateOrgEnvironmentResponse),
         (status = 400, description = "invalid name or display name, or an unknown field"),

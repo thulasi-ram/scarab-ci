@@ -45,6 +45,8 @@ pub fn results_token_message(run: &str, step: &str, attempt: &str) -> String {
     format!("{run}:{step}:{attempt}")
 }
 
+/// Store a step's named results (sidecar only)
+///
 /// Ingest a step's named results: the trusted per-Pod egress
 /// sidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped
 /// token, and the control plane persists them to `step_runs.results`. The

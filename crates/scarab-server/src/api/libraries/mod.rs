@@ -778,7 +778,7 @@ pub(crate) fn trust_source_key(source: &str) -> Result<String, ApiError> {
     path = "/v1/orgs/{org}/library-trust",
     params(("org" = String, Path, description = "org")),
     request_body = TrustSourceRequest,
-    summary = "Trust a library source with forge credentials, the build sandbox or the registry credential",
+    summary = "Trust a library source with credentials or the build sandbox",
     responses(
         (status = 200, body = TrustedSourceDto),
         (status = 400, description = "not a library source"),

@@ -435,7 +435,7 @@ pub(crate) fn refuse_unless_browser(caller: &crate::auth::Caller, what: &str) ->
     path = "/v1/orgs/{org}/secrets/match",
     params(("org" = String, Path, description = "org")),
     request_body = SecretMatchRequest,
-    summary = "Check pasted text against the org's current secret values - names only, never values",
+    summary = "Check pasted text against the org's secret values; answers names only",
     responses(
         (status = 200, body = SecretMatchResponse),
         (status = 400, body = SecretMatchRefusal, description = "blank text, or a body that is not `{\"text\": ...}`; a reserved org (plain text)"),

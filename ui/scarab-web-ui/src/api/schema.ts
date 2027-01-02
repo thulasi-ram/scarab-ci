@@ -268,7 +268,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials */
+        /** The issuer, JWKS and CA bundle a cloud needs to trust cloud identities */
         get: operations["cloud_identity_trust"];
         put?: never;
         post?: never;
@@ -286,7 +286,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Registered forge connections, how many repositories each has enabled, and their health
+         * List the forge connections, with their enabled repositories and health
          * @description Read-only, and per Org (git-bug 19b0a45): the caller sees the connections
          *     of the Orgs it administers, and a global admin also sees the unassigned
          *     ones. No credential material is ever returned — only whether the handle
@@ -394,7 +394,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Ask GitHub whether the App a connection mints with reaches the connection's installation
+         * Ask GitHub whether a connection's App reaches its installation
          * @description A live GitHub call, except that an answer younger than a minute for the
          *     same App and installation is returned again. A failed call is `unknown`,
          *     not `not_found`, and its `detail` is a fixed sentence; the error text is
@@ -440,7 +440,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Diff a connection's granted permissions and subscribed events against what Scarab needs
+         * Compare a connection's permissions and events with what Scarab needs
          * @description This exists because both halves of a misconfigured GitHub App fail
          *     *silently*:
          *
@@ -569,7 +569,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Report the repos the forge reaches that are not enabled, and move this org's Projects off connections that do not serve it
+         * Re-sync a connection's repositories
          * @description Enabling a repository is opt-in, so re-sync **creates no Project**. A repo
          *     the forge reports that is not bound is listed in `available`; an admin
          *     enables it from the org's repositories page (`POST
@@ -623,7 +623,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The gates a person rejected and the gates that expired in the Runs the
+         * List the gates that were rejected or expired
+         * @description The gates a person rejected and the gates that expired in the Runs the
          *     caller may read, since `since` (default 7 days ago, at most 30), newest
          *     first: each one's `outcome`, who rejected it, and, when a token or a
          *     plugin installation acted for that person, which (`via`). `total`,
@@ -647,7 +648,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The gates waiting on the caller's approval in the Runs the caller may
+         * List the gates waiting on your approval
+         * @description The gates waiting on the caller's approval in the Runs the caller may
          *     read, newest wait first: `manual` gates, Environment approval gates and
          *     Fork Run approval gates whose current wait the caller may approve, each
          *     with the approvals so far. That takes write in the repository; an
@@ -676,7 +678,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Return the current authenticated principal. In dev (auth disabled) this is
+         * Who am I: the caller's principal
+         * @description Return the current authenticated principal. In dev (auth disabled) this is
          *     the synthetic Owner.
          */
         get: operations["me"];
@@ -1099,7 +1102,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check the moves of a connection's Projects to another connection, for review (admin) */
+        /** Check the moves of a connection's Projects to another connection (admin) */
         post: operations["check_moves"];
         delete?: never;
         options?: never;
@@ -1116,7 +1119,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move several Projects to another connection (admin; one passkey for the named Projects) */
+        /** Move several Projects to another connection (admin; one passkey) */
         post: operations["repair_moves"];
         delete?: never;
         options?: never;
@@ -1214,7 +1217,7 @@ export interface paths {
         put: operations["put_org_environment"];
         post?: never;
         /**
-         * Delete an org Environment, with its overlays, grants, secrets and cloud identities when asked
+         * Delete an org Environment, and what belongs to it when asked
          * @description Refused (409) while any Project holds an overlay or privilege grant in
          *     it (those are never dropped as a side effect), and while
          *     any Project holds a secret in it (git-bug 52964b4): a secret never
@@ -1266,7 +1269,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Duplicate an org Environment, its rules, eligibility, overlays, grants and secrets
+         * Duplicate an org Environment with its rules, grants and secrets
          * @description Not copied, and listed in the answer: Policies that select the old
          *     Environment and not the new one, the Projects whose Pipelines name the
          *     old one (from Run history), the cloud identities defined for it, and
@@ -1472,7 +1475,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the open waits of the gates that name the calling plugin. Only a plugin's `scarab-api` token is accepted; another org's list
+         * List the gates waiting on the calling plugin
+         * @description List the open waits of the gates that name the calling plugin. Only a plugin's `scarab-api` token is accepted; another org's list
          *     is a 404. The query reads current state, so a restarted plugin catches up
          *     with nothing to replay.
          */
@@ -1737,7 +1741,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Trust a library source with forge credentials, the build sandbox or the registry credential */
+        /** Trust a library source with credentials or the build sandbox */
         post: operations["trust_library_source"];
         /** Stop trusting a library source with one grant or all of them */
         delete: operations["untrust_library_source"];
@@ -1892,7 +1896,7 @@ export interface paths {
         };
         /** Whether apps on a person's computer may connect (loopback redirects) */
         get: operations["get_loopback_redirects"];
-        /** Allow or refuse apps on a person's computer (loopback redirects; step-up to allow) */
+        /** Allow or refuse apps on a person's computer (step-up to allow) */
         put: operations["put_loopback_redirects"];
         post?: never;
         delete?: never;
@@ -2679,7 +2683,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check pasted text against the org's current secret values - names only, never values */
+        /** Check pasted text against the org's secret values; answers names only */
         post: operations["org_secret_match"];
         delete?: never;
         options?: never;
@@ -2751,7 +2755,7 @@ export interface paths {
         };
         /** An org's Fork Run approval setting */
         get: operations["get_fork_run_approval"];
-        /** Change an org's Fork Run approval setting (admin; always-ask step-up to loosen it) */
+        /** Change an org's Fork Run approval (admin; step-up to loosen it) */
         put: operations["put_fork_run_approval"];
         post?: never;
         delete?: never;
@@ -2975,7 +2979,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A plugin's framed page: its static files, and its data calls with a frame session's token */
+        /** A plugin's framed page: its static files and its data calls */
         get: operations["plugin_frame"];
         put?: never;
         post?: never;
@@ -2995,7 +2999,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Call a plugin's endpoint at its readable address, with an OAuth token granted for it */
+        /** Call a plugin's endpoint by its readable address, with an OAuth token for it */
         post: operations["addressed_plugin_endpoint"];
         delete?: never;
         options?: never;
@@ -3097,7 +3101,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the registered projects (what the dashboard's
+         * List the registered projects
+         * @description List the registered projects (what the dashboard's
          *     repo cards render). Scoped: global roles see all; otherwise only orgs/
          *     projects the caller's bindings grant Read on.
          */
@@ -3153,7 +3158,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Dispatch a named repo pipeline at a ref. Authorized as a
+         * Start a pipeline of a repository at a ref
+         * @description Dispatch a named repo pipeline at a ref. Authorized as a
          *     write (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline
          *     still hits its Environment's protection rules at admission. Returns the new
          *     run id (mirrors [`create_run`]); creates **no** run on any error.
@@ -3172,7 +3178,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The environments this project may deploy into, with baseline/overlay/effective rules */
+        /** List the environments a project may deploy into, with their rules */
         get: operations["list_environments"];
         put?: never;
         post?: never;
@@ -3209,7 +3215,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The manually-dispatchable catalog at a ref. Resolves `ref` to a
+         * List the pipelines a person can start at a ref
+         * @description The manually-dispatchable catalog at a ref. Resolves `ref` to a
          *     concrete commit (echoed back), enumerates every `.scarab/*.{yaml,yml}` at it
          *     (direct children only — `.scarab/lib/**` is excluded, mirroring webhook
          *     discovery, and so is a file marked `kind: library`), and reports each
@@ -3236,7 +3243,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The recent Runs of each pipeline of a repository, and the pipelines and
+         * List the recent Runs of each pipeline of a repository
+         * @description The recent Runs of each pipeline of a repository, and the pipelines and
          *     refs the caller used last. Read capability on the repository, as for its
          *     list of Runs.
          */
@@ -3257,7 +3265,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The compiled, typed launch-parameter schema for one selected pipeline
+         * Get a pipeline's launch parameters
+         * @description The compiled, typed launch-parameter schema for one selected pipeline
          *     — the on-selection describe. Resolves `ref` to a concrete
          *     commit (echoed back), reads the named pipeline there, and **fully compiles**
          *     it (reusing the shared [`prefetch_libs_and_compile`] — this is where the
@@ -3284,7 +3293,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a
+         * List a repository's branches and tags
+         * @description `GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a
          *     searchable ref picker, backed by the repo's `ForgeConnection`.
          *     `q`, when set, is a case-insensitive substring the ref name must contain
          *     (applied by the adapter, since neither forge's list API takes a search
@@ -3326,7 +3336,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A repo's most recent runs, newest first — the dashboard's per-repo
+         * List a repository's recent runs
+         * @description A repo's most recent runs, newest first — the dashboard's per-repo
          *     history and pass/fail chart source. Scoped to the repo's tenant.
          */
         get: operations["list_repo_runs"];
@@ -3472,7 +3483,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Download one artifact's bytes. Streams through the server (a
+         * Download an artifact
+         * @description Streams through the server (a
          *     presigned-URL fast path can replace this when the store backend supports
          *     signing). Read at the run's tenant; immutable content. The bare name
          *     resolves to the latest SUCCESSFUL version; `?step=&attempt=`
@@ -3497,7 +3509,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Cancel a run: drive its non-terminal steps and the run to
+         * Cancel a run
+         * @description Drive its non-terminal steps and the run to
          *     `Cancelled` durably and enqueue the Pod-teardown intent the driver
          *     executes (SIGTERM + grace via the backend). Idempotent — cancelling a
          *     terminal run is a 409; an unknown run is a 404.
@@ -3517,7 +3530,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Server-Sent-Events tail of the run's append-only event log — the status
+         * Follow a run's events
+         * @description Server-Sent-Events tail of the run's append-only event log — the status
          *     timeline: RunCreated, transitions, attempt start/finish.
          */
         get: operations["get_events"];
@@ -3539,9 +3553,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Approve a `manual` gate. The authenticated principal's
+         * Approve a manual gate
+         * @description The authenticated principal's
          *     approval is recorded on the event log (append-only, idempotent).
-         * @description The body names the wait the approval is of (`attempt`). The step must be
+         *
+         *     The body names the wait the approval is of (`attempt`). The step must be
          *     a waiting `manual` gate (404 no such step, 409 otherwise) and the wait
          *     its open one (409 when a Rerun or a retry closed it): both are checked
          *     before a step-up is asked, and the approval and the release are fenced
@@ -3585,7 +3601,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * **Ask anyway** on a gate that is Skipped by condition: re-arm it without
+         * Ask a person anyway on a gate skipped by its condition
+         * @description **Ask anyway** on a gate that is Skipped by condition: re-arm it without
          *     its `skip_when` for the reach this starts, so it waits for a person, with
          *     its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
          *     not decided for that reach), and the Steps after it come back. Only a
@@ -3645,7 +3662,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Release an **external** gate by presenting its token — the path an
+         * Release an external gate with its token
+         * @description Release an **external** gate by presenting its token — the path an
          *     outside system (a deploy webhook, a change-management tool) uses instead of an
          *     interactive approval. The token, in `x-scarab-gate-token`, is
          *     `sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, "{run}:{step}")>`,
@@ -3657,7 +3675,8 @@ export interface paths {
          *     held (409) when the run's Environment no longer exists or no longer admits
          *     its Project — the same check `approve_gate` makes. The token
          *     proves who is releasing, not that the deploy is still allowed.
-         * @description The body names the wait it answers (`attempt`) and `passed`; a wait no
+         *
+         *     The body names the wait it answers (`attempt`) and `passed`; a wait no
          *     longer open is 409 and changes nothing. `{"passed": false, "reason":
          *     "…", "attempt": "…"}` rejects the gate instead (journalled `by
          *     external:{step}`). A fail is never held — it only stops the deploy — so
@@ -3683,7 +3702,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Server-Sent-Events of step **log bodies**: replays every
+         * Follow the logs of every step of a run
+         * @description Server-Sent-Events of step **log bodies**: replays every
          *     committed chunk of every step and attempt (decompressed from the object
          *     store, indexed by Postgres offsets) in batches of up to 256 KiB, then — while
          *     the run is still going — polls the durable index for new chunks. A terminal
@@ -3724,7 +3744,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Download the file a Run took for its file input `name`. The bytes are
+         * Download the file a Run took for a file input
+         * @description Download the file a Run took for its file input `name`. The bytes are
          *     read from the Run's own copy in the Data Depot (the tree root stored
          *     while the Run was created), never from the upload, and checked against
          *     the SHA-256 and size the Run recorded. Read at the Run's tenant. Always
@@ -3781,7 +3802,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The shared services of a run's **current Take**, name-ordered —
+         * List a run's shared services
+         * @description The shared services of a run's **current Take**, name-ordered —
          *     each with its lifecycle status, for the run detail's Services panel beside the
          *     DAG. A shared service is not a DAG node, so it is never folded into the step
          *     list. Read at the run's tenant. Empty when the pipeline declares no shared
@@ -3804,7 +3826,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * SSE of ONE shared service's log output, the source for the
+         * Follow the logs of a shared service
+         * @description SSE of ONE shared service's log output, the source for the
          *     run detail's Services panel "logs" view. Best-effort, the SAME reliability
          *     class and pipeline as step logs: replays committed chunks then
          *     live-tails while the run is still going. `?take=` reads an older Take's
@@ -3827,7 +3850,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One shared service instance's whole log as a plain-text download, streamed
+         * Download the log of a shared service
+         * @description One shared service instance's whole log as a plain-text download, streamed
          *     chunk by chunk from the object store (no tail, no cut), the counterpart of
          *     the step raw route. `?take=` reads an older Take's instance; absent = the
          *     current Take. Same authz as the SSE route. Read at the run's tenant.
@@ -3851,16 +3875,19 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * **Pin** this run's Workspace Snapshots: keep them past the cold
+         * Keep a run's workspace snapshots past their retention
+         * @description **Pin** this run's Workspace Snapshots: keep them past the cold
          *     tier's retention TTL, so an investigation is not raced by the GC sweeper.
-         * @description The pin acts on the cold tier's **time** bound only. It says nothing about the
+         *
+         *     The pin acts on the cold tier's **time** bound only. It says nothing about the
          *     warm workspace service, which is bounded by space and evicts least-recently-
          *     used by design — a warm miss is slower, never wrong, so there is nothing there
          *     to protect. Idempotent; recorded with who pinned it and when.
          */
         post: operations["pin_run_snapshots"];
         /**
-         * Release the [pin](pin_run_snapshots), returning this run's Workspace Snapshots
+         * Return a run's workspace snapshots to their retention
+         * @description Release the [pin](pin_run_snapshots), returning this run's Workspace Snapshots
          *     to the ordinary retention window. Idempotent.
          */
         delete: operations["unpin_run_snapshots"];
@@ -3877,7 +3904,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * WebSocket: an interactive debug shell into a **running** step's Pod (the
+         * Open a debug shell in a running step's Pod
+         * @description WebSocket: an interactive debug shell into a **running** step's Pod (the
          *     debug surface). Gated behind `Administer` — exec is the most privileged
          *     surface. Only a running step has a live Pod (they are `restartPolicy: Never`
          *     and gone once done), so a terminal/pending step is refused. Bridges the
@@ -3902,7 +3930,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * An attempt's consumption map. Bare = the attempt behind the
+         * What an attempt of a step consumed
+         * @description Bare = the attempt behind the
          *     step's current evidence; `?attempt=` = that attempt. Read at the run's
          *     tenant. Fetched lazily by the step pane's Outputs tab — deliberately NOT
          *     part of the polled run-status DTO.
@@ -3924,7 +3953,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its
+         * Open a debug shell in a fresh Pod of a finished step
+         * @description WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its
          *     image, its output workspace snapshot re-materialized at `/workspace` —
          *     running `sleep` so the operator can shell in and debug. The
          *     live-attach surface needs a still-running step; this one works after the fact.
@@ -3949,7 +3979,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * SSE of ONE step's log bodies, the source for the run detail's
+         * Follow the logs of one step
+         * @description SSE of ONE step's log bodies, the source for the run detail's
          *     per-step fold. Same machinery as the run-wide `/logs`, scoped to the step —
          *     and, with `?attempt=`, to a single attempt so a rerun's earlier (failed)
          *     output can be read in isolation. Replays committed chunks in batches of up
@@ -3976,7 +4007,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One try's whole log as a plain-text download, streamed chunk by chunk from
+         * Download the log of one try of a step
+         * @description One try's whole log as a plain-text download, streamed chunk by chunk from
          *     the object store (no tail, no cut). `?sidecar=` reads that sidecar's log for
          *     the same try. Same authz as the SSE route. Read at the run's tenant.
          */
@@ -4016,7 +4048,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rerun a step and its transitive descendants (smart invalidation) —
+         * Rerun a step and the steps that depend on it
+         * @description Rerun a step and its transitive descendants (smart invalidation) —
          *     **forks a new Take**. The target and every step depending on it are
          *     re-armed and re-run in dependency order; siblings and ancestors are left
          *     as-is. Rejected `409` if the target's dependencies have not all succeeded (it
@@ -4037,7 +4070,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Preview a rerun/retry of a step: the resolved scope, and whether expired
+         * Preview a rerun or retry of a step
+         * @description Preview a rerun/retry of a step: the resolved scope, and whether expired
          *     Workspace Snapshots widened it.
          */
         get: operations["rerun_plan"];
@@ -4057,7 +4091,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A step's named results. The read side of the results-ingest
+         * Get a step's named results
+         * @description The read side of the results-ingest
          *     write path (`POST …/steps/{step}/results`): the Inspector's Results tab,
          *     and the source the Outputs view derives from. Bare = latest evidence;
          *     `?attempt=` = that attempt's immutable copy. Read at the run's
@@ -4066,11 +4101,13 @@ export interface paths {
         get: operations["get_step_results"];
         put?: never;
         /**
-         * Ingest a step's named results: the trusted per-Pod egress
+         * Store a step's named results (sidecar only)
+         * @description Ingest a step's named results: the trusted per-Pod egress
          *     sidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped
          *     token, and the control plane persists them to `step_runs.results`. The
          *     untrusted step never calls this — only the sidecar holds the token.
-         * @description 404 when no token secret is configured; 401 on a bad/missing token; 400
+         *
+         *     404 when no token secret is configured; 401 on a bad/missing token; 400
          *     for an over-large body (the reason recorded on the step) or one that is
          *     not a JSON object; 404 for an unknown step; 409 when the attempt is no
          *     longer the step's running frontier. The write is idempotent on the fence
@@ -4093,7 +4130,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Retry a **Failed** step — another Attempt **in the
+         * Retry a failed step
+         * @description Retry a **Failed** step — another Attempt **in the
          *     current Take** (no fork). Re-arms the target and its dependent cascade;
          *     rejected `409` if the step is not Failed (use rerun instead).
          */
@@ -4112,7 +4150,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List a directory inside a step's output workspace snapshot. The
+         * List a directory of a step's workspace snapshot
+         * @description List a directory inside a step's output workspace snapshot. The
          *     live Pod workspace is gone once the step ends (`restartPolicy: Never`); what
          *     survives is the content-addressed snapshot, walked read-only here. Read at
          *     the run's tenant.
@@ -4134,7 +4173,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Stream one file's bytes from a step's output workspace snapshot.
+         * Read a file of a step's workspace snapshot
+         * @description Stream one file's bytes from a step's output workspace snapshot.
          *     Read at the run's tenant; immutable content.
          */
         get: operations["get_workspace_file"];
@@ -4153,16 +4193,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the secret **names** at a scope — never the values. */
+        /** List the secret names at a scope, never the values */
         get: operations["list_secrets"];
         put?: never;
         /**
-         * Define (or overwrite) a secret at a scope. The value is stored
+         * Create or overwrite a secret at a scope
+         * @description The value is stored
          *     envelope-encrypted and is **never** returned by any endpoint. Administering
          *     secrets requires the Administer capability. A repository's value for an
          *     Environment that the org has its own value of that name for needs it on the
          *     Org.
-         * @description `repo` is matched ignoring ASCII case: a value for `web-api` is
+         *
+         *     `repo` is matched ignoring ASCII case: a value for `web-api` is
          *     `Web-API`'s, a new one is stored as the Project is spelled, and one the
          *     Project already holds under another spelling is overwritten in place. A
          *     `repo` that is no Project of the org is refused (409), since no Run
@@ -4173,7 +4215,8 @@ export interface paths {
          */
         post: operations["put_secret"];
         /**
-         * Delete a secret at a scope. Idempotent. A repository's value that stands in
+         * Delete a secret at a scope
+         * @description Idempotent. A repository's value that stands in
          *     front of the org's own for the Environment needs Administer on the Org.
          */
         delete: operations["delete_secret"];
@@ -4276,7 +4319,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified); closes seven days after the upgrade */
+        /** Forgejo webhooks at the old shared address (HMAC-verified) */
         post: operations["forgejo_webhook"];
         delete?: never;
         options?: never;

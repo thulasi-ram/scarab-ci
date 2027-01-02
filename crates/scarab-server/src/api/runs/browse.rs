@@ -100,7 +100,9 @@ pub struct ArtifactVersionQuery {
     pub attempt: Option<String>,
 }
 
-/// Download one artifact's bytes. Streams through the server (a
+/// Download an artifact
+///
+/// Streams through the server (a
 /// presigned-URL fast path can replace this when the store backend supports
 /// signing). Read at the run's tenant; immutable content. The bare name
 /// resolves to the latest SUCCESSFUL version; `?step=&attempt=`
@@ -187,6 +189,8 @@ fn is_pdf(content_type: &str) -> bool {
         .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/pdf"))
 }
 
+/// Download the file a Run took for a file input
+///
 /// Download the file a Run took for its file input `name`. The bytes are
 /// read from the Run's own copy in the Data Depot (the tree root stored
 /// while the Run was created), never from the upload, and checked against
@@ -408,7 +412,9 @@ pub struct AttemptQuery {
     pub attempt: Option<String>,
 }
 
-/// A step's named results. The read side of the results-ingest
+/// Get a step's named results
+///
+/// The read side of the results-ingest
 /// write path (`POST …/steps/{step}/results`): the Inspector's Results tab,
 /// and the source the Outputs view derives from. Bare = latest evidence;
 /// `?attempt=` = that attempt's immutable copy. Read at the run's
@@ -471,7 +477,9 @@ pub struct ConsumedDto {
     pub consumed: std::collections::BTreeMap<String, String>,
 }
 
-/// An attempt's consumption map. Bare = the attempt behind the
+/// What an attempt of a step consumed
+///
+/// Bare = the attempt behind the
 /// step's current evidence; `?attempt=` = that attempt. Read at the run's
 /// tenant. Fetched lazily by the step pane's Outputs tab — deliberately NOT
 /// part of the polled run-status DTO.
@@ -629,6 +637,8 @@ async fn step_snapshot_root(
     Ok(root.map(scarab_storage::TreeHash))
 }
 
+/// List a directory of a step's workspace snapshot
+///
 /// List a directory inside a step's output workspace snapshot. The
 /// live Pod workspace is gone once the step ends (`restartPolicy: Never`); what
 /// survives is the content-addressed snapshot, walked read-only here. Read at
@@ -716,6 +726,8 @@ pub(crate) async fn list_workspace(
     }))
 }
 
+/// Read a file of a step's workspace snapshot
+///
 /// Stream one file's bytes from a step's output workspace snapshot.
 /// Read at the run's tenant; immutable content.
 #[utoipa::path(

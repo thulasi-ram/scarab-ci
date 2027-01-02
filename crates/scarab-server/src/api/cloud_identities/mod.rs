@@ -963,7 +963,7 @@ pub struct CloudIdentityTrustDto {
 #[utoipa::path(
     get,
     path = "/v1/cloud-identities/trust",
-    summary = "The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials",
+    summary = "The issuer, JWKS and CA bundle a cloud needs to trust cloud identities",
     responses(
         (status = 200, body = CloudIdentityTrustDto),
         (status = 401, description = "not signed in"),

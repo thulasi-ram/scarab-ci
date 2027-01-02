@@ -91,6 +91,8 @@ pub(crate) struct RecentRunsQuery {
     after: Option<String>,
 }
 
+/// List the recent Runs of each pipeline of a repository
+///
 /// The recent Runs of each pipeline of a repository, and the pipelines and
 /// refs the caller used last. Read capability on the repository, as for its
 /// list of Runs.

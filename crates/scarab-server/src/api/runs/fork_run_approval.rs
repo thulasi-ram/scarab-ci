@@ -166,7 +166,7 @@ pub(crate) async fn get_fork_run_approval(
     path = "/v1/orgs/{org}/security/fork-run-approval",
     params(("org" = String, Path, description = "org")),
     request_body = ForkRunApprovalUpdate,
-    summary = "Change an org's Fork Run approval setting (admin; always-ask step-up to loosen it)",
+    summary = "Change an org's Fork Run approval (admin; step-up to loosen it)",
     responses(
         (status = 200, body = ForkRunApprovalDto),
         (status = 400, description = "a body that is not `{\"setting\": \"off\" | \"agent_started\" | \"all\"}`, or a reserved org (plain text)"),
