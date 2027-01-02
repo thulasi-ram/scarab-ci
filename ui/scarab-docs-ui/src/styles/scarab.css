@@ -180,6 +180,40 @@ body:has(.hero) .sl-markdown-content {
   background: var(--scarab-emerald);
 }
 
+/* Links that leave the docs pages say so. The Chronicle has a layout without
+ * this sidebar: an arrow at the right-hand edge. The demo is another site in a
+ * new tab: the usual up-and-right arrow. */
+.sidebar-entries .entry-link[href$='/articles/'] .entry-link-inner { width: 100%; }
+.links-docs a[href$='/articles/'] { display: flex; align-items: center; }
+.sidebar-entries .entry-link[href$='/articles/'] .entry-link-inner::after,
+.links-docs a[href$='/articles/']::after,
+.nav-bar a[target='_blank']::after,
+.links-nav a[target='_blank']::after {
+  content: '';
+  flex: none;
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.875rem;
+  background: currentColor;
+  mask: var(--link-arrow) center / contain no-repeat;
+}
+.sidebar-entries .entry-link[href$='/articles/'] .entry-link-inner::after,
+.links-docs a[href$='/articles/']::after {
+  --link-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14m-7-7 7 7-7 7'/%3E%3C/svg%3E");
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.sidebar-entries .entry-link[href$='/articles/']:hover .entry-link-inner::after { transform: translateX(3px); }
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-entries .entry-link[href$='/articles/'] .entry-link-inner::after { transition: none; }
+}
+.nav-bar a[target='_blank']::after,
+.links-nav a[target='_blank']::after {
+  --link-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17 17 7M8 7h9v9'/%3E%3C/svg%3E");
+  margin-left: 0.25rem;
+  vertical-align: -0.1em;
+}
+
 /* Lucode keeps the previous and next links on one line, so two long titles made
  * the page wider than a phone. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }
