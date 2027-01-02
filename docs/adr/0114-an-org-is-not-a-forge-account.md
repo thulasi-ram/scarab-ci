@@ -7,8 +7,8 @@
   0111 (how access ends), 0112 (the starter does not approve), 0113 (early deletion)
 - **Changes:** the rule that an Org's name is the forge owner of its repositories (CONTEXT.md, *Org*; git-bug 19b0a45)
 - **Confirmed by the owner:**
-  - a Run belongs to one Org. The first release enables a repository in one Org at a time; sharing one comes later, with a pipeline directory
-    for each Project;
+  - a Run belongs to one Org. Several Orgs can enable one repository, each with its own Project, from the first release on;
+  - Scarab is beta: the upgrade stops the old server first, and the notes say so. Nothing is built for an older server beside a new one;
   - the first use of an account needs an install-wide owner, even when the account owns the Org's GitHub App, and an owner can take the
     approval back, which stops work at once (section 2);
   - a move carries no secrets and no roles. Runs made before it stay in the old Org, and the Project starts afresh in the new one (section 7)
@@ -104,18 +104,15 @@ what that installation covers.
 A search for `.owner` is no proof that none is left. The test fixtures will bind every repository to an Org with another name than its
 owner, so the existing suite fails wherever the two are mixed up.
 
-### 4. Release 1: a repository is enabled in one Org at a time
+### 4. Several Orgs can enable one repository
 
-The second Org gets a 409. It names the other Org to somebody who may read it: "`acme/repo4` is already enabled in `acme-tech`". Anybody else
-reads "in another Org; ask an owner of this install". In the example,
-`repo4` lives in `acme-tech`, and the business people who need its Runs get a role on that one Project.
+Each Org has its own Project of the repository, with its own Runs, secrets, roles, schedules and numbers. In the example, a push to `repo4`
+reaches Scarab twice, once from each App, and each delivery starts the Runs of its own Org. The store keys a Project by (Org, project), and
+the rule of one row for each repository goes.
 
-The store keys a Project by (Org, project) from this release on. The unique (owner, name) index stays beside it and is what
-refuses the second Org.
+Somebody who only needs to read or start the Runs of `acme-tech/repo4` needs no second Project. A role on that one is enough.
 
-### 5. A later release: a repository in several Orgs
-
-Built when somebody needs it. Each Org has its own Project of the repository, with its own Runs, secrets, roles, schedules and numbers.
+### 5. What a shared repository runs
 
 **Each Project has a pipeline directory.** The default is `.scarab/`. Any other is one directory under it, such as `.scarab/biz/`, so the
 rules that protect `.scarab/` cover it. `lib` is refused, because `.scarab/lib/` holds reusable files. Discovery does not descend, so a
@@ -130,10 +127,11 @@ Org reads is allowed, with a warning, because one push then does everything twic
 | `publish`, with no Environment | publishes | publishes again |
 | `deploy` to `prod` | deploys | refused when `acme-biz` has no `prod`, and the commit gets a failed status |
 
-**Status names.** GitHub keeps one status for each name on a commit, whichever App posted it. The Project that had the repository
-first keeps `scarab/<pipeline>`. Any other posts `scarab@<org>/<pipeline>`. Every name today is `scarab` or starts with `scarab/`, so no
-pipeline name can produce the second form. The short name does not move by itself when the first Project is disabled; an
-install-wide owner moves it.
+**Status names.** GitHub keeps one status for each name on a commit, whichever App posted it. One Project of a repository has the short name,
+`scarab/<pipeline>`: the first one enabled, or one enabled while no other is active. Any other posts `scarab@<org>/<pipeline>`. Every
+name today is `scarab` or starts with `scarab/`, so no pipeline name can produce the second form. When the
+Project with the short name is disabled, one that is already active keeps its long name, because branch protection may wait for either.
+An install-wide owner can move the short name.
 
 **Who cannot share.** A GitHub connection that uses a token, and a Forgejo repository still on the old shared webhook. Their deliveries do not
 say which connection they are for.
@@ -168,7 +166,9 @@ trust rules. Only the repositories that change teams move. This is what the docs
 who was goes on reading the business team's old Runs.
 
 **A move is Disable in one Org and Enable in the other.** An admin of `acme` disables `repo5`, which archives the Project (section 9). An
-admin of `acme-biz` enables it, which makes a new one. Both Orgs have agreed, each in its own log, and no command with access to the database is needed.
+admin of `acme-biz` enables it, which makes a new one. Each step is in its own Org's log, and no command with access to the database is needed.
+Disabling first gives the new Project `.scarab/` and the short status name. Enabling first leaves no gap, and then a push runs in both
+Orgs, or the new Project needs a directory of its own.
 
 | | What happens |
 |---|---|
@@ -183,10 +183,9 @@ admin of `acme-biz` enables it, which makes a new one. Both Orgs have agreed, ea
 The Enable form lists the names of what the old Project had, to a person who administers both Orgs, so they know what to set. Carrying
 secrets or roles over is left for later.
 
-**Runs that are not finished.** `acme-biz` cannot enable the repository while a Run of the old Project has not ended. A Run that has ended can still
-owe the forge something: a token to revoke, or a status to post. Both need the old Org's App, so an archived Project remembers its
-connection and may use it for that and nothing else. When the connection is gone too, the tokens run out by themselves and the
-status stays as it was.
+**Runs that are not finished.** Disable asks whether to cancel them or let them end. They go on with the old Org's App. A Run that has
+ended can still owe the forge something: a token to revoke, or a status to post. So an archived Project remembers its connection, and uses it
+for the Runs it has and for nothing new. When the connection is gone too, the tokens run out by themselves and the status stays as it was.
 
 **Cloud trust rules** change in three steps: accept both Orgs, move, then drop the old one. Changing the rule first would fail the last Runs.
 
@@ -204,7 +203,7 @@ A Project has no record of its own today. It is the name (Org, repository name),
 the repository. Enabling a repository of that name later brings back the old secrets, roles, Runs and Run numbers, even when it is a
 different repository on the forge.
 
-Release 1 adds a `projects` table: an id Scarab makes, the Org, the name, the forge host and the forge's id of the repository, and a state,
+We add a `projects` table: an id Scarab makes, the Org, the name, the forge host and the forge's id of the repository, and a state,
 `active` or `archived`. Disable archives the Project and deletes nothing. The other tables keep their key
 (Org, name), so this is one new table and not a migration of all of them.
 
@@ -225,17 +224,17 @@ other. Hiding archived Projects from lists, and deleting one, are left for later
 |---|---|---|
 | Before the first move | active, Runs #1 to #412 | |
 | Moved to `acme-biz` | archived | active, a new id, Runs #1 to #30 |
-| `acme` presses Enable | refused: a repository is enabled in one Org at a time | goes on |
-| `acme-biz` disables it | archived | archived, its 30 Runs stay |
-| `acme` enables it | active, the same id as before, next Run #413 | archived |
-| `acme-biz` gets it again later | archived | active, its own old id, next Run #31 |
+| `acme` enables it again | active, the same id as before, next Run #413 | goes on, Run #31 and later |
+| `acme-biz` disables it | goes on | archived, its Runs stay |
+| `acme-biz` enables it again later | goes on | active, its own old id, and its numbers go on |
 
-- `acme` cannot take the repository while `acme-biz` has it. An admin of `acme-biz` disables it, or an install-wide owner does.
+- `acme` needs no permission from `acme-biz`, and does not take the repository from it: both have it until one disables it. The form says that
+  another Org has it, and asks for a directory when that Org reads the one `acme` had.
 - The Enable form lists the secrets, roles, overlays, grants and cloud identities the old Project had, with the date each was last changed and
   nothing ticked. What the admin ticks is on again when the Project becomes active, so no Run starts in between without it. The rest stays off.
 - Schedules are read from the repository as it is now. A slot that passed while the Project was archived is not made up for.
-- The Project's page says that it was archived from one date to another. It says which Org had the repository only to somebody who may read
-  that Org.
+- The Project's page says that it was archived from one date to another.
+- A page or form names the other Org only to somebody who may read it. Anybody else reads "another Org".
 - Each Org keeps one Project for a repository, however often it moves.
 
 ## Boundary cases
@@ -261,7 +260,7 @@ other. Hiding archived Projects from lists, and deleting one, are left for later
 | Case | Today | Decision |
 |---|---|---|
 | **Re-sync in `acme` reaches `acme/repo5`, enabled in `acme-biz`** | it is moved to `acme`: a connection whose Org is not the owner counts as a mistake to repair | "serves the repository" means the account matches. A repository leaves an Org only by Disable |
-| `acme-biz` enables `repo1` before the tech team does | | it gets it, if its installation covers it. An install-wide owner sees it on the page of section 8 and can disable it |
+| `acme-biz` enables `repo1`, a tech repository | | it can, if its installation covers it, and the tech team's Project is not touched. Every Org that has the repository gets an event. An install-wide owner sees it on the page of section 8 and can disable it |
 | One App is uninstalled, the other stays | | only that Org's Project is unreachable. The other goes on |
 | One of two deliveries is late or lost | the head check is keyed by owner and name | keyed by Project, so one Org's delivery never makes the other's look old |
 | A redelivery | recorded for each registered App | the same |
@@ -285,22 +284,25 @@ other. Hiding archived Projects from lists, and deleting one, are left for later
 | A secret is rotated in `acme-biz` and the old value is still in the archived Project | the old one is off, and an admin of `acme` can delete it. The list of an Org's secrets shows archived Projects |
 | A Run of a Project with no binding | reading it, its logs, its retention and the early deletion of its files must work. Nothing in the read routes asks for the binding today; section 7 rests on it, so it gets a test |
 | A push lands between Disable and Enable | starts nothing in either Org |
+| The Project with the short status name is disabled, and branch protection requires that name | merges wait until an owner moves the name or the rule changes. The Disable dialog says so |
 
 ### Upgrade and rollback
 
+The upgrade stops every old server, then starts the new one. The notes give the steps in order, so a person or an agent can follow them.
+
 | Case | Decision |
 |---|---|
-| **An older server beside a new one** takes the owner as the Org, and its re-sync would move the repository back. Scarab keeps no record of which versions are running | The database refuses: a trigger on the bindings rejects a change of Org unless the transaction sets a flag that only the new code sets, as migration 0197 does for Runs. An older server's re-sync then fails in its log and moves nothing, also one that was paused. Release 1's notes still say to make the second Org after every server is updated, because an older one starts no Runs for it |
-| Rollback from release 1 | the revert script refuses while an Org uses an account of another name |
-| Dropping the unique (owner, name) index for sharing | an older server upserts on that index and reads one row by owner and name, so it could start a Run in the wrong Org. Release 1 must use neither. Sharing ships in a later release than release 1, and its notes forbid skipping it |
-| An install where every Org has its account's name | one schema change, and nothing to do |
+| **An old server is left running** | it takes the owner as the Org, and with two rows for one repository it could start a Run in the wrong Org. The migration gives the table of bindings a new name, so each of its lookups fails and it starts nothing |
+| Rollback | the revert script refuses while an Org uses an account of another name, or a repository is enabled in two Orgs. Disable those first |
+| An install where every Org has its account's name | the migration runs at the first start, and nothing else changes |
 
 ## Order of work
 
 1. The member check of the first boundary case, with its test. It is a small change and stands alone.
 2. `ProjectRef` through launch, and the fixtures with two names. No behaviour changes.
-3. Accounts, approvals, the `projects` table, the new bind rule and the owner's page. This is release 1.
-4. Sharing, when it is asked for.
+3. Accounts, approvals, the `projects` table, the new bind rule, pipeline directories, status names and the owner's page.
+
+Steps 2 and 3 ship in one release.
 
 Code starts after PRs 451 and 452 are in `main`: they change `webhooks.rs` and `launch/given/files.rs`.
 
@@ -310,8 +312,9 @@ Code starts after PRs 451 and 452 are in `main`: they change `webhooks.rs` and `
 - An Org keeps its name when the account is renamed.
 - A second Org on an account needs a GitHub App of its own, which somebody has to register and look after.
 - Nothing tells an Org admin that another Org has approved access to the same account except the event in the log. Install-wide owners see it.
-- A mistake in step 2 gives a Run another Org's secrets. That is why it is a type, and why it ships with no new behaviour.
-- CONTEXT.md (*Org*, *Project*), the install guide and the page on GitHub Apps change when release 1 is built.
+- A mistake in step 2 gives a Run another Org's secrets. That is why it is a type, and why it is reviewed on its own before step 3.
+- CONTEXT.md (*Org*, *Project*), the install guide and the page on GitHub Apps change when this is built.
+- The upgrade has downtime: deliveries that arrive while no server runs have to be redelivered from the forge.
 
 ## Alternatives considered
 
@@ -324,8 +327,8 @@ Code starts after PRs 451 and 452 are in `main`: they change `webhooks.rs` and `
   plugins would still belong to one set of admins. ADR 0098 also decided that groups give no roles.
 - **An Org with a random id, and a name that can change.** It makes renaming safe. Roles, secrets, URLs, cloud tokens and Depot marks all hold the
   name today, so it is a migration of everything for a rename nobody has asked for. This ADR does not stand in its way.
-- **A repository can never be shared.** Simpler for good. Two teams on one repository would then share secrets and approvals. We keep it as
-  the rule of release 1 only.
+- **A repository is enabled in one Org at a time, for good or for the first release.** Simpler, and an old server could run beside a new one.
+  Two teams on one repository would share secrets and approvals until the next release, to protect installs that a beta does not have to protect.
 - **Every Org runs every pipeline of a shared repository.** No setting. Every push publishes and deploys twice.
 - **`org:` in the pipeline file.** The file says where it belongs. It puts Scarab's Org names in the repository, and whoever can push picks the Org.
 - **One Project shown in two Orgs.** One set of Runs. Two sets of admins would then own one set of secrets, and there is no answer to whose
