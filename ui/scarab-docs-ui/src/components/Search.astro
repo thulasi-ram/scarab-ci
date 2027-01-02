@@ -1,0 +1,496 @@
+---
+// The docs search: results under a heading for each kind of page, guides first.
+// Pagefind has one ranking for the whole site, and short pages whose title holds
+// the word come first in it, so this searches each kind on its own.
+// src/middleware.ts gives a page its kind and its section, which picks its tile.
+import { DOCS_BASE } from '../lib/docs-env.mjs';
+---
+
+<docs-search data-base={DOCS_BASE}>
+  <button type="button" class="open" aria-keyshortcuts="Control+K">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"></path></svg>
+    <span>Search</span>
+    <kbd>Ctrl K</kbd>
+  </button>
+  <dialog aria-label="Search the docs">
+    <div class="bar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"></path></svg>
+      <input
+        type="text"
+        role="combobox"
+        aria-expanded="false"
+        aria-controls="search-results"
+        aria-autocomplete="list"
+        aria-label="Search the docs"
+        placeholder="Search the docs"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        enterkeyhint="go"
+      />
+      <button type="button" class="close" aria-label="Close the search">esc</button>
+    </div>
+    <div class="results" id="search-results" role="listbox" aria-label="Results"></div>
+    <div class="foot">
+      <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> open</span>
+      <span class="status" role="status"></span>
+    </div>
+  </dialog>
+</docs-search>
+
+<script>
+  interface Page {
+    url: string;
+    excerpt: string;
+    meta: Record<string, string | undefined>;
+    sub_results: { title: string; url: string; excerpt: string }[];
+  }
+  interface Hit {
+    data(): Promise<Page>;
+  }
+  interface Pagefind {
+    options(options: { excerptLength: number }): Promise<void>;
+    init(): Promise<void>;
+    search(term: string, options: { filters: Record<string, string> }): Promise<{ results: Hit[] }>;
+  }
+
+  // `tier` is the page's kind in src/middleware.ts; `first` is how many show at first.
+  const KINDS = [
+    { tier: '1', title: 'Guides', first: 5 },
+    { tier: '2', title: 'Chronicle and Compare', first: 2 },
+    { tier: '3', title: 'References', first: 4 },
+    { tier: '4', title: 'Design records', first: 3 },
+  ];
+  const MORE = 10;
+
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+
+  /** One result. An excerpt is HTML from our own pages, escaped by Pagefind. */
+  function row(page: Page, tier: string, term: string) {
+    const { title = '', section = '', method, path } = page.meta;
+    const link = el('a');
+    link.href = page.url;
+    link.setAttribute('role', 'option');
+    const text = el('div', 'text');
+    const name = el('b', '', title);
+    text.append(name);
+    link.append(text);
+
+    const record = /^(?:ADR[- ]?)?(\d{4})\W+(.+)$/.exec(title);
+    if (method && path) {
+      link.prepend(el('span', `api-method ${method}`, method));
+      text.append(el('p', 'path', path));
+      return link;
+    }
+    if (tier === '4') {
+      link.prepend(el('span', 'number', record?.[1] ?? ''));
+      if (record) name.textContent = record[2]!;
+      return link;
+    }
+    const tile = el('span', 'search-tile');
+    tile.dataset.section = section;
+    link.prepend(tile);
+    // The part of the page that matches, unless the page's title does.
+    const part = page.sub_results[0];
+    const inTitle = term.toLowerCase().split(/\s+/).every((word) => title.toLowerCase().includes(word));
+    if (!inTitle && part && part.title !== title) {
+      link.href = part.url;
+      name.append(el('span', 'part', part.title));
+    }
+    const excerpt = el('p');
+    excerpt.innerHTML = (link.href.includes('#') && part?.excerpt) || page.excerpt;
+    text.append(excerpt);
+    return link;
+  }
+
+  class DocsSearch extends HTMLElement {
+    #input = this.querySelector('input')!;
+    #list = this.querySelector<HTMLElement>('.results')!;
+    #status = this.querySelector<HTMLElement>('.status')!;
+    #dialog = this.querySelector('dialog')!;
+    #pagefind?: Promise<Pagefind>;
+    #asked = 0;
+    #timer = 0;
+
+    connectedCallback() {
+      const open = this.querySelector<HTMLButtonElement>('.open')!;
+      if (/Mac|iPhone|iPad/.test(navigator.platform)) {
+        open.querySelector('kbd')!.textContent = '⌘ K';
+        open.setAttribute('aria-keyshortcuts', 'Meta+K');
+      }
+      open.addEventListener('click', () => this.#open());
+      for (const early of ['pointerenter', 'focus']) {
+        open.addEventListener(early, () => this.#load().catch(() => {}), { once: true });
+      }
+      this.querySelector('.close')!.addEventListener('click', () => this.#dialog.close());
+      window.addEventListener('keydown', (e) => {
+        if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
+        e.preventDefault();
+        if (this.#dialog.open) this.#dialog.close();
+        else this.#open();
+      });
+      this.#dialog.addEventListener('click', (e) => {
+        // The backdrop, or a link, which may lead to a part of this page.
+        if (e.target === this.#dialog || (e.target as Element).closest('a')) this.#dialog.close();
+      });
+      this.#dialog.addEventListener('close', () => document.documentElement.classList.remove('searching'));
+      this.#input.addEventListener('input', () => {
+        window.clearTimeout(this.#timer);
+        this.#timer = window.setTimeout(() => this.#search(), 120);
+      });
+      this.#input.addEventListener('keydown', (e) => this.#key(e));
+      this.#list.addEventListener('mousemove', (e) => {
+        const option = (e.target as Element).closest<HTMLElement>('[role=option]');
+        if (option) this.#select(option);
+      });
+      this.#say('Type to search the guides, the API and the design records.');
+    }
+
+    #open() {
+      this.#dialog.showModal();
+      document.documentElement.classList.add('searching');
+      this.#input.select();
+      this.#load().catch(() => {});
+    }
+
+    #load() {
+      this.#pagefind ??= (async () => {
+        // Written by the build, so it is not there in `astro dev`.
+        const url = `${this.dataset.base}pagefind/pagefind.js`;
+        const pagefind: Pagefind = await import(/* @vite-ignore */ url);
+        await pagefind.options({ excerptLength: 16 });
+        await pagefind.init();
+        return pagefind;
+      })();
+      this.#pagefind.catch(() => (this.#pagefind = undefined));
+      return this.#pagefind;
+    }
+
+    /** A message in place of results. */
+    #say(message: string) {
+      this.#list.replaceChildren(el('p', 'message', message));
+      this.#status.textContent = '';
+      this.#select();
+    }
+
+    async #search() {
+      const asked = ++this.#asked;
+      const term = this.#input.value.trim();
+      if (!term) return this.#say('Type to search the guides, the API and the design records.');
+      // The first search loads the index, which takes a moment on a slow line.
+      if (!this.#options().length) this.#say('Searching…');
+      try {
+        const pagefind = await this.#load();
+        const found = await Promise.all(
+          KINDS.map(async (kind) => {
+            const { results } = await pagefind.search(term, { filters: { tier: kind.tier } });
+            const pages = await Promise.all(results.slice(0, kind.first).map((hit) => hit.data()));
+            return { ...kind, results, pages };
+          }),
+        );
+        // A later search has started.
+        if (asked !== this.#asked) return;
+        const groups = found.filter((kind) => kind.results.length);
+        if (!groups.length) return this.#say(`Nothing found for “${term}”.`);
+        this.#list.replaceChildren(
+          ...groups.map(({ tier, title, results, pages }) => {
+            const group = el('div', 'group');
+            group.setAttribute('role', 'group');
+            const heading = el('h2', '', title);
+            heading.id = `search-${tier}`;
+            heading.append(el('span', '', String(results.length)));
+            group.setAttribute('aria-labelledby', heading.id);
+            group.append(heading, ...pages.map((page) => row(page, tier, term)));
+            this.#more(group, results.slice(pages.length), tier, term);
+            return group;
+          }),
+        );
+        const total = groups.reduce((n, kind) => n + kind.results.length, 0);
+        this.#status.textContent = total === 1 ? '1 result' : `${total} results`;
+        this.#list.scrollTop = 0;
+        this.#select(this.#options()[0]);
+      } catch {
+        if (asked === this.#asked) this.#say('The search did not load. Close it and try again.');
+      }
+    }
+
+    /** The last row of a group that has more results: it adds the next ones. */
+    #more(group: HTMLElement, rest: Hit[], tier: string, term: string) {
+      if (!rest.length) return;
+      const more = el('div', 'more', `Show ${Math.min(MORE, rest.length)} more`);
+      more.setAttribute('role', 'option');
+      more.addEventListener(
+        'click',
+        async () => {
+          const rows = (await Promise.all(rest.slice(0, MORE).map((hit) => hit.data()))).map((page) =>
+            row(page, tier, term),
+          );
+          more.replaceWith(...rows);
+          this.#more(group, rest.slice(MORE), tier, term);
+          this.#options();
+          this.#select(rows[0]);
+        },
+        { once: true },
+      );
+      group.append(more);
+    }
+
+    /** The rows, each with an id for `aria-activedescendant`. */
+    #options() {
+      const options = [...this.#list.querySelectorAll<HTMLElement>('[role=option]')];
+      options.forEach((option, i) => (option.id = `search-option-${i}`));
+      return options;
+    }
+
+    #select(option?: HTMLElement) {
+      this.#list.querySelector('[aria-selected=true]')?.removeAttribute('aria-selected');
+      option?.setAttribute('aria-selected', 'true');
+      this.#input.setAttribute('aria-expanded', String(!!option));
+      if (option) this.#input.setAttribute('aria-activedescendant', option.id);
+      else this.#input.removeAttribute('aria-activedescendant');
+    }
+
+    #key(e: KeyboardEvent) {
+      if (e.isComposing) return;
+      const options = this.#options();
+      const at = options.findIndex((option) => option.ariaSelected === 'true');
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        options[at]?.click();
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && options.length) {
+        e.preventDefault();
+        const next = options[(at + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]!;
+        this.#select(next);
+        next.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+  customElements.define('docs-search', DocsSearch);
+</script>
+
+<style is:global>
+  html.searching {
+    overflow: hidden;
+  }
+  docs-search {
+    flex: 1;
+    font-family: var(--sl-font);
+  }
+  docs-search svg {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+  }
+  docs-search button {
+    font: inherit;
+    background: none;
+    cursor: pointer;
+  }
+  docs-search kbd,
+  docs-search .close {
+    padding: 0 0.35rem;
+    border: 1px solid var(--border);
+    border-radius: 0.25rem;
+    font: 500 0.6875rem/1.125rem var(--sl-font-mono);
+    color: var(--muted-foreground);
+  }
+  docs-search .open {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    height: 2rem;
+    padding: 0 0.4rem 0 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+  docs-search .open:hover {
+    border-color: color-mix(in oklab, var(--foreground) 30%, transparent);
+    color: var(--foreground);
+  }
+  docs-search .open span {
+    flex: 1;
+    text-align: left;
+  }
+  docs-search dialog {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    background: var(--background);
+    color: var(--foreground);
+  }
+  docs-search dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  docs-search dialog::backdrop {
+    background: color-mix(in oklab, var(--background) 70%, transparent);
+    backdrop-filter: blur(3px);
+  }
+  docs-search .bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0 1.125rem;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground);
+  }
+  docs-search input {
+    flex: 1;
+    min-width: 0;
+    padding: 1rem 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    font: 400 1rem/1.5 var(--sl-font);
+    color: var(--foreground);
+  }
+  docs-search input::placeholder {
+    color: var(--muted-foreground);
+  }
+  docs-search .results {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.25rem 0.5rem 0.5rem;
+  }
+  docs-search .message {
+    margin: 0;
+    padding: 1.5rem 0.75rem;
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+  docs-search h2 {
+    display: flex;
+    justify-content: space-between;
+    margin: 0.75rem 0.75rem 0.25rem;
+    font: 600 0.78125rem/1.5 var(--scarab-display), sans-serif;
+    color: var(--muted-foreground);
+  }
+  docs-search h2 span {
+    font: 400 0.75rem/1.5 var(--sl-font-mono);
+  }
+  docs-search [role='option'] {
+    display: grid;
+    grid-template-columns: 2.625rem minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.45rem 0.75rem;
+    border-radius: var(--radius);
+    color: inherit;
+    text-decoration: none;
+    scroll-margin-block: 2.5rem;
+    cursor: pointer;
+  }
+  docs-search [aria-selected='true'] {
+    background: color-mix(in oklab, var(--scarab-emerald) 10%, transparent);
+  }
+  docs-search b {
+    font-size: 0.90625rem;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  docs-search .part {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  docs-search .part::before {
+    content: '›';
+    margin-inline: 0.4rem;
+  }
+  docs-search .text p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    overflow: hidden;
+    margin: 0.1rem 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    color: var(--muted-foreground);
+  }
+  docs-search .text .path {
+    font: 400 0.75rem/1.5 var(--sl-font-mono);
+  }
+  docs-search mark {
+    background: none;
+    font-weight: 600;
+    color: var(--scarab-emerald);
+  }
+  docs-search .search-tile {
+    justify-self: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    background-size: cover;
+  }
+  docs-search .number {
+    justify-self: center;
+    font: 500 0.75rem var(--sl-font-mono);
+    color: var(--muted-foreground);
+  }
+  docs-search .more {
+    display: block;
+    padding-left: 4.125rem;
+    font-size: 0.8125rem;
+    color: var(--scarab-emerald);
+  }
+  docs-search .foot {
+    display: flex;
+    justify-content: space-between;
+    min-height: 2.5rem;
+    align-items: center;
+    padding: 0 1.125rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.78125rem;
+    color: var(--muted-foreground);
+  }
+  docs-search .keys kbd {
+    margin-right: 0.2rem;
+  }
+  docs-search .keys kbd:last-of-type {
+    margin-left: 0.75rem;
+  }
+  @media (max-width: 767px) {
+    docs-search .open kbd,
+    docs-search .keys {
+      display: none;
+    }
+  }
+  @media (min-width: 768px) {
+    docs-search {
+      flex: none;
+      width: 12rem;
+    }
+    docs-search dialog {
+      width: 40rem;
+      height: auto;
+      max-height: calc(100dvh - 8rem);
+      margin: 4rem auto auto;
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      box-shadow: 0 18px 50px -18px rgb(0 0 0 / 0.3);
+    }
+  }
+  @media (min-width: 1024px) {
+    docs-search {
+      width: 16rem;
+    }
+  }
+</style>

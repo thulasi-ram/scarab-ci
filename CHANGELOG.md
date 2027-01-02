@@ -156,6 +156,10 @@ release.yml uses that version's section as the GitHub Release text. See
     `code` first.
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
+- **A `sha-<commit>` image tag names only a signed image.** The tag was set before the image was scanned and signed, so for some minutes, or for
+  good when the scan stopped a release, it named an image without a signature. Until then the image is now tagged `candidate-<commit>`, which
+  nothing deploys.
+  [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
 ### Bug Fixes
 
@@ -184,8 +188,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The chronicle**: how Scarab got to be the way it is, in order. Nine articles, on files between Pods, the cache rule, the
   deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, four bugs a model checker found, how to model
   check a race, CI server restarts and CI for Forgejo on Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
-- **The docs search puts the guides first**, then articles and comparisons, the references and the design records, and each result
-  names its section. The pages of the [API reference](https://thulasi-ram.github.io/scarab-ci/reference/api/) have short titles.
+- **The docs search is grouped**: guides first, then articles and comparisons, the references and the design records, each under its
+  own heading, and it works from the keyboard. The [API reference](https://thulasi-ram.github.io/scarab-ci/reference/api/) lists its
+  operations by group with a filter, and each operation's page shows the request and the answer beside the text.
+  The [design records](https://thulasi-ram.github.io/scarab-ci/tech/adr/readme/) have one page too, in place of a list in the sidebar.
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.

@@ -59,10 +59,10 @@ const sections = [
   },
 ] as const;
 
-// A link to a page that is gone fails the build. The API reference is
-// generated, so it is not in the collection.
+// A link to a page that is gone fails the build. The API reference and the list
+// of records are not in the collection.
 for (const [, slug] of sections.flatMap((s) => [...s.links])) {
-  if (slug !== 'reference/api' && !(await getEntry('docs', slug))) {
+  if (!['reference/api', 'tech/adr/readme'].includes(slug) && !(await getEntry('docs', slug))) {
     throw new Error(`DocsMenu: no page "${slug}"`);
   }
 }

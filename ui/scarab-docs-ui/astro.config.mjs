@@ -1,24 +1,37 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
-import starlightOpenAPI from 'starlight-openapi';
+import { readFileSync } from 'node:fs';
 import lucode from 'lucode-starlight';
 import { baseLinks } from './scripts/base-links.mjs';
-import { searchOrder } from './src/lib/search-order.mjs';
 import { BETA, DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from './src/lib/docs-env.mjs';
 
 // Scarab documentation site — ADR-0040.
 // - Operator-primary IA, published honestly (stubs are explicit).
 // - Sources the API reference from the repo's canonical ../../openapi.json in
-//   place (starlight-openapi, build time). ADRs + CONTEXT.md are synced from
+//   place (src/lib/api.ts, build time). ADRs + CONTEXT.md are synced from
 //   ../../docs by scripts/sync-content.mjs (a gitignored prebuild step — the
 //   canonical source stays in docs/; nothing is committed twice).
 // - GitHub Pages project subpath: base '/scarab-ci/' — or, for a release line's
 //   own copy, '/scarab-ci/vX.Y/', and for main '/scarab-ci/beta/' (SCARAB_DOCS_BASE; see scripts/docs-version.mjs
 //   for how the versioned site is laid out).
+
+// Each API group had a page of its own. They are parts of the API page now.
+const { tags } = JSON.parse(readFileSync(new URL('../../openapi.json', import.meta.url), 'utf8'));
+const groupPages = Object.fromEntries(
+  tags.map(({ name }) => {
+    const words = name.toLowerCase();
+    return [
+      `/reference/api/operations/tags/${words.replaceAll('&', '').replaceAll(' ', '-')}`,
+      `${DOCS_BASE}reference/api/#${words.replace(/[^a-z]+/g, '-')}`,
+    ];
+  }),
+);
+
 export default defineConfig({
   site: 'https://thulasi-ram.github.io',
   base: DOCS_BASE,
+  redirects: groupPages,
   vite: {
     // AsciiScene imports baked frames from ui/brand/ascii/generated (the
     // canonical committed output — not copied per-app). Dev server needs the
@@ -63,6 +76,7 @@ export default defineConfig({
         Banner: './src/components/VersionBanner.astro',
         Footer: './src/components/Footer.astro',
         PageTitle: './src/components/PageTitle.astro',
+        PageSidebar: './src/components/PageSidebar.astro',
         Sidebar: './src/components/Sidebar.astro',
       },
       customCss: [
@@ -102,14 +116,6 @@ export default defineConfig({
           footerText:
             'Scarab — a CI engine for Kubernetes: forge-native, on a durable core. Themed with [Lucode Starlight](https://github.com/lucas-labs/lucode-starlight-theme).',
         }),
-        // API reference generated from the canonical spec, in place.
-        starlightOpenAPI([
-          // The canonical spec, read in place. It now carries its own curated
-          // operation groups (scarab-server's `TagGroups` modifier), which is
-          // what starlight-openapi needs to render per-operation pages — so
-          // there is no derived/tagged copy in between.
-          { base: 'reference/api', label: 'API', schema: '../../openapi.json' },
-        ]),
       ],
       // Each section needs an icon in src/components/SectionIcons.astro.
       sidebar: [
@@ -199,12 +205,11 @@ export default defineConfig({
         {
           label: 'References',
           items: [
-            // The API page (/reference/api/) is the full reference: it indexes
-            // every operation grouped by tag, each linking to its operation
-            // page. Link straight to it — no separate "Overview" node.
+            // Two pages that list their own: every operation, every record.
+            // src/route-data.ts marks the link on the pages they lead to.
             { label: 'API', link: '/reference/api/' },
-            { label: 'ADR', items: [{ autogenerate: { directory: 'tech/adr' } }] },
-            { label: 'Thesis & language (CONTEXT)', slug: 'tech/context' },
+            { label: 'Design records', link: '/tech/adr/readme/' },
+            { label: 'Thesis & language', slug: 'tech/context' },
           ],
         },
       ],
@@ -212,7 +217,5 @@ export default defineConfig({
     // Last, so it sees the finished pages: point hand-written /scarab-ci/
     // links at this build's base.
     baseLinks(DOCS_ROOT, DOCS_BASE),
-    // After Starlight, which writes the search index.
-    searchOrder(),
   ],
 });

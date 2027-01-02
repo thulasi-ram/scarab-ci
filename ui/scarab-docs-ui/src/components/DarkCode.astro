@@ -1,0 +1,7 @@
+---
+// Code blocks that are dark in both themes. Expressive Code switches a block by
+// an attribute its component takes no option for.
+const html = await Astro.slots.render('default');
+---
+
+<Fragment set:html={html.replaceAll('<div class="expressive-code', '<div data-theme="dark" class="expressive-code')} />

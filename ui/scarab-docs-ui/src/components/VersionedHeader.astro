@@ -1,46 +1,51 @@
 ---
-// Header override: our Docs menu, lucode's header, then the docs version dropdown.
-//
-// Not a ThemeSelect override, though that is where a picker usually goes:
-// lucode's Header imports its OWN ThemeSelect directly rather than through
-// Starlight's override slot, so a ThemeSelect override never reaches the page.
-// Overriding Header makes lucode log that it skipped its own Header override;
-// that is expected — we render it right here.
-import LucodeHeader from 'lucode-starlight/components/overrides/Header.astro';
+// Header override: the theme's header with our Docs menu, our search and the
+// docs version dropdown. The theme's own Header imports its search and its menu
+// links directly, so neither can be swapped or added to; this lays out the same
+// parts. The package does not export two of them, hence the file paths.
+// Overriding Header makes lucode log that it skipped its own; that is expected.
+import SiteTitle from 'lucode-starlight/components/overrides/SiteTitle.astro';
+import SocialIcons from 'lucode-starlight/components/overrides/SocialIcons.astro';
+import ThemeSelect from 'lucode-starlight/components/overrides/ThemeSelect.astro';
+import MobileMenuToggle from '../../node_modules/lucode-starlight/components/overrides/parts/MobileMenuToggle.astro';
+import NavBar from '../../node_modules/lucode-starlight/components/overrides/parts/NavBar.astro';
 import DocsMenu from './DocsMenu.astro';
+import Search from './Search.astro';
 import SectionIcons from './SectionIcons.astro';
 import VersionSelect from './VersionSelect.astro';
 ---
 
 <SectionIcons />
-<DocsMenu />
-<LucodeHeader />
-<VersionSelect />
+<MobileMenuToggle />
+<div class="top-links">
+  <SiteTitle />
+  <DocsMenu />
+  <NavBar />
+</div>
+<div class="top-tools">
+  <Search />
+  <SocialIcons />
+  <ThemeSelect />
+  <VersionSelect />
+</div>
 
-<style is:global>
-  /* The theme's header has no slot beside its links. Its title wrapper gives up
-     its box, so the title, the Docs menu and the links share one row in order:
-     logo, Docs, links, search and icons, version. */
-  .docs-menu {
+<style>
+  .top-links {
     display: none;
-    order: 1;
   }
-  header .nav-bar {
-    order: 1;
+  .top-tools {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    min-width: 0;
   }
-  header .header-right {
-    order: 2;
-  }
-  header scarab-version-select {
-    order: 3;
-  }
-  /* The width at which the theme shows its title; below it, the drawer. */
+  /* The width at which the theme's drawer gives way to the links. */
   @media (min-width: 768px) {
-    .docs-menu {
-      display: block;
-    }
-    header .site-title-wrapper {
-      display: contents;
+    .top-links {
+      display: flex;
+      align-items: center;
     }
   }
 </style>

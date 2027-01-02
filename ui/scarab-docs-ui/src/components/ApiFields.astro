@@ -1,0 +1,113 @@
+---
+// The fields of an API object, one row each. An object inside a field opens
+// under it.
+import { fields, inner, markdown, resolve, typeName, values, variants, type Schema } from '../lib/api';
+
+interface Props {
+  fields: { name: string; schema: Schema; required: boolean; description?: string }[];
+}
+
+const rows = Astro.props.fields.map((field) => {
+  const schema = resolve(field.schema);
+  return {
+    ...field,
+    type: typeName(schema),
+    description: field.description ?? schema.description,
+    values: values(inner(schema)),
+    shapes: variants(inner(schema))
+      .map((shape) => ({ description: resolve(shape).description, fields: fields(inner(shape)) }))
+      .filter((shape) => shape.fields.length),
+  };
+});
+---
+
+<div class="api-fields">
+  {
+    rows.map((row) => (
+      <div class="field">
+        <div>
+          <code>{row.name}</code>
+          <span class="type">{row.type}</span>
+          {row.required && <span class="required">required</span>}
+        </div>
+        <div class="about">
+          <Fragment set:html={markdown(row.description)} />
+          {row.values.length > 0 && (
+            <p>
+              {row.values.length === 1 ? 'Always ' : 'One of '}
+              {row.values.map((value, i) => (
+                <>
+                  {i > 0 && ', '}
+                  <code>{value}</code>
+                </>
+              ))}
+            </p>
+          )}
+        </div>
+        {row.shapes.map((shape, i) => (
+          <details>
+            <summary>
+              {row.shapes.length > 1 && `Form ${i + 1}: `}
+              {shape.fields.length} {shape.fields.length === 1 ? 'field' : 'fields'}
+            </summary>
+            {row.shapes.length > 1 && <Fragment set:html={markdown(shape.description)} />}
+            <Astro.self fields={shape.fields} />
+          </details>
+        ))}
+      </div>
+    ))
+  }
+</div>
+
+<style>
+  .field {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr);
+    gap: 0 1.25rem;
+    padding: 0.7rem 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.875rem;
+  }
+  .api-fields .field > div:first-child > code {
+    display: block;
+    font: 600 0.84375rem/1.55 var(--sl-font-mono);
+    overflow-wrap: anywhere;
+  }
+  .type,
+  .required {
+    font-size: 0.78125rem;
+    color: var(--muted-foreground);
+  }
+  .required {
+    margin-left: 0.35rem;
+    color: var(--scarab-copper);
+  }
+  .about {
+    color: var(--muted-foreground);
+  }
+  details {
+    grid-column: 1 / -1;
+    margin-top: 0.35rem;
+  }
+  summary {
+    width: max-content;
+    max-width: 100%;
+    font-size: 0.8125rem;
+    color: var(--scarab-emerald);
+    cursor: pointer;
+  }
+  details > :global(.api-fields) {
+    margin: 0.35rem 0 0.35rem 0.25rem;
+    padding-left: 1rem;
+    border-left: 1px solid var(--border);
+  }
+  details > :global(.api-fields > .field:last-child) {
+    border-bottom: 0;
+  }
+  @media (max-width: 640px) {
+    .field {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.15rem;
+    }
+  }
+</style>

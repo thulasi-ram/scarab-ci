@@ -1,0 +1,167 @@
+---
+// The API reference's front page: a card for each group, then every operation.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import ApiRows from '../../../components/ApiRows.astro';
+import Filter from '../../../components/Filter.astro';
+import { groups, markdown, security } from '../../../lib/api';
+import { iconTile, type IconName } from '../../../lib/icon-tile';
+
+const looks: Record<string, [icon: IconName, about: string]> = {
+  Runs: ['Play', 'Start, read, cancel, rerun and retry'],
+  Repositories: ['FolderGit2', 'Projects, their pipelines and refs'],
+  Environments: ['Layers', 'Protection rules and overlays'],
+  Plugins: ['Plug', 'Install, settings and storage'],
+  Libraries: ['Library', 'Install, upgrade and permissions'],
+  Policies: ['ShieldCheck', 'CEL rules and what they decided'],
+  Secrets: ['KeyRound', 'Write-only values, by scope'],
+  'Cloud Identities': ['Cloud', 'Cloud roles a Step may use'],
+  Webhooks: ['Webhook', 'Where the forges deliver'],
+  'Forge Connections': ['GitBranch', 'GitHub and Forgejo'],
+  'Auth & Identity': ['Users', 'Sign-in, tokens, roles and groups'],
+  System: ['Activity', 'Health and metrics'],
+};
+const cards = groups.map((group, i) => {
+  const look = looks[group.name];
+  if (!look) throw new Error(`api: no icon for the group "${group.name}"`);
+  return { ...group, about: look[1], tile: iconTile(look[0], i) };
+});
+const total = groups.reduce((n, g) => n + g.operations.length, 0);
+const headings = [
+  ...groups.map((g) => ({ depth: 2, slug: g.slug, text: g.name })),
+  { depth: 2, slug: 'authentication', text: 'Authentication' },
+  { depth: 2, slug: 'errors', text: 'Errors' },
+];
+---
+
+<StarlightPage
+  frontmatter={{
+    title: 'API reference',
+    description: 'Every operation of the Scarab HTTP API, by group.',
+  }}
+  headings={headings}
+>
+  <div class="api-index not-content" data-filtered>
+    <p class="lead">
+      The web UI and the CLI use this API. Send an API token as{' '}
+      <code>Authorization: Bearer</code>; see <a href="#authentication">Authentication</a>.
+    </p>
+    <Filter label={`Filter ${total} operations`} none="No operation matches." />
+
+    <nav class="cards" aria-label="Groups">
+      {
+        cards.map((card) => (
+          <a href={`#${card.slug}`}>
+            <img src={card.tile} alt="" width="28" height="28" />
+            <b>{card.name}</b>
+            <span>{card.operations.length}</span>
+            <p>{card.about}</p>
+          </a>
+        ))
+      }
+    </nav>
+
+    {
+      cards.map((card) => (
+        <section data-group>
+          <h2 id={card.slug}>
+            <img src={card.tile} alt="" width="28" height="28" />
+            {card.name}
+          </h2>
+          <ApiRows operations={card.operations} />
+        </section>
+      ))
+    }
+
+    <section class="prose">
+      <h2 id="authentication">Authentication</h2>
+      <h3>API token</h3>
+      <Fragment set:html={markdown(security.apiToken.description)} />
+      <h3>Session cookie</h3>
+      <Fragment set:html={markdown(security.sessionCookie.description)} />
+    </section>
+    <section class="prose">
+      <h2 id="errors">Errors</h2>
+      <p>
+        An error is plain text, or JSON with a <code>code</code> for a program and a{' '}
+        <code>message</code> for a person. An operation whose error has more fields lists them on its page.
+      </p>
+    </section>
+  </div>
+</StarlightPage>
+
+<style is:global>
+  body:has(.api-index) [data-slot='docs'] .main {
+    max-width: 50rem;
+  }
+</style>
+
+<style>
+  .lead,
+  .prose {
+    font-size: 0.9375rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+  .lead {
+    margin: 0 0 1.25rem;
+  }
+  .prose :global(p) {
+    margin: 0 0 0.75rem;
+  }
+  .api-index :global(:is(.lead, .prose) a) {
+    color: var(--scarab-emerald);
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    gap: 1px;
+    padding: 1px;
+    background: var(--border);
+  }
+  [data-filtered='yes'] .cards {
+    display: none;
+  }
+  .cards a {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 0.5rem 0.75rem;
+    align-items: center;
+    align-content: start;
+    padding: 1rem;
+    background: var(--background);
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .cards a:hover b {
+    color: var(--scarab-emerald);
+  }
+  .cards b {
+    font: 600 0.9375rem/1.3 var(--scarab-display), sans-serif;
+  }
+  .cards span {
+    font: 400 0.78125rem var(--sl-font-mono);
+    color: var(--muted-foreground);
+  }
+  .cards p {
+    grid-column: 1 / -1;
+    margin: 0;
+    font-size: 0.84375rem;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+  }
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 2.25rem 0 0.75rem;
+    font: 600 1.25rem/1.3 var(--scarab-display), sans-serif;
+    color: var(--foreground);
+    scroll-margin-top: calc(var(--header-height) + 1.5rem);
+  }
+  h3 {
+    margin: 1rem 0 0.25rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+</style>
