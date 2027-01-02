@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::{authorize_scoped_caller, Caller};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
 use crate::base::forge::github_apps::{app_client, AppSecrets};
 use crate::base::forge::installation_check::{server_app_client, ServerKeyError};
@@ -691,7 +691,7 @@ pub(crate) async fn register_github_app(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(req): Json<RegisterGithubAppRequest>,
+    StrictJson(req): StrictJson<RegisterGithubAppRequest>,
 ) -> Result<Response, ApiError> {
     let caller = org_admin_writing(&st, &headers, &org, "register a GitHub App").await?;
     validate_org_name(&org)?;
@@ -857,7 +857,7 @@ pub(crate) async fn replace_github_app_key(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, app_id)): Path<(String, u64)>,
-    Json(req): Json<ReplaceGithubAppKeyRequest>,
+    StrictJson(req): StrictJson<ReplaceGithubAppKeyRequest>,
 ) -> Result<StatusCode, ApiError> {
     org_admin_writing(&st, &headers, &org, "replace a GitHub App's key").await?;
     let s = stores(&st)?;
@@ -1164,7 +1164,7 @@ pub(crate) async fn set_connection_github_app(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(req): Json<SetConnectionGithubAppRequest>,
+    StrictJson(req): StrictJson<SetConnectionGithubAppRequest>,
 ) -> Result<StatusCode, ApiError> {
     let conn = crate::api::forge::connections::authorize_connection(&st, &headers, &id).await?;
     let s = stores(&st)?;

@@ -24,12 +24,12 @@ use crate::state::AppState;
 pub struct LoginRequest {
     pub credential: String,
     /// PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN
-    /// authorize redirect and therefore holds one (ADR-0049 amendment). Absent
+    /// authorize redirect and therefore holds one. Absent
     /// = the pre-PKCE API shape, still accepted: this path never had a
     /// server-side browser flow to carry a verifier through.
     #[serde(default)]
     pub code_verifier: Option<String>,
-    /// Which login provider issued `credential` (ADR-0069) — a provider id
+    /// Which login provider issued `credential` — a provider id
     /// from `GET /v1/auth/providers`. Absent = the default provider.
     #[serde(default)]
     pub provider: Option<String>,
@@ -140,7 +140,7 @@ async fn provider_to_sign_in_with<'s>(
 /// Exchange an OAuth/OIDC credential for a Scarab session (ADR-0010, 0032):
 /// authenticate to a forge-agnostic [`Principal`], mint a server-side
 /// [`Session`], and return its id (also set as an httpOnly cookie).
-#[utoipa::path(post, path = "/v1/auth/login", summary = "Exchange an OAuth credential for a session (API/CLI)", responses((status = 200, body = LoginResponse), (status = 401, description = "bad credential"), (status = 403, description = "the person's access to this Scarab was removed"), (status = 404, description = "login not configured")))]
+#[utoipa::path(post, path = "/v1/auth/login", summary = "Exchange an OAuth credential for a session (API/CLI)", request_body = LoginRequest, responses((status = 200, body = LoginResponse), (status = 401, description = "bad credential"), (status = 403, description = "the person's access to this Scarab was removed"), (status = 404, description = "login not configured"), (status = 422, description = "a field of the body is missing, or has the wrong type")))]
 pub(crate) async fn login(
     State(st): State<AppState>,
     Json(req): Json<LoginRequest>,

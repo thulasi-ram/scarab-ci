@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller, Caller};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
 use crate::base::write_headers::etag::{
@@ -123,7 +123,7 @@ pub(crate) async fn put_environment_eligibility(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
-    Json(body): Json<EnvironmentEligibilityDto>,
+    StrictJson(body): StrictJson<EnvironmentEligibilityDto>,
 ) -> Result<(HeaderMap, Json<EnvironmentEligibilityDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
@@ -612,7 +612,7 @@ pub(crate) async fn put_environment_protection(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
-    Json(body): Json<PutEnvironmentProtectionRequest>,
+    StrictJson(body): StrictJson<PutEnvironmentProtectionRequest>,
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
     // As a write: the action says that a cookie needs its CSRF token.
     let caller = authenticate(&st, &headers, Action::Administer).await?;
@@ -838,7 +838,7 @@ pub(crate) async fn put_environment_project_overlay(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
-    Json(body): Json<PutEnvironmentProjectOverlayRequest>,
+    StrictJson(body): StrictJson<PutEnvironmentProjectOverlayRequest>,
 ) -> Result<(HeaderMap, Json<EnvironmentProjectOverlayDto>), ApiError> {
     // Authorized on the Project as stored, so a role on it covers any
     // spelling of its name; refused only after that, so a caller with no
@@ -1054,7 +1054,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
-    Json(body): Json<PutEnvironmentProjectPrivilegeGrantRequest>,
+    StrictJson(body): StrictJson<PutEnvironmentProjectPrivilegeGrantRequest>,
 ) -> Result<(HeaderMap, Json<EnvironmentProjectPrivilegeGrantDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;

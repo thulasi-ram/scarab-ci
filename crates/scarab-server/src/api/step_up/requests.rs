@@ -314,7 +314,8 @@ pub(crate) async fn request_options(
         (status = 404, description = "no such request of yours, or step-up is off"),
         (status = 409, description = "already confirmed — it ran (or is running) once"),
         (status = 410, description = "expired"),
-        (status = 504, description = "`request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known")
+        (status = 504, description = "`request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known"),
+        (status = 422, description = "a field of the body is missing, or has the wrong type")
     )
 )]
 pub(crate) async fn confirm_request(

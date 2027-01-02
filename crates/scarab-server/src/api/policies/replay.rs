@@ -15,7 +15,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
@@ -184,7 +184,7 @@ pub(crate) async fn policy_test_replay(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(body): Json<PolicyReplayRequest>,
+    StrictJson(body): StrictJson<PolicyReplayRequest>,
 ) -> Result<Json<PolicyReplayResponse>, ApiError> {
     authorize_scoped(
         &st,

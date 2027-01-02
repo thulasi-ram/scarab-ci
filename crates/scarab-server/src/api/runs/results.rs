@@ -62,6 +62,7 @@ pub fn results_token_message(run: &str, step: &str, attempt: &str) -> String {
         ("id" = String, Path, description = "run id"),
         ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded")
     ),
+    request_body(content = Object, description = "the Step's results: `{ name: value, … }`"),
     responses(
         (status = 202, description = "results recorded"),
         (status = 400, description = "results too large, or not a JSON object"),

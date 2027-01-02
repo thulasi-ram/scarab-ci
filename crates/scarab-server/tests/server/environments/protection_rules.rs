@@ -420,7 +420,7 @@ async fn put_environment_stamps_canonical_scope_and_subject_when_body_omits_them
         serde_json::json!({ "oidc_subject": "scarab:org/evil/repo/x/env/prod" }),
     ] {
         let (status, msg) = send(&app, "PUT", overlay, Some(injected)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{msg}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{msg}");
     }
 
     // The server derived the canonical scope from the coordinates.
