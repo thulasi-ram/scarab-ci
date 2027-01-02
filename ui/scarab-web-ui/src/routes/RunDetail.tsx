@@ -62,7 +62,7 @@ import {
   isForbidden,
 } from "../api/client";
 import type { FileDeletion } from "../api/runs";
-import { deleting } from "../file-deletions";
+import { deleting, deletionOf } from "../file-deletions";
 import { me } from "../session";
 import { administers } from "../settings-nav";
 import { activeInfraConditions, infraReasonText, NODE_WAIT_REASONS, type ActiveInfraCondition } from "../events";
@@ -546,6 +546,14 @@ export default function RunDetail() {
   const rerunBlockedByYank = () =>
     rerunYank(sel(), stepList().map((s) => ({ id: s.id, needs: s.needs ?? [] })), yanks());
 
+  // A debug Pod starts from the step's stored output.
+  const outputDeleted = (): string | null => {
+    const s = selectedStep();
+    const last = s?.attempt_list?.[s.attempt_list.length - 1]?.id;
+    return s && last && deletionOf(deletions(), "outputs", { step: s.id, attempt: last })
+      ? "refused: an admin had the stored output of this step deleted"
+      : null;
+  };
   const filesGoing = () =>
     deleting(deletions()) ? "refused: files of this run are being deleted; the notice above says how far that is" : null;
 
@@ -1669,7 +1677,7 @@ export default function RunDetail() {
                     window={stepWindow(sel())}
                     frontierAttempt={sel() ? (scopedView()?.frontier[sel()!] ?? null) : null}
                     deadLettered={r().status === "dead_lettered"}
-                    canDebug={canShell() && !olderTrySelected() && !unscheduled()}
+                    canDebug={canShell() && !outputDeleted() && !olderTrySelected() && !unscheduled()}
                     onDebugPod={() => void shellAct.run()}
                     debugPodBusy={shellAct.busy()}
                     focusSidecar={focusSidecar()}
@@ -1786,9 +1794,9 @@ export default function RunDetail() {
                           onClick={() => void shellAct.run()}
                           busy={shellAct.busy()}
                           busyLabel={selectedRunning() ? "Opening debug shell…" : "Opening debug pod…"}
-                          disabled={!canShell() || olderTrySelected() || unscheduled()}
+                          disabled={!canShell() || olderTrySelected() || unscheduled() || !!outputDeleted()}
                           title={
-                            !canShell()
+                            outputDeleted() ?? (!canShell()
                               ? "Select a running or finished step"
                               : olderTrySelected()
                                 ? "Select the latest try to debug; Debug pod reproduces the latest try."
@@ -1796,7 +1804,7 @@ export default function RunDetail() {
                                   ? "The Pod has not been scheduled yet"
                                   : selectedRunning()
                                   ? `shell into the running ${sel()} Pod`
-                                  : `reproduce ${sel()} in a fresh debug Pod and shell in`
+                                  : `reproduce ${sel()} in a fresh debug Pod and shell in`)
                           }
                         >
                           <Icon icon="terminal" size={13} /> {selectedRunning() ? "Debug shell" : "Debug pod"}

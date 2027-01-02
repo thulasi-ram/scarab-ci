@@ -5683,4 +5683,5 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .rfd-list b { font: var(--t-label); }
 .rfd-in-place { overflow-wrap: anywhere; white-space: normal; }
 .ri-sub + .rfd-in-place, .run-tab-panel > .rfd-in-place { margin: 0; padding: 10px 14px; }
+.rfd-warn { margin: 0; }
 .rfd-kinds { display: grid; gap: 10px; }

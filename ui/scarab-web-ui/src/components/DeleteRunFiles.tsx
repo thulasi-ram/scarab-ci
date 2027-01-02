@@ -4,9 +4,8 @@
 // dialog on the way.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { deleteRunFiles, previewFileDeletion } from "../api/client";
-import { absTime } from "../fmt";
 import type { FileDeletion } from "../api/runs";
-import { blockedText, keptText, MAX_REASON, needingLabel, reasonProblem } from "../file-deletions";
+import { consequences, MAX_REASON, needingLabel, reasonProblem } from "../file-deletions";
 import { failureText } from "../busy";
 import BusyButton, { useAction } from "./BusyButton";
 import { Checkbox, Field, Input } from "./Field";
@@ -83,6 +82,9 @@ export default function DeleteRunFiles(props: {
     >
       <Show when={!preview.loading} fallback={<p class="empty" role="status">Reading what other runs need…</p>}>
         <Show when={!refused()} fallback={<p class="dlg-text" role="alert">{refused()}</p>}>
+          <p class="dlg-text">
+            <b>Replace the credential first</b>, if one leaked: whoever read it still has it.
+          </p>
           <div class="rfd-kinds" role="group" aria-label="What to delete">
             <Checkbox
               checked={logs()}
@@ -96,7 +98,7 @@ export default function DeleteRunFiles(props: {
               onChecked={setArtifacts}
               disabled={act.busy()}
               label="Artifacts"
-              help="A published file is in its step's stored output too."
+              help="The files the steps published. A copy stays in the step's stored output unless you select that too."
             />
             <Checkbox
               checked={outputs()}
@@ -109,50 +111,36 @@ export default function DeleteRunFiles(props: {
               }
             />
           </div>
-          <Show when={outputs() && known()}>
+          <Show when={any() && known()}>
             {(p) => (
-              <div class="dlg-text rfd-kept">
-                <Show when={p().outputs_needed == null}>
-                  <p>
-                    The server cannot tell now which runs need these outputs, and will refuse to delete them. Try again
-                    later.
+              <>
+                <Show when={p().approved_gate || p().deploy_run}>
+                  <p class="pc-warnbox rfd-warn">
+                    <b>{p().approved_gate ? "Somebody approved a gate of this run" : "This run deploys"}</b>
+                    {p().approved_gate && p().deploy_run ? ", and it deploys" : ""}. Its files can be the record of what
+                    was released.
                   </p>
                 </Show>
-                <Show when={keptText(p())}>
-                  {(text) => (
-                    <p>
-                      {text()}
-                      <Show when={p().needed_by.length > 0}>
-                        {" "}
-                        Needed by <NeedingRuns runs={p().needed_by} org={props.org} repo={props.repo} newTab />
-                        {p().needed_by_more ? " and more." : "."}
-                      </Show>
-                    </p>
-                  )}
-                </Show>
-                <Show when={p().caches > 0}>
-                  <p>
-                    {p().caches === 1 ? "1 cache" : `${p().caches} caches`} this run was the last to save will be
-                    forgotten. The next run that wants one starts without it.
-                  </p>
-                </Show>
-                <p title={p().outputs_finished_about != null ? absTime(p().outputs_finished_about!) : undefined}>
-                  {blockedText(p())}
-                </p>
-              </div>
+                <div class="dlg-text">
+                  <p>What happens:</p>
+                  <ul>
+                    <For each={consequences(p(), { logs: logs(), artifacts: artifacts(), outputs: outputs() })}>
+                      {(line) => (
+                        <li>
+                          {line.text}
+                          <Show when={line.needed && p().needed_by.length > 0}>
+                            {" "}
+                            Needed by <NeedingRuns runs={p().needed_by} org={props.org} repo={props.repo} newTab />
+                            {p().needed_by_more ? " and more." : "."}
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </>
             )}
           </Show>
-          <Show when={known()?.approved_gate || known()?.deploy_run}>
-            <p class="dlg-text">
-              {known()?.approved_gate ? "Somebody approved a gate of this run" : "This run deploys"}
-              {known()?.approved_gate && known()?.deploy_run ? ", and it deploys" : ""}: its files can be the record of
-              what was released.
-            </p>
-          </Show>
-          <p class="dlg-text">
-            The run, its results and its parameters stay, and so do backups and old versions in the bucket. What other
-            runs made of these files is not touched.
-          </p>
           <Field
             label="Reason"
             required

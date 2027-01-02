@@ -1294,7 +1294,10 @@ function preview(run: string): FileDeletionPreview {
     needed_by: needed,
     needed_by_more: false,
     outputs_finished_about: now + (needed.length ? 14 : 2) * DAY,
+    outputs_from_others: 1,
     caches: needed.length,
+    uploaded_files: run === FILE_REUSED_RUN_ID ? 1 : 0,
+    secret_inputs: 0,
     run_status: "succeeded",
     approved_gate: needed.length > 0,
     deploy_run: false,
@@ -1320,7 +1323,7 @@ function accept(run: string, body: FileDeletionRequest): FileDeletion {
     kinds: [
       ...(body.logs ? [{ ...kind("logs", 0, 0), note: "nobody can read them; their bytes go within minutes" }] : []),
       ...(body.artifacts ? [kind("artifacts", 2, 18_432)] : []),
-      ...(body.outputs ? [kind("outputs", 3, 4_194_304), kind("uploaded_files", 1, 1234), kind("secret_inputs", 0, 0)] : []),
+      ...(body.outputs ? [kind("outputs", 3, 4_194_304), ...(run === FILE_REUSED_RUN_ID ? [kind("uploaded_files", 1, 1234)] : [])] : []),
     ],
   };
   asked.set(run, [deletion, ...(asked.get(run) ?? [])]);

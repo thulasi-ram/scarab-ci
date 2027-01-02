@@ -41,17 +41,26 @@ const person = (d: FileDeletion) => d.requested_by.display_name || d.requested_b
 
 /** In place of the files of one kind: who deleted them, and when. */
 export function deletedText(d: FileDeletion, kind: DeletedKind): string {
-  return `${person(d)} deleted these ${WORDS[kind]} on ${dayMonth(d.requested_at)}, before their retention ended.`;
+  const on = dayMonth(d.requested_at);
+  return d.kinds.find((k) => k.kind === kind)?.state === "finished"
+    ? `${person(d)} deleted these ${WORDS[kind]} on ${on}, before their retention ended.`
+    : `${person(d)} asked on ${on} to delete these ${WORDS[kind]}. Nobody can read them any more.`;
 }
 
 function listed(words: string[]): string {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
-/** The first line of a deletion: who deleted what, and when. */
+/** The kinds worth a line: not one that had nothing stored. */
+export const shownKinds = (d: FileDeletion) => d.kinds.filter((k) => k.state !== "finished" || k.objects > 0);
+
+/** The first line of a deletion: who deletes what, and since when. */
 export function deletionTitle(d: FileDeletion): string {
   const what = listed(d.kinds.map((k) => WORDS[k.kind as DeletedKind] ?? k.kind));
-  return `${person(d)} deleted this run's ${what} on ${dayMonth(d.requested_at)}`;
+  const on = dayMonth(d.requested_at);
+  return d.finished_at != null
+    ? `${person(d)} deleted this run's ${what} on ${on}`
+    : `${person(d)} is deleting this run's ${what}, asked on ${on}`;
 }
 
 /** Whether a Run may not go on: a deletion of its files is not finished. */
@@ -65,10 +74,10 @@ export function progressOf(k: KindProgress): { kind: string; state: string; deta
   const kind = word[0]!.toUpperCase() + word.slice(1);
   const size = k.kind === "secret_inputs" ? count(k.objects, "value") : `${count(k.objects, "object")}, ${formatSize(k.bytes)}`;
   if (k.state === "finished") {
-    return { kind, state: "deleted", detail: k.objects > 0 ? size : "none were stored" };
+    return { kind, state: "deleted", detail: size };
   }
   if (k.kept > 0) {
-    return { kind, state: `${k.kept} kept for now`, detail: "another run needs them" };
+    return { kind, state: `${k.kept} kept for now`, detail: k.note ? afterReaders(k.note) : "another run needs them" };
   }
   return { kind, state: "being deleted", detail: k.note ? afterReaders(k.note) : size };
 }
@@ -83,23 +92,66 @@ export function needingLabel(run: NeedingRun, repo: string): string {
   return run.repository === repo ? number : `${run.repository} ${number}`;
 }
 
-/** What stays, for the person who is about to delete the outputs; null when no other
- *  Run needs one. `unknown`: the server could not tell. */
-export function keptText(p: FileDeletionPreview): string | null {
-  const parts = [
-    p.outputs_needed ? count(p.outputs_needed, "stored output") : "",
-    p.uploaded_files_needed ? count(p.uploaded_files_needed, "uploaded file") : "",
-  ].filter(Boolean);
-  const n = (p.outputs_needed ?? 0) + (p.uploaded_files_needed ?? 0);
-  if (n === 0) return null;
-  return `${listed(parts)} ${n === 1 ? "is" : "are"} kept for now, because another run needs ${n === 1 ? "it" : "them"}. Nobody can read ${n === 1 ? "it" : "them"} here, and ${n === 1 ? "it is" : "they are"} deleted when that run no longer does.`;
+const day = (at: number) => `about ${dayMonth(at)}`;
+
+/** What happens when `chosen` is deleted, a line each, for the person about to do it.
+ *  The Runs that need an output follow the line `needed`. */
+export function consequences(
+  p: FileDeletionPreview,
+  chosen: { logs: boolean; artifacts: boolean; outputs: boolean },
+): { text: string; needed?: true }[] {
+  const lines: { text: string; needed?: true }[] = [];
+  if (!chosen.logs && !chosen.artifacts && !chosen.outputs) return lines;
+  if (chosen.artifacts && !chosen.outputs) {
+    lines.push({
+      text: "A copy of each artifact stays in the stored output of its step. Select the stored outputs to delete that too.",
+    });
+  }
+  if (chosen.outputs) {
+    if (p.outputs_needed == null) {
+      lines.push({
+        text: "The server cannot tell now which runs need these outputs, and will refuse to delete them. Try again later.",
+      });
+    }
+    const kept = [
+      p.outputs_needed ? count(p.outputs_needed, "stored output") : "",
+      p.uploaded_files_needed ? count(p.uploaded_files_needed, "uploaded file") : "",
+    ].filter(Boolean);
+    if (kept.length > 0) {
+      const one = (p.outputs_needed ?? 0) + (p.uploaded_files_needed ?? 0) === 1;
+      lines.push({
+        text: `${listed(kept)} ${one ? "is" : "are"} kept until the runs that need ${one ? "it" : "them"} are old enough. Nobody can read ${one ? "it" : "them"} in this run.`,
+        needed: true,
+      });
+    }
+    if (p.outputs_from_others) {
+      lines.push({
+        text: "Files that an earlier run had already stored stay in that run, and can be read there.",
+      });
+    }
+    if (p.caches > 0) {
+      lines.push({ text: `${count(p.caches, "cache")} with files of this run will be forgotten. The next run starts without ${p.caches === 1 ? "it" : "them"}.` });
+    }
+  }
+  lines.push({ text: blockedText(p, chosen.outputs) });
+  if (chosen.outputs && p.secret_inputs > 0 && p.uploaded_files === 0) {
+    lines.push({ text: "A step that needs a secret typed for this run can never be rerun after this. Start a new run instead." });
+  }
+  lines.push({ text: "The run, its results and its parameters stay. So do backups and old versions in the bucket." });
+  return lines;
 }
 
-/** Until when the Run cannot be rerun, when its outputs are to go. */
-export function blockedText(p: FileDeletionPreview): string {
-  const until = p.outputs_finished_about != null ? `until about ${dayMonth(p.outputs_finished_about)}` : "for as long as another run needs its outputs";
-  const longer = p.outputs_finished_about != null && p.needed_by_more ? ", or longer" : "";
-  return `This run cannot be rerun, retried or kept ${until}${longer}.`;
+/** Whether, and until when, the Run cannot be rerun. */
+export function blockedText(p: FileDeletionPreview, outputs: boolean): string {
+  if (!outputs) return "This run cannot be rerun, retried or kept until they are deleted, most of the time within an hour.";
+  if (p.uploaded_files > 0) {
+    return `This run can never be rerun after this, because it was started with ${count(p.uploaded_files, "uploaded file")}. Start a new run instead.`;
+  }
+  if (p.outputs_finished_about == null) {
+    return "This run cannot be rerun, retried or kept for as long as another run needs its outputs.";
+  }
+  const most = p.needed_by_more ? " at the latest, unless one of those runs is pinned" : "";
+  return `This run cannot be rerun, retried or kept until ${day(p.outputs_finished_about)}${most}.`;
 }
 
 /** What is wrong with a reason, if anything. */

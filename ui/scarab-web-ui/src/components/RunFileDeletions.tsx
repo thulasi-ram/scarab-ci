@@ -3,7 +3,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { listFileDeletions } from "../api/client";
 import type { FileDeletion } from "../api/runs";
-import { deletedText, deleting, deletionTitle, progressOf, type DeletedKind } from "../file-deletions";
+import { deletedText, deleting, deletionTitle, progressOf, shownKinds, type DeletedKind } from "../file-deletions";
 import { absTime } from "../fmt";
 import { NeedingRuns } from "./DeleteRunFiles";
 import Icon from "./Icon";
@@ -44,7 +44,7 @@ export default function RunFileDeletions(props: { deletions: FileDeletion[]; org
               </p>
               <p class="rfd-why">Reason: {d.reason}</p>
               <ul class="rfd-list">
-                <For each={d.kinds}>
+                <For each={shownKinds(d)}>
                   {(k) => {
                     const p = () => progressOf(k);
                     return (

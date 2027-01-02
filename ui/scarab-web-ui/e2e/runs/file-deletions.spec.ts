@@ -21,9 +21,9 @@ test("an admin deletes a run's files with the keyboard on a phone", async ({ pag
   await dialog.getByRole("checkbox", { name: "Logs" }).press("Space");
   await expect(send).toBeDisabled();
   await dialog.getByRole("checkbox", { name: "Stored outputs and inputs" }).press("Space");
-  await expect(dialog).toContainText("1 stored output is kept for now");
+  await expect(dialog).toContainText("1 stored output is kept until");
   await expect(dialog.getByRole("link", { name: "#121" })).toBeVisible();
-  await expect(dialog).toContainText("cannot be rerun, retried or kept until about");
+  await expect(dialog).toContainText("can never be rerun after this, because it was started with 1 uploaded file");
   const box = (await dialog.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(375);
@@ -32,13 +32,14 @@ test("an admin deletes a run's files with the keyboard on a phone", async ({ pag
   await page.keyboard.press("Enter");
 
   await expect(dialog).toBeHidden();
-  const notice = page.getByRole("status").filter({ hasText: "Ada Kim deleted this run's" });
+  const notice = page.getByRole("status").filter({ hasText: "Ada Kim is deleting this run's" });
   await expect(notice).toContainText("Reason: A token was printed");
   await expect(notice).toContainText("Stored outputs: 1 kept for now");
   await expect(page.getByRole("button", { name: "Rerun from here" })).toBeDisabled();
-  await expect(page.getByText(/^\s*Ada Kim deleted these logs on/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Debug pod" })).toBeDisabled();
+  await expect(page.getByText(/^\s*Ada Kim asked on .* to delete these logs/)).toBeVisible();
   await page.getByRole("button", { name: "Workspace", exact: true }).click();
-  await expect(page.getByText(/^\s*Ada Kim deleted these stored outputs on/)).toBeVisible();
+  await expect(page.getByText(/^\s*Ada Kim asked on .* to delete these stored outputs/)).toBeVisible();
   await page.getByRole("tab", { name: /^Inputs/ }).click();
   await expect(page.getByRole("link", { name: "Download" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
