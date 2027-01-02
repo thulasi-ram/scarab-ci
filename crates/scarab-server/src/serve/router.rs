@@ -8,6 +8,7 @@ use axum::{Extension, Json, Router};
 use uuid::Uuid;
 
 use crate::auth::access_log::RequestId;
+use crate::serve::nul_text::refuse_nul;
 use crate::serve::routes;
 use crate::serve::routes::route_table;
 use crate::state::AppState;
@@ -66,6 +67,13 @@ fn router_inner(state: AppState) -> Router {
              req: axum::extract::Request,
              next: axum::middleware::Next| {
                 crate::api::step_up::guard::guard(route_table(), st, req, next)
+            },
+        ))
+        // Outside the guard: a NUL asks for no passkey, and is in no
+        // confirmation request.
+        .route_layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| {
+                refuse_nul(route_table(), req, next)
             },
         ))
         // The embedded web UI (ADR-0054): a GET or HEAD no API route claimed

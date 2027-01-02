@@ -454,10 +454,6 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
         ("./a", "must not contain an empty, `.` or `..` segment"),
         ("a/../b", "must not contain an empty, `.` or `..` segment"),
         (
-            "a\0b",
-            "must not contain a control, bidi or zero-width character",
-        ),
-        (
             "a\u{7}b",
             "must not contain a control, bidi or zero-width character",
         ),
@@ -527,6 +523,10 @@ fn a_file_input_path_must_stay_in_the_workspace_and_out_of_git_and_scarab() {
             "{path:?}: {errs:?}"
         );
     }
+    // The YAML reader refuses a NUL in any string, before the path is looked at.
+    let input = r#"{ name: notes, type: file, path: "a\0b" }"#;
+    let refused = parse_error(&with_inputs(MANUAL, input, STEP));
+    assert!(refused.contains("NUL"), "{refused}");
     // A name that only starts with `.git` is not source control state; the
     // shell rule's characters all pass.
     for path in [

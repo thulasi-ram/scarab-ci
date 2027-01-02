@@ -9,7 +9,7 @@ use serde_json::Value;
 /// events (e.g. `ping`) are reported as [`ForgeError::UnsupportedEvent`] for the
 /// caller to acknowledge-and-ignore.
 pub fn normalize(delivery: &WebhookDelivery) -> Result<Event, ForgeError> {
-    let p = &delivery.payload;
+    let p = &*scarab_forge::without_nul(&delivery.payload);
     let actor = actor_of(p);
     let actor_id = actor_id_of(p);
     match delivery.event.as_str() {
@@ -240,6 +240,25 @@ mod tests {
         assert_eq!(event.actor_id(), Some("583231"));
         let event = normalize(&delivery("push", push(json!({ "login": "octocat" })))).unwrap();
         assert_eq!(event.actor_id(), None);
+    }
+
+    /// Kills: a push whose pusher's name holds a NUL, which no try of the
+    /// delivery could store.
+    #[test]
+    fn a_nul_in_a_payload_is_dropped() {
+        let push = |sender: &str, message: &str| {
+            json!({
+                "ref": "refs/heads/main",
+                "after": "abc123",
+                "head_commit": { "message": message },
+                "repository": { "name": "app", "owner": { "login": "acme" } },
+                "sender": { "login": sender }
+            })
+        };
+        assert_eq!(
+            normalize(&delivery("push", push("octo\0cat", "a\0b"))).unwrap(),
+            normalize(&delivery("push", push("octocat", "ab"))).unwrap(),
+        );
     }
 
     #[test]

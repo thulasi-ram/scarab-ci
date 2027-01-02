@@ -268,7 +268,8 @@ async fn rt_a_member_ceiling_token_raises_no_admin_request() {
 /// ATTACK: an Org token addresses its Org by a case, whitespace or type
 /// variant (`ACME`, ` acme`, `acme\u{0}`, a number, an array) — the guard's
 /// pointer read vs the handler's typed read. SURVIVES: every string variant
-/// is `outside_token_scope` (fail closed); a non-string `org` is a body the
+/// is `outside_token_scope` (fail closed), but one with a NUL is a 400 before
+/// the guard, as on every route; a non-string `org` is a body the
 /// handler refuses, so it is 400 before any passkey (flow audit 0.14.0 L45);
 /// and nothing is raised.
 #[tokio::test]
@@ -293,7 +294,10 @@ async fn rt_org_spelling_variants_never_raise_a_request() {
                 &token,
             )
             .await;
-        if org.is_string() {
+        if org == "acme\u{0}" {
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{org}: {b}");
+            assert!(b.to_string().contains("NUL"), "{org}: {b}");
+        } else if org.is_string() {
             assert_eq!(st, StatusCode::FORBIDDEN, "{org}: {b}");
             assert_eq!(b["code"], "outside_token_scope", "{org}: {b}");
         } else {

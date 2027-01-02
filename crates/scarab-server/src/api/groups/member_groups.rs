@@ -35,7 +35,9 @@ impl From<MemberGroupError> for ApiError {
             e @ (MemberGroupError::NameTaken(_)
             | MemberGroupError::InUse(_)
             | MemberGroupError::ApproverWaits(_)) => ApiError::Conflict(e.to_string()),
-            e @ MemberGroupError::TooManyMembers => ApiError::BadRequest(e.to_string()),
+            e @ (MemberGroupError::TooManyMembers | MemberGroupError::UnknownPerson(_)) => {
+                ApiError::BadRequest(e.to_string())
+            }
             MemberGroupError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
     }

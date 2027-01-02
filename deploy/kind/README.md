@@ -10,10 +10,11 @@ described in the ADR-0077 Amendment (2026-11-01).
 just stack up          # build, create the cluster if needed, install the release
 just stack demo        # one-step pipeline, polled to success
 just stack demo chain  # produce -> consume, checks the workspace crossed a Step boundary
-just stack reload      # rebuild and roll the server and Depot onto the new binary (after e2e or chaos: dev)
+just stack reload      # rebuild and roll the server and Depot onto the new binary (after e2e, chaos or api: dev)
 just stack up dogfood  # the same stack in GitHub App mode, behind a named Cloudflare tunnel
 just test e2e          # every live suite, against the release in its e2e mode
 just test chaos        # ADR-0077 ranks 1 to 4 under faults, then the invariant checker
+just test api          # the API against openapi.json, in the release's api mode
 just stack logs        # follow the server's log
 just stack logs depot  # follow the Depot's log
 just stack status      # the Depot's readiness and gauges
@@ -98,6 +99,7 @@ bucket on those two servers:
 | dogfood | `just stack up dogfood` | `scarab_dogfood` | `scarab-dogfood` | GitHub login, GitHub App |
 | e2e | `just test e2e` | `scarab_e2e` | `scarab-e2e` | dev-insecure; TLS in front of Forgejo |
 | chaos | `just test chaos` | `scarab_chaos` | `scarab-chaos` | dev-insecure; Postgres and MinIO through toxiproxy; 2 servers, 2 Depot replicas |
+| api | `just test api` | `scarab_api` | `scarab-api` | login for the access rules, then dev-insecure; emptied at each start |
 
 Switching modes deletes the Depot's warm PVC. The warm tier caches blobs of
 one bucket, and would otherwise serve the new mode reads its bucket cannot
@@ -348,7 +350,7 @@ kind v0.32.0 and v0.33.0 have the fault. kube-network-policies v1.1.3 and
 v1.2.0 have the fix, and kindnetd took v1.2.0 on 2026-12-23; once a kind node
 image has that kindnetd, the function can go.
 
-A finished Pod is deleted only when the database of one of the four modes says
+A finished Pod is deleted only when the database of one of the five modes says
 its Run has ended:
 
 - A Pod of a live Run stays, also one of a mode that is switched off: when that
@@ -608,6 +610,90 @@ takes 3 to 5 minutes; `just test chaos` with both and the two mode switches took
 about 9. With two server replicas, the drain of one Pod is driven from
 both: one replica's drain helper often exits 12 (its record POST failed) and
 the other replica's re-drive posts the record, with or without a fault.
+
+## `just test api`
+
+`just test api [seed]` (`api-test.sh`) tests the API from `openapi.json` with
+[Schemathesis](https://schemathesis.io) 4.36.2. CI runs it on Tuesdays and by
+hand (`.github/workflows/api-test.yml`), and not on pull requests. It empties
+the database `scarab_api` and the bucket `scarab-api`, fills them
+(`crates/scarab-e2e/tests/api_seed.rs`), and then:
+
+1. **The sweep** calls every operation that needs a credential with none, with an
+   invalid token, an expired one and a revoked one. Each call must get a 401. It
+   then calls every write, and every read that is for admins, as a Reader, who
+   must get a 403. A 404 or a 400 is a finding: it does not show that the role
+   was checked. An unsigned webhook must get a 4xx.
+2. **The callers.** Schemathesis sends requests made from `openapi.json` as
+   nobody (to the public operations), as a Reader and as an Admin. Login is on,
+   and a token cannot confirm with a passkey. A Reader who gets a 2xx from a
+   write is a finding, unless the plan marks the operation `own`. So is an
+   answer with something of the other org, `api-b`, in which nobody has a role.
+3. **`deep` and `last`** run with no login, where a request gets past the access
+   rules. `last` has the operations that take access or data away, so nothing
+   runs after them.
+
+An operation marked `must` has to answer a 2xx, or the run is red. A read has to
+as each caller who may read it, and a write in `deep` or `last`. Without this a
+run in which a caller is refused everything would pass. `answered.txt` in the
+report lists the operations that answered no 2xx in any stage: what they do past
+their refusals was not tested. Most need plugins, a passkey or a signed-in person.
+
+There is no Owner among the callers. An owner of the install is a person who is
+signed in, and no API token has that role.
+
+In all of them a 500, a status the document does not name, and a body it does
+not describe are findings.
+
+The plan is `api-test/operations.txt`: one line for each operation. A Rust test,
+`every_operation_has_a_class_in_the_api_test_plan`, fails on a new route that
+has none, and on an operation without a credential in `openapi.json` that is not
+marked `public` in the plan. An operation that answers a credential belongs to the class `sweep`,
+which Schemathesis does not call.
+
+**Nothing leaves the cluster.** A generated request can carry an address, and the
+server would call it. So the server and the Depot of api mode start under a
+NetworkPolicy (`api-egress.yaml`): they reach Postgres, MinIO, Forgejo, each
+other, the cluster's DNS and the API server. Forgejo reaches the server and the
+DNS, and the test's Pod reaches the server alone. Before the first request, and
+after each restart of the server, the recipe proves it with a listener on your
+machine: the test's Pod reached it before it had its policy, and now no Pod may.
+If it cannot prove that, it exits 2. It looks for a replaced Pod after each
+stage too. A name in a request is still looked up, so the DNS of your machine
+may see one. The server runs with `scarab.role: api`, so a Run that a request
+creates stays queued.
+
+**One at a time.** `just test api` and `just stack up` hold a lock
+(`.state/stack.lock`), and the second one stops with an error. The kernel frees
+it when the process is gone, so there is nothing to delete after a kill. If a
+run is killed, the next `just stack up` or `just test api` first removes the
+test's Pod, then stops the server and the Depot, and only then removes their
+policy.
+
+**Time.** Each stage has a limit: 45 minutes in all. A stage that reaches it
+writes its report and makes the run exit 2. The job has 100 minutes, and the
+tokens last three hours.
+
+**The report** is in `target/api-test`: for each stage the output, with the
+requests that failed, and a JSON file with the verdict, and the server's
+warnings and errors. It is
+searched for the tokens of the run and for other credentials first. With one in
+it, the report is deleted, the files are named and the recipe exits 2.
+
+**Exit codes**: 0 no new failure; 1 a finding; 2 the API was not tested, or not
+all of it, or the report held a credential. The same seed makes the same
+requests, apart from the ids in the data, which are new each time.
+
+**To accept a failure**, run `SCARAB_API_RECORD=1 just test api`, which writes
+`target/api-test/known-failures.json` with the failures of this run added. That
+run can still exit 1, as they were new to it. Copy the entries you accept to `api-test/known-failures.json`, and give each a
+`reason` and a day it `expires`: at most 90 days ahead, or 30 for a 5xx. The
+recipe does not start when the file is missing or an entry lacks one of them.
+After its day an entry no longer hides the failure.
+
+At the end the recipe removes the namespace `scarab-api-test` and the login
+provider's Secret. The server of api mode keeps running under its policy.
+`just stack up` starts dev mode again, and removes the policy.
 
 ## Forgejo
 

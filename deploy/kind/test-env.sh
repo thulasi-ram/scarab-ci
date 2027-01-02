@@ -43,7 +43,7 @@ free_port() {
 forward_open() { # $1 Service name, $2 its port, $3 log
   local from
   from=$(($(wc -l <"$3") + 1))
-  kc port-forward -n "$ns" "svc/$1" "$fwd_port:$2" --address 127.0.0.1 >>"$3" 2>&1 &
+  kc port-forward -n "$ns" "svc/$1" "$fwd_port:$2" --address 127.0.0.1 >>"$3" 2>&1 9>&- &
   fwd_pid=$!
   fwd_pids="$fwd_pids $fwd_pid"
   for _ in $(seq 1 30); do
@@ -127,7 +127,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 http.server.HTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
-' "$port" &
+' "$port" 9>&- &
   pid=$!
   # Killed by stop_forwards too, so a probe that dies (no candidate answers,
   # `kc run` fails under set -e) does not leave it serving on 0.0.0.0.

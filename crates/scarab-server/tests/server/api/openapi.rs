@@ -231,7 +231,7 @@ fn openapi_document_has_the_plugin_admin_api_but_not_the_broker() {
 /// Kills: an operation whose generated client has no type for its body; and
 /// one that answers a status it does not document.
 #[test]
-fn every_body_a_handler_reads_is_documented() {
+fn every_body_and_query_a_handler_reads_is_documented() {
     fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -252,6 +252,9 @@ fn every_body_a_handler_reads_is_documented() {
             let (name, rest) = rest.split_once('(').unwrap();
             let arguments = rest.split(") -> ").next().unwrap();
             let reads = |kind: &str| arguments.contains(&format!(": {kind}"));
+            if arguments.contains("Query<") && !document.contains("params(") {
+                wrong.push(format!("{name} reads a query and has no `params`"));
+            }
             let or_422 = reads("Json<") || reads("Option<Json<") || reads("Form<");
             let bytes = reads("Bytes") || reads("axum::body::Bytes") || reads("Body");
             if !(or_422 || bytes || reads("StrictJson<")) {
@@ -273,8 +276,9 @@ fn every_body_a_handler_reads_is_documented() {
 
 /// Every error names what its body is, and every operation that needs a
 /// credential says how it refuses one.
-/// Kills: an operation a generated client cannot tell a sign-in or a role
-/// refusal from a bug on; and a 403 of a crown jewel that says JSON only,
+/// Kills: an operation a generated client cannot call, as it does not declare a
+/// name in its path; one it cannot tell a sign-in or a role refusal from a bug
+/// on; and a 403 of a crown jewel that says JSON only,
 /// although a missing role answers text.
 #[test]
 fn every_operation_documents_its_refusals_and_their_bodies() {
@@ -301,6 +305,17 @@ fn every_operation_documents_its_refusals_and_their_bodies() {
             if path.contains('{') && !has("404") {
                 miss("names something in its path and lacks 404");
             }
+            let parameters = op["parameters"].as_array().map_or(&[][..], Vec::as_slice);
+            if !(has("400") && has("414")) {
+                miss("has a URL, which can hold a NUL or be too long, and lacks 400 or 414");
+            }
+            for name in path.split('{').skip(1) {
+                let name = name.split('}').next().unwrap();
+                let named = |p: &&serde_json::Value| p["in"] == "path" && p["name"] == name;
+                if !parameters.iter().any(|p| named(&p)) {
+                    miss(&format!("does not declare `{name}` of its path"));
+                }
+            }
             if has("500") {
                 miss("documents 500, which is always a bug");
             }
@@ -311,6 +326,10 @@ fn every_operation_documents_its_refusals_and_their_bodies() {
                 // Written once, for every operation that can answer it.
                 let shared = response["$ref"].as_str().map(|r| &r[1..]);
                 let response = shared.map_or(response, |at| doc.pointer(at).unwrap());
+                // The HTTP library answers a 414, and with no body.
+                if status == "414" {
+                    continue;
+                }
                 if status.starts_with(['4', '5']) && !response["content"]["text/plain"].is_object()
                 {
                     miss(&format!("{status} names no text body"));
@@ -324,6 +343,66 @@ fn every_operation_documents_its_refusals_and_their_bodies() {
         doc["paths"]["/v1/secrets"]["post"]["responses"]["403"]["content"]["application/json"]
             ["schema"]["anyOf"][0]["$ref"],
         "#/components/schemas/StepUpRefusal"
+    );
+}
+
+/// What `just test api` does with each operation.
+const API_TEST_PLAN: &str = include_str!("../../../../../deploy/kind/api-test/operations.txt");
+
+/// Every operation has one line in the plan, with a class and marks that
+/// exist.
+/// Kills: a new route that nobody decided how to test, and one that takes the
+/// seed's data away in the middle of a run; a renamed or a removed operation
+/// that stays in the plan; a misspelt mark, which would do nothing; and a route
+/// the document calls public because of where its path starts, which nothing
+/// would then call without a credential.
+#[test]
+fn every_operation_has_a_class_in_the_api_test_plan() {
+    let mut planned: std::collections::BTreeMap<&str, bool> = Default::default();
+    let mut wrong = Vec::new();
+    for line in API_TEST_PLAN.lines() {
+        let line = line.split('#').next().unwrap().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((id, plan)) = line.split_once(' ') else {
+            wrong.push(format!("`{line}` names no class"));
+            continue;
+        };
+        let (class, marks) = plan.split_once(',').unwrap_or((plan, ""));
+        let public = marks.split(',').any(|mark| mark == "public");
+        if planned.insert(id, public).is_some() {
+            wrong.push(format!("{id} has two lines"));
+        }
+        if !["all", "last", "sweep"].contains(&class) {
+            wrong.push(format!("{id}: no class `{class}`"));
+        }
+        for mark in marks.split(',').filter(|m| !m.is_empty()) {
+            if !["must", "public", "admin", "owner", "own", "404", "410"].contains(&mark) {
+                wrong.push(format!("{id}: no mark `{mark}`"));
+            }
+        }
+    }
+    let doc: serde_json::Value = serde_json::from_str(&scarab_server::openapi_json()).unwrap();
+    for item in doc["paths"].as_object().unwrap().values() {
+        for op in item.as_object().unwrap().values() {
+            let Some(id) = op["operationId"].as_str() else {
+                continue;
+            };
+            let public = op["security"].as_array().is_none_or(Vec::is_empty);
+            match planned.remove(id) {
+                Some(said) if said == public => {}
+                Some(_) => wrong.push(format!(
+                    "{id}: the document and the mark `public` do not agree"
+                )),
+                None => wrong.push(format!("{id} has no line: give it a class")),
+            }
+        }
+    }
+    wrong.extend(planned.keys().map(|id| format!("{id} is no operation")));
+    assert!(
+        wrong.is_empty(),
+        "deploy/kind/api-test/operations.txt: {wrong:#?}"
     );
 }
 

@@ -16,7 +16,10 @@
 //! - a text with no document (empty, blank or comments only), and text
 //!   after a `...` document end, are refused;
 //! - a raw control character, other than tab, line feed and carriage
-//!   return, and U+FFFE and U+FFFF are refused, as libyaml refused them.
+//!   return, and U+FFFE and U+FFFF are refused, as libyaml refused them;
+//! - the NUL character is refused also as an escape (`"\0"`): Postgres stores
+//!   it neither in `text` nor in `jsonb`, and a command line, an environment
+//!   variable and a path cannot hold it.
 //!
 //! Error messages name the field path, line and column and never quote
 //! source lines: the text may hold secrets (`SCARAB_CONNECTIONS`, OAuth
@@ -81,6 +84,7 @@ impl std::error::Error for Error {}
 /// Reads one YAML document into `T` with the fixed options above.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     check_text(text)?;
+    refuse_escaped_nul(text)?;
     let path = RefCell::new(None::<String>);
     serde_saphyr::with_deserializer_from_str_with_options(text, options(text.len()), |de| {
         serde_path_to_error::deserialize(de).map_err(|e| {
@@ -163,6 +167,15 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String, String> {
 /// feed, as Policies did before this reader.
 pub fn check_text(text: &str) -> Result<(), Error> {
     if let Some((at, c)) = text.char_indices().find(|&(_, c)| !allowed(c)) {
+        let why = match c {
+            '\0' => "the YAML holds the NUL character (U+0000), which Scarab cannot store".into(),
+            _ => format!(
+                "the YAML holds the character U+{:04X}, which YAML does not allow; \
+                 write it as an escape (`\\u{:04X}`) inside a double-quoted string",
+                u32::from(c),
+                u32::from(c)
+            ),
+        };
         // YAML ends a line at LF, CRLF or a lone CR.
         let before = &text[..at];
         let line = before.replace("\r\n", "\n").matches(['\n', '\r']).count() as u64 + 1;
@@ -173,12 +186,7 @@ pub fn check_text(text: &str) -> Result<(), Error> {
             + 1;
         return Err(Error {
             path: None,
-            message: format!(
-                "the YAML holds the character U+{:04X}, which YAML does not allow; \
-                 write it as an escape (`\\u{:04X}`) inside a double-quoted string",
-                u32::from(c),
-                u32::from(c)
-            ),
+            message: why,
             location: Some((line, column)),
         });
     }
@@ -215,6 +223,32 @@ pub fn check_text(text: &str) -> Result<(), Error> {
             message: "the YAML holds no document".into(),
             location: None,
         });
+    }
+    Ok(())
+}
+
+/// Refuses a double-quoted string or key with an escape for U+0000. In every
+/// other style the same letters are a backslash and digits, as in
+/// `tr '\0' '\n'`.
+fn refuse_escaped_nul(text: &str) -> Result<(), Error> {
+    let written = ["\\0", "\\x00", "\\u0000", "\\U00000000"];
+    if !written.iter().any(|escape| text.contains(escape)) {
+        return Ok(());
+    }
+    for item in granit_parser::Parser::new_from_str(text) {
+        // What does not parse is the reader's to refuse.
+        let Ok((event, span)) = item else {
+            return Ok(());
+        };
+        if matches!(&event, granit_parser::Event::Scalar(value, ..) if value.contains('\0')) {
+            return Err(Error {
+                path: None,
+                message: "Scarab cannot store the NUL character (U+0000) in the string that \
+                          starts here"
+                    .into(),
+                location: Some((span.start.line() as u64, span.start.col() as u64 + 1)),
+            });
+        }
     }
     Ok(())
 }
@@ -322,6 +356,39 @@ mod tests {
         let doc: Doc = from_str("name: \"a\tb\"\r\nwith: {}\r\n").unwrap();
         assert_eq!(doc.name, "a\tb");
         assert!(doc.env.is_empty() && doc.with.is_empty());
+    }
+
+    /// Kills: a NUL from a file that reaches Postgres; and a script with `\0`
+    /// in it that is refused.
+    #[test]
+    fn an_escaped_nul_is_refused_and_a_backslash_before_a_zero_is_not() {
+        for text in [
+            r#"name: "a\0b""#,
+            r#"name: "a\x00b""#,
+            r#"name: "a\u0000b""#,
+            r#"name: "a\U00000000b""#,
+        ] {
+            let e = from_str::<Doc>(text).unwrap_err();
+            assert!(e.to_string().contains("NUL"), "{text}: {e}");
+            assert_eq!(e.location(), Some((1, 7)), "{text}");
+        }
+        // A raw one: the advice to write it as an escape would be wrong.
+        let e = from_str::<Doc>("name: a\0b").unwrap_err();
+        assert!(e.to_string().contains("NUL"), "{e}");
+        assert!(!e.to_string().contains("escape"), "{e}");
+        let e = from_str::<serde_json::Value>(r#"{ "a\0": 1 }"#).unwrap_err();
+        assert!(e.to_string().contains("NUL"), "{e}");
+        for text in [
+            r#"name: tr '\0' ' '"#,
+            r#"name: 'a\0'"#,
+            r#"name: "a\\0""#,
+            "name: |\n  a\\0\n",
+        ] {
+            assert!(
+                from_str::<Doc>(text).unwrap().name.contains(r"\0"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

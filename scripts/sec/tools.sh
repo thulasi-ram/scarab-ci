@@ -39,6 +39,11 @@ ZIZMOR_VERSION=v1.33.1
 CARGO_DENY_VERSION=0.22.3
 SYFT_VERSION=1.58.0
 COSIGN_VERSION=v3.1.7
+# Not installed here: deploy/kind/api-test.sh (`just test api`) reads this line
+# and runs the image in the kind cluster. Dependabot does not watch it. 4.36.5,
+# of 2026-12-22, is two weeks old on 2027-01-05.
+# shellcheck disable=SC2034
+SCHEMATHESIS_IMAGE=schemathesis/schemathesis:4.36.2@sha256:ccccf0d63018d7905cab8bb507f54fe92242cc30788c49cd31d2da5f63669cee
 
 # name  url  sha256  member-in-archive (empty: the download is the binary)
 spec() {

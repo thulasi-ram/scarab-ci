@@ -3,7 +3,7 @@
 # as an org admin installs any library, from the in-cluster Forgejo: no
 # install reads github.com.
 #
-#   deploy/kind/libs.sh install <org>     # dev and e2e modes (up.sh runs it)
+#   deploy/kind/libs.sh install <org>     # dev, e2e and api modes (up.sh runs it)
 #   deploy/kind/libs.sh connection <org>  # print the id of <org>'s Forgejo
 #                                         # connection, made if needed
 #
@@ -35,7 +35,7 @@
 #      stack pushes, so its push Step exits without pushing (it still pulls
 #      the push image the library pins).
 #
-# The calls carry no credential: dev and e2e modes run SCARAB_DEV_INSECURE,
+# The calls carry no credential: dev, e2e and api modes run SCARAB_DEV_INSECURE,
 # so step-up is off. Idempotent.
 set -euo pipefail
 
@@ -54,8 +54,8 @@ case "$cmd" in
 esac
 mode="$(cat "$state/mode" 2>/dev/null || true)"
 case "$mode" in
-  dev|e2e) ;;
-  *) die "libs.sh runs in dev or e2e mode (the release is in '${mode:-no}' mode)" ;;
+  dev|e2e|api) ;;
+  *) die "libs.sh runs in dev, e2e or api mode (the release is in '${mode:-no}' mode)" ;;
 esac
 [ -f "$state/forgejo.env" ] || die "no $state/forgejo.env; forgejo.sh seeds it (just stack up)"
 token="$(env_get "$state/forgejo.env" SCARAB_TEST_FORGEJO_TOKEN)"

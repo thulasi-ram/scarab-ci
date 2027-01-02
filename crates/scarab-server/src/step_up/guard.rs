@@ -34,6 +34,11 @@ pub struct RouteEntry {
     /// Set for a crown jewel whose handler reads a strict query: a query it
     /// would refuse is 400 before any passkey is asked for.
     pub query_check: Option<QueryCheck>,
+    /// The body is not the caller's text for Scarab to store: a file, a
+    /// forge's delivery, a plugin's call, text that is only compared, or
+    /// results whose handler replaces what cannot be stored. A NUL in it is not
+    /// refused.
+    pub raw_body: bool,
 }
 
 /// The body limit the guard buffers within: axum's default

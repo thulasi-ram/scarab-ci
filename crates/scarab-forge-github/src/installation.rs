@@ -37,7 +37,7 @@ pub struct InstallationSync {
 /// for deliveries that are not installation events. Pure — unit-testable
 /// without a network.
 pub fn installation_sync(delivery: &WebhookDelivery) -> Option<InstallationSync> {
-    let p = &delivery.payload;
+    let p = &*scarab_forge::without_nul(&delivery.payload);
     let installation_id = p.pointer("/installation/id").and_then(Value::as_u64)?;
     let account = p
         .pointer("/installation/account/login")
@@ -158,6 +158,23 @@ mod tests {
             signature: None,
             payload,
         }
+    }
+
+    /// Kills: an account or a repository stored with a NUL from the payload.
+    #[test]
+    fn a_nul_in_an_installation_is_dropped() {
+        let created = |account: &str, repo: &str| {
+            installation_sync(&delivery(
+                "installation",
+                json!({
+                    "action": "created",
+                    "installation": { "id": 77, "account": { "login": account, "id": 4321 } },
+                    "repositories": [{ "full_name": repo }]
+                }),
+            ))
+            .unwrap()
+        };
+        assert_eq!(created("ac\0me", "acme/w\0eb"), created("acme", "acme/web"));
     }
 
     #[test]

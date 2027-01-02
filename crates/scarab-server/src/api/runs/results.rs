@@ -280,15 +280,3 @@ fn replace_nul_in_results(
         .map(|(k, v)| (text(k), value(v)))
         .collect()
 }
-
-/// A 400 when a dispatch `reason` holds a NUL (U+0000): Postgres cannot store
-/// it as the Run's Headline, so it failed the write with a 500 (git-bug
-/// 10584e2).
-pub(crate) fn refuse_nul_reason(reason: Option<&str>) -> Result<(), ApiError> {
-    if reason.is_some_and(|r| r.contains('\0')) {
-        return Err(ApiError::BadRequest(
-            "reason contains a NUL character".into(),
-        ));
-    }
-    Ok(())
-}

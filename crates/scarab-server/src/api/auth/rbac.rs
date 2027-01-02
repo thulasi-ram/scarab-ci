@@ -35,10 +35,13 @@ pub struct BindingRequest {
 }
 
 /// `DELETE /v1/orgs/{org}/bindings` query; a key it does not name is 400.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindingQuery {
+    /// The person: a handle (`github:alice`) or a Principal id.
     subject: String,
+    /// The repository the role is in, when it is not the org's.
     #[serde(default)]
     project: Option<String>,
 }
@@ -82,7 +85,7 @@ pub struct ImportBindingsRequest {
 }
 
 /// List an org's live bindings (org- and project-scoped). Administer.
-#[utoipa::path(get, path = "/v1/orgs/{org}/bindings", summary = "List an org's role bindings", responses((status = 200, body = [BindingDto]), (status = 403, description = "not an org admin")))]
+#[utoipa::path(get, path = "/v1/orgs/{org}/bindings", params(("org" = String, Path, description = "org")), summary = "List an org's role bindings", responses((status = 200, body = [BindingDto]), (status = 403, description = "not an org admin")))]
 pub(crate) async fn list_bindings(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -295,7 +298,7 @@ pub(super) async fn administered_org(
 /// project named ignoring ASCII case, 409 when the org has none of the name),
 /// replacing the one they hold there. [`change_role`] says who may.
 /// Native bindings are authoritative — no import ever overwrites them.
-#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", request_body = BindingRequest, responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project, or the change would leave the org without an owner")))]
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", params(("org" = String, Path, description = "org")), summary = "Natively grant a role", request_body = BindingRequest, responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project, or the change would leave the org without an owner")))]
 pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -385,7 +388,7 @@ pub struct PrincipalDto {
 /// role to someone who has signed in but never opened the org. Outside the
 /// org that person is returned by id and handle only: no display name and
 /// no linked accounts.
-#[utoipa::path(get, path = "/v1/orgs/{org}/principals", summary = "Search users for a grant or approver entry", params(("q" = String, Query, description = "handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone")), responses((status = 200, body = [PrincipalDto]), (status = 403, description = "not an org admin")))]
+#[utoipa::path(get, path = "/v1/orgs/{org}/principals", summary = "Search users for a grant or approver entry", params(("org" = String, Path, description = "org"), ("q" = String, Query, description = "handle prefix, or a display-name fragment, among the people the org knows; an exact handle finds anyone")), responses((status = 200, body = [PrincipalDto]), (status = 403, description = "not an org admin")))]
 pub(crate) async fn search_principals(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -462,7 +465,7 @@ const PRINCIPAL_SEARCH_LIMIT: usize = 20;
 
 /// Natively revoke `subject`'s binding at the scope — a durable tombstone a
 /// later forge import cannot resurrect. [`change_role`] says who may.
-#[utoipa::path(delete, path = "/v1/orgs/{org}/bindings", summary = "Natively revoke a role - a durable tombstone", responses((status = 204, description = "revoked"), (status = 409, description = "they are the org's only owner")))]
+#[utoipa::path(delete, path = "/v1/orgs/{org}/bindings", params(("org" = String, Path, description = "org"), BindingQuery), summary = "Natively revoke a role - a durable tombstone", responses((status = 204, description = "revoked"), (status = 409, description = "they are the org's only owner")))]
 pub(crate) async fn delete_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -509,7 +512,7 @@ pub(crate) async fn delete_binding(
 /// it, so it cannot give anyone more than the caller has. Native grants
 /// and native revokes are never touched, and authorization keeps reading only
 /// native storage: the forge is consulted here, not on the authz hot path.
-#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", summary = "Seed (and re-sync) bindings from forge collaborators", request_body = ImportBindingsRequest, responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
+#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "Seed (and re-sync) bindings from forge collaborators", request_body = ImportBindingsRequest, responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
 pub(crate) async fn import_bindings(
     State(st): State<AppState>,
     headers: HeaderMap,
