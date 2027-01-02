@@ -161,7 +161,7 @@ jobs:
   e2e-b:
     if: *labelled
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 3
     permissions: *read
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
