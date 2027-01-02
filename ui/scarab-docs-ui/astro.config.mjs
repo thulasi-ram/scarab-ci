@@ -57,6 +57,7 @@ export default defineConfig({
       components: {
         Header: './src/components/VersionedHeader.astro',
         Banner: './src/components/VersionBanner.astro',
+        PageTitle: './src/components/PageTitle.astro',
         Sidebar: './src/components/Sidebar.astro',
       },
       customCss: [

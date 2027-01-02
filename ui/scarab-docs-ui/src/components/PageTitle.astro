@@ -1,0 +1,105 @@
+---
+// PageTitle override: a chronicle article opens with its picture, and its date
+// and title on a dark card, like the featured article on /articles/. Every
+// other page keeps the theme's title.
+import LucodePageTitle from 'lucode-starlight/components/overrides/PageTitle.astro';
+import { articles, guide } from '../lib/chronicle';
+import DotArt from './DotArt.astro';
+
+const { entry } = Astro.locals.starlightRoute;
+const article = [...articles, guide].find((a) => entry.id === `articles/${a.slug}`);
+---
+
+{
+  article ? (
+    <div class="article-hero">
+      <div class="card">
+        <div class="caption">
+          <p class="date">{article.date}</p>
+          <h1 id="_top">{entry.data.title}</h1>
+          {/* After the h1: the table of contents marks "Overview" while an
+              element that follows the title is at the top of the window. */}
+          <DotArt icon={article.icon} tone={article.tone} class="hero-art" />
+        </div>
+      </div>
+      <p class="description">{entry.data.description}</p>
+    </div>
+  ) : (
+    <LucodePageTitle />
+  )
+}
+
+<style>
+  .card {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: flex-end;
+    min-height: 22rem;
+    margin-bottom: 1.5rem;
+  }
+  .card :global(.hero-art) {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+  }
+  .card :global(.hero-art svg) {
+    position: absolute;
+    top: -2.5rem;
+    right: -1rem;
+    width: 24rem;
+    height: 24rem;
+    transform: rotate(-12deg);
+  }
+  .caption {
+    max-width: 30rem;
+    padding: 1.25rem 1.5rem 1.4rem;
+    background: oklch(15% 0.01 160);
+  }
+  .date {
+    margin: 0 0 0.5rem;
+    font: 500 0.75rem/1.4 var(--sl-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: oklch(78% 0.012 160);
+  }
+  .caption h1#_top {
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-wrap: balance;
+    color: #fff;
+    scroll-margin: 5rem;
+  }
+  .description {
+    margin: 0;
+    font-size: 1.0625rem;
+    line-height: 1.65;
+    text-wrap: pretty;
+    color: var(--muted-foreground);
+  }
+  @media (max-width: 640px) {
+    .card {
+      display: block;
+      min-height: 0;
+      padding-top: 12rem;
+    }
+    .card :global(.hero-art) {
+      bottom: auto;
+      height: 12rem;
+    }
+    .card :global(.hero-art svg) {
+      top: -1rem;
+      right: -0.5rem;
+      width: 15rem;
+      height: 15rem;
+    }
+    .caption {
+      max-width: none;
+    }
+    .caption h1#_top {
+      font-size: 1.5rem;
+    }
+  }
+</style>

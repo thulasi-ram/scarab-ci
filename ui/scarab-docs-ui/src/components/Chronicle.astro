@@ -2,28 +2,15 @@
 // The Chronicle page (/articles/): one featured article, then every other one,
 // newest first, with a Related list beside them.
 //
-// To add an article, add a line to `articles`. The title comes from the
-// article's own page. The date is when the thing happened; the article says
-// when it was published.
+// The articles are in src/lib/chronicle.ts.
 import { getEntry } from 'astro:content';
 import { DOCS_BASE } from '../lib/docs-env.mjs';
+import { articles, FEATURED, guide } from '../lib/chronicle';
 import DotArt from './DotArt.astro';
 
-const FEATURED = 'four-bugs-from-a-model-checker';
-
-const articles = [
-  { slug: 'ci-server-restart', date: '1 Jan 2027', blurb: 'Our README says two other tools lose builds when they restart. We go and read the issues it links to.' },
-  { slug: 'model-checking-a-race', date: '25 Dec 2026', blurb: 'The model has passed for three weeks. We split one of its moves in two and find what it was hiding.' },
-  { slug: 'four-bugs-from-a-model-checker', date: '1 Dec 2026', blurb: 'Reviewers find five bugs in the same corner. We write a model of it, to see if a program would have found them.' },
-  { slug: 'half-delivered-webhooks', date: '22 Nov 2026', blurb: 'A webhook is marked as done before it is, and pressing Redeliver does nothing.' },
-  { slug: 'the-leader-that-came-back', date: '1 Nov 2026', blurb: 'A leader is paused, replaced, and wakes up with a write still in its hand. The fix takes three tries.' },
-  { slug: 'deleting-the-deployment-tracker', date: '28 Oct 2026', blurb: 'The deployments board is six days old, tested and merged. It is also turning us into a different product.' },
-  { slug: 'the-cache-rule', date: '3 Aug 2026', blurb: 'We write one rule in place of a replication protocol, and find our own code breaking it.' },
-  { slug: 'sharing-files-between-pods', date: 'Jul–Aug 2026', blurb: 'We measure, guess wrong about which half is slow, and build 10,000 lines to speed up the fast half.' },
-];
-
+const forgejo = await withTitle(guide);
 const related = [
-  { kind: 'Guide', title: 'Forgejo CI on Kubernetes: your options in 2027', path: 'articles/forgejo-ci-on-kubernetes', icon: 'git-branch', tone: 'emerald' },
+  { kind: 'Guide', title: forgejo.title, path: `articles/${guide.slug}`, icon: guide.icon, tone: guide.tone },
   { kind: 'Compare', title: 'Scarab and Jenkins', path: 'compare/jenkins', icon: 'container', tone: 'gold' },
   { kind: 'Compare', title: 'Scarab and Argo Workflows', path: 'compare/argo-workflows', icon: 'waypoints', tone: 'copper' },
   { kind: 'Compare', title: 'All six tools, side by side', path: 'compare', icon: 'boxes', tone: 'emerald' },
@@ -45,7 +32,7 @@ const rest = all.filter((a) => a !== featured);
   <section>
     <p class="intro">How Scarab got to be the way it is, newest first. The dates are when things happened. Each article says when it was published.</p>
     <a class="featured" href={featured.href}>
-      <DotArt icon="bug" tone="copper" class="bug" />
+      <DotArt icon={featured.icon} tone={featured.tone} class="picture" />
       <span class="caption">
         <span class="mono">Featured · {featured.date}</span>
         <strong class="title">{featured.title}</strong>
@@ -189,11 +176,11 @@ const rest = all.filter((a) => a !== featured);
     margin-bottom: 1.25rem;
   }
 
-  .featured :global(.bug) {
+  .featured :global(.picture) {
     position: relative;
     height: 24rem;
   }
-  .featured :global(.bug svg) {
+  .featured :global(.picture svg) {
     position: absolute;
     top: -3rem;
     right: 2rem;
@@ -290,10 +277,10 @@ const rest = all.filter((a) => a !== featured);
     aside {
       padding: 1.5rem 0 0;
     }
-    .featured :global(.bug) {
+    .featured :global(.picture) {
       height: 13rem;
     }
-    .featured :global(.bug svg) {
+    .featured :global(.picture svg) {
       top: -1rem;
       right: 0;
       width: 16rem;
