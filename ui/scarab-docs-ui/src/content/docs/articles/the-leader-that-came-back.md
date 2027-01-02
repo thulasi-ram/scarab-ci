@@ -95,8 +95,3 @@ back a request that has already left for another system. For that, each attempt 
 [its own token](/scarab-ci/tech/adr/0021-double-effect-fencing/) to pass along, and the other system has to check it.
 
 If you have a lease somewhere, try this: pause the holder for twice the lease time, wake it, and read what it writes.
-
----
-
-**Next in the chronicle:** the same month, a delivery that was marked as done before it was.
-[The webhook that was only half delivered](/scarab-ci/articles/half-delivered-webhooks/).

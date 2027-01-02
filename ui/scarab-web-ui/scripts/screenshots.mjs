@@ -6,7 +6,9 @@
 //
 // SHOTS lists every screenshot the README and the docs site show, at the size
 // it is committed in. Every shot uses the same look (THEME and PALETTE below). One capture can be committed at several paths
-// (the README and the docs site share two). `check` writes the fresh capture
+// (the README and the docs site share two). `clip` ([x, y, width, height])
+// commits a part of the page, and `scale` captures at that many pixels per CSS
+// pixel, for a picture the docs show in a narrow column. `check` writes the fresh capture
 // and a diff image per file to target/release-screenshots/ (or $SCREENSHOT_OUT)
 // and exits 1 when any file drifted: a different size, or more than
 // MAX_RATIO of its pixels differing by more than CHANNEL_DELTA in a channel.
@@ -40,6 +42,9 @@ const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
 // The run that reused an earlier run's file (FILE_REUSED_RUN_ID in
 // src/mock/runs.ts).
 const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
+// The run with a shared database, a rerun and a manual gate (RICH_RUN_ID in
+// src/mock/runs.ts).
+const RICH_RUN_ID = "0190f8a2000071fb8c0099887766ccdd";
 
 /** A list of acme's repositories, as the dashboard keeps its own in the browser
  * (src/visited.ts). */
@@ -152,6 +157,44 @@ const SHOTS = [
       await page.locator(".ri-files").getByRole("link", { name: "Download" }).waitFor();
     },
   },
+  {
+    // articles/four-bugs-from-a-model-checker.md: a pull request's run with a
+    // shared database and a rerun, waiting for Approve or Reject.
+    name: "chronicle-run",
+    path: `/acme/scarab/runs/${RICH_RUN_ID}`,
+    size: [1160, 1000],
+    clip: [0, 100, 1160, 756],
+    scale: 2,
+    files: ["ui/scarab-docs-ui/src/assets/chronicle-run.jpg"],
+  },
+  {
+    // articles/ci-server-restart.md: a step that passed on an automatic retry.
+    name: "chronicle-tries",
+    path: `/acme/scarab/runs/${RICH_RUN_ID}`,
+    size: [1000, 1400],
+    clip: [36, 850, 928, 391],
+    scale: 2,
+    files: ["ui/scarab-docs-ui/src/assets/chronicle-tries.jpg"],
+    async act(page) {
+      await page.getByText("build", { exact: true }).first().click();
+      await page.mouse.move(0, 0);
+    },
+  },
+  {
+    // articles/forgejo-ci-on-kubernetes.md: the form that adds a Forgejo.
+    name: "chronicle-forgejo",
+    path: "/orgs/acme/settings/connections",
+    size: [1100, 840],
+    clip: [230, 70, 640, 645],
+    scale: 2,
+    files: ["ui/scarab-docs-ui/src/assets/chronicle-forgejo.jpg"],
+    async act(page) {
+      await page.getByRole("button", { name: "Add forge connection" }).click();
+      await page.getByText("Forgejo or Codeberg").click();
+      await page.getByPlaceholder("https://codeberg.org").fill("https://git.acme.dev");
+      await page.getByPlaceholder("token (write-only)").fill("x".repeat(24));
+    },
+  },
 ];
 
 /** Where a file-input capture writes the dialog's HTML when a wait in it
@@ -211,7 +254,7 @@ async function capture(browser, shot) {
   const [width, height] = shot.size;
   const context = await browser.newContext({
     viewport: { width, height },
-    deviceScaleFactor: 1,
+    deviceScaleFactor: shot.scale ?? 1,
     colorScheme: THEME,
     reducedMotion: "reduce",
   });
@@ -225,7 +268,9 @@ async function capture(browser, shot) {
   await page.evaluate(() => document.fonts.ready);
   if (shot.act) await shot.act(page);
   await page.waitForTimeout(500);
-  const jpeg = await page.screenshot({ type: "jpeg", quality: QUALITY, animations: "disabled" });
+  const [x, y, clipWidth, clipHeight] = shot.clip ?? [0, 0, width, height];
+  const clip = { x, y, width: clipWidth, height: clipHeight };
+  const jpeg = await page.screenshot({ type: "jpeg", quality: QUALITY, animations: "disabled", clip });
   await context.close();
   return jpeg;
 }

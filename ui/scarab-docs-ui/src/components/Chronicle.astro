@@ -1,0 +1,302 @@
+---
+// The Chronicle page (/articles/): one featured article, then every other one,
+// newest first, with a Related list beside them.
+//
+// The articles are in src/lib/chronicle.ts.
+import { getEntry } from 'astro:content';
+import { DOCS_BASE } from '../lib/docs-env.mjs';
+import { articles, FEATURED, guide } from '../lib/chronicle';
+import DotArt from './DotArt.astro';
+
+const forgejo = await withTitle(guide);
+const related = [
+  { kind: 'Guide', title: forgejo.title, path: `articles/${guide.slug}`, icon: guide.icon, tone: guide.tone },
+  { kind: 'Compare', title: 'Scarab and Jenkins', path: 'compare/jenkins', icon: 'container', tone: 'gold' },
+  { kind: 'Compare', title: 'Scarab and Argo Workflows', path: 'compare/argo-workflows', icon: 'waypoints', tone: 'copper' },
+  { kind: 'Compare', title: 'All six tools, side by side', path: 'compare', icon: 'boxes', tone: 'emerald' },
+  { kind: 'Records', title: 'Every decision, including the ones we reversed', path: 'tech/adr/readme', icon: 'git-commit', tone: 'gold' },
+] as const;
+
+/** The title and link of an article; a slug with no page fails the build. */
+async function withTitle<T extends { slug: string }>(item: T) {
+  const entry = await getEntry('docs', `articles/${item.slug}`);
+  if (!entry) throw new Error(`Chronicle: no article "${item.slug}"`);
+  return { ...item, title: entry.data.title, href: `${DOCS_BASE}articles/${item.slug}/` };
+}
+const all = await Promise.all(articles.map(withTitle));
+const featured = all.find((a) => a.slug === FEATURED)!;
+const rest = all.filter((a) => a !== featured);
+---
+
+<div class="chronicle not-content">
+  <section>
+    <p class="intro">How Scarab got to be the way it is, newest first. The dates are when things happened. Each article says when it was published.</p>
+    <a class="featured" href={featured.href}>
+      <DotArt icon={featured.icon} tone={featured.tone} class="picture" />
+      <span class="caption">
+        <span class="mono">Featured · {featured.date}</span>
+        <strong class="title">{featured.title}</strong>
+        <span class="blurb">{featured.blurb}</span>
+      </span>
+    </a>
+    <ul class="rows">
+      {
+        rest.map((a) => (
+          <li>
+            <a href={a.href}>
+              <span class="mono">{a.date}</span>
+              <span>
+                <h2 class="title">{a.title}</h2>
+                <span class="blurb">{a.blurb}</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+      <li>
+        <a href={`${DOCS_BASE}tech/adr/0005-tenancy-and-k8s-only/`}>
+          <span class="mono">12 Jul 2026</span>
+          <span>
+            <h2 class="title">Kubernetes, and nowhere else</h2>
+            <span class="blurb">The first commit has 30 design decisions in it and no product. This is one of them.</span>
+          </span>
+        </a>
+      </li>
+    </ul>
+  </section>
+
+  <aside>
+    <h2 class="mono">Related</h2>
+    <ul>
+      {
+        related.map(({ kind, title, path, icon, tone }) => (
+          <li>
+            <a class="thumb" href={`${DOCS_BASE}${path}/`}>
+              <DotArt icon={icon} tone={tone} class="tile" />
+              <span>
+                <span class="mono">{kind}</span>
+                <span class="name">{title}</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </aside>
+</div>
+
+<style is:global>
+  /* This page is wider than a docs page, and its title panel is for screen
+     readers and search only: the top bar already says Chronicle. */
+  body:has(.chronicle) :is(main, .content-panel, .sl-container) {
+    max-width: none;
+  }
+  body:has(.chronicle) main > :has(h1#_top):not(:has(.chronicle)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  body:has(.chronicle) .nav-bar a[href$='/articles/'] {
+    text-decoration: underline;
+    text-decoration-color: var(--scarab-emerald);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.45em;
+  }
+</style>
+
+<style>
+  .chronicle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 17rem;
+    max-width: 74rem;
+    margin: 0 auto;
+    padding: 1.5rem 0 4rem;
+  }
+  .chronicle :is(h2, h3, p, ul) {
+    margin: 0;
+    padding: 0;
+  }
+  ul {
+    list-style: none;
+  }
+  .chronicle a {
+    color: inherit;
+    text-decoration: none;
+  }
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
+  /* The featured article spans the page; the list and Related share the row
+     below it. */
+  section {
+    display: contents;
+  }
+  .intro,
+  .featured {
+    grid-column: 1 / -1;
+  }
+  .chronicle .rows {
+    margin-top: 1rem;
+    padding-right: 2rem;
+    border-right: 1px dotted var(--border);
+  }
+  aside {
+    margin-top: 1rem;
+    padding: 1.6rem 0 0 2rem;
+  }
+  .mono {
+    font: 500 0.75rem/1.4 var(--sl-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .title {
+    display: block;
+    font-family: var(--scarab-display), sans-serif;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--foreground);
+    text-wrap: balance;
+  }
+  .chronicle a:hover :is(.title, .name) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .blurb,
+  .intro {
+    color: var(--muted-foreground);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+  .chronicle .intro {
+    margin-bottom: 1.25rem;
+  }
+
+  .featured :global(.picture) {
+    position: relative;
+    height: 24rem;
+  }
+  .featured :global(.picture svg) {
+    position: absolute;
+    top: -3rem;
+    right: 2rem;
+    width: 30rem;
+    height: 30rem;
+    transform: rotate(-12deg);
+  }
+
+  .featured {
+    display: block;
+    position: relative;
+  }
+  .caption {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    display: grid;
+    gap: 0.5rem;
+    max-width: 30rem;
+    padding: 1.5rem 1.75rem;
+    background: oklch(15% 0.01 160);
+  }
+  .caption .mono,
+  .caption .blurb {
+    color: oklch(78% 0.012 160);
+  }
+  .caption .title {
+    font-size: 1.6rem;
+    color: #fff;
+  }
+
+  .rows li {
+    border-bottom: 1px solid var(--border);
+  }
+  .rows a {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: 1.5rem;
+    padding: 1.6rem 0;
+  }
+  .rows .mono {
+    padding-top: 0.45rem;
+    text-align: right;
+  }
+  .rows .title {
+    margin-bottom: 0.35rem;
+    font-size: 1.4rem;
+  }
+
+  .chronicle aside h2 {
+    margin-bottom: 0.6rem;
+  }
+  .thumb {
+    display: flex;
+    gap: 0.9rem;
+    align-items: center;
+    padding: 0.7rem 0;
+  }
+  .thumb :global(.tile) {
+    width: 4rem;
+    height: 4rem;
+    padding: 0.4rem;
+  }
+  /* Larger dots, so the icon reads at this size. */
+  .thumb :global(.tile circle) {
+    r: 0.36;
+  }
+  .thumb .mono {
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.7rem;
+  }
+  .name {
+    display: block;
+    font-size: 0.95rem;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--foreground);
+  }
+
+  @media (max-width: 1280px) {
+    .chronicle {
+      padding-inline: 1.25rem;
+    }
+  }
+  @media (max-width: 860px) {
+    .chronicle {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .chronicle .rows {
+      padding: 0;
+      border: 0;
+    }
+    aside {
+      padding: 1.5rem 0 0;
+    }
+    .featured :global(.picture) {
+      height: 13rem;
+    }
+    .featured :global(.picture svg) {
+      top: -1rem;
+      right: 0;
+      width: 16rem;
+      height: 16rem;
+    }
+    .caption {
+      position: static;
+      max-width: none;
+    }
+    .rows a {
+      grid-template-columns: 1fr;
+      gap: 0.4rem;
+    }
+    .rows .mono {
+      padding: 0;
+      text-align: left;
+    }
+  }
+</style>

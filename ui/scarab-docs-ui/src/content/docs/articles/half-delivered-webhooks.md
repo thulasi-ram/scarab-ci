@@ -75,8 +75,3 @@ then it assumes the first try is still running, and answers 409.)
 
 [The webhook answers](/scarab-ci/get-started/deploy-helm/#webhook-deliveries) are in the install guide, and the
 [design record](/scarab-ci/tech/adr/0083-a-redelivery-creates-only-the-runs-a-delivery-is-missing/) has the cases we argued about.
-
----
-
-**Next in the chronicle:** we check a claim in our own README, and it is wrong.
-[What happens to a running build when the CI server restarts?](/scarab-ci/articles/ci-server-restart/)

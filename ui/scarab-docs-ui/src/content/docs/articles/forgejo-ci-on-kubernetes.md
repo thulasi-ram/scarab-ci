@@ -88,6 +88,13 @@ steps:
     command: ["cargo", "test"]
 ```
 
+<figure style="max-width: 30rem">
+
+![The Add forge connection form with Forgejo or Codeberg selected, an instance URL and an access token](../../../assets/chronicle-forgejo.jpg)
+
+<figcaption>Step 2, the connection form.</figcaption>
+</figure>
+
 The result shows up on the commit in Forgejo as `scarab/ci`.
 
 What we have tested: our end-to-end suite starts a real Forgejo in the cluster, connects it, pushes, and

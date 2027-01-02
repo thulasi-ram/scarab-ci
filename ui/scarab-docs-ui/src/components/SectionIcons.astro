@@ -1,0 +1,46 @@
+---
+// The icon tile on each section heading of the docs sidebar and of the phone
+// drawer. The theme draws both lists and takes no icon, so this writes one rule
+// per section, by its place in the sidebar. The look of the headings and links
+// is in src/styles/scarab.css.
+import { Activity, BookOpen, KeyRound, Library, Plug, Rocket, Scale, Truck, Workflow } from 'lucide';
+
+const icons = {
+  'Get started': Rocket,
+  Pipelines: Workflow,
+  Deploying: Truck,
+  'Secrets and access': KeyRound,
+  Integrations: Plug,
+  'Running Scarab': Activity,
+  Compare: Scale,
+  Chronicle: BookOpen,
+  References: Library,
+};
+
+// The tile and the three colours of DotArt.astro, as hex: this is an image.
+const TILE = '#151b18';
+const TONES = ['#70d0a2', '#dbbd72', '#e0956b'];
+
+const tile = (icon: (typeof icons)['Compare'], tone: string) => {
+  const shapes = icon
+    .map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ')}/>`)
+    .join('');
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 40 40"><path fill="${TILE}" d="M-8-8h40v40h-40z"/>` +
+    `<g fill="none" stroke="${tone}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${shapes}</g></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+};
+
+const css = Astro.locals.starlightRoute.sidebar
+  .map(({ label }, i) => {
+    const icon = icons[label as keyof typeof icons];
+    if (!icon) throw new Error(`SectionIcons: no icon for the sidebar section "${label}"`);
+    return (
+      `:is(.sidebar-entries, .links-docs) > .container-sidebar-entry:nth-child(${i + 1}) > .entry-title::before` +
+      `{background-image:${tile(icon, TONES[i % TONES.length]!)}}`
+    );
+  })
+  .join('\n');
+---
+
+<style is:inline set:html={css} />

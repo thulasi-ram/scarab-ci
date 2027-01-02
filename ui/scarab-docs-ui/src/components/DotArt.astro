@@ -1,0 +1,40 @@
+---
+// A dot-matrix icon (baked by ui/brand/ascii, as in Doodle.astro) on a dark
+// tile, in one of the three brand colours. The tile is dark in both themes.
+// Decorative: put the meaning in the text beside it.
+interface Props {
+  icon: string;
+  tone: 'emerald' | 'gold' | 'copper';
+  class?: string;
+}
+const { icon, tone, class: cls } = Astro.props;
+const svgs = import.meta.glob('../../../brand/ascii/generated/doodles/*.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const svg = Object.entries(svgs).find(([path]) => path.endsWith(`/${icon}.svg`))?.[1];
+if (!svg) throw new Error(`DotArt: unknown icon "${icon}" (run npm run bake in ui/brand/ascii)`);
+---
+
+<span class:list={['dot-art', tone, cls]} aria-hidden="true" set:html={svg} />
+
+<style>
+  .dot-art {
+    display: block;
+    flex: none;
+    overflow: hidden;
+    background: oklch(21% 0.012 160);
+  }
+  .dot-art :global(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: currentColor;
+  }
+  .emerald {
+    color: oklch(78% 0.12 162);
+  }
+  .gold {
+    color: oklch(80% 0.11 85);
+  }
+  .copper {
+    color: oklch(73% 0.11 50);
+  }
+</style>

@@ -1,0 +1,19 @@
+---
+// Sidebar override: the theme's sidebar, scrolled so that the current page's
+// link is in view. The list is longer than the window and the theme starts it
+// at the top on every page. The script is inline so it runs before first paint.
+import LucodeSidebar from 'lucode-starlight/components/overrides/Sidebar.astro';
+---
+
+<LucodeSidebar />
+<script is:inline>
+  (() => {
+    const box = document.querySelector('.container-sidebar');
+    const link = box?.querySelector('a[aria-current="page"]');
+    if (!box || !link) return;
+    const b = box.getBoundingClientRect();
+    const l = link.getBoundingClientRect();
+    // 4rem: the fade over the last rows.
+    if (l.bottom > b.bottom - 64) box.scrollTop += l.top - b.top - b.height / 2;
+  })();
+</script>

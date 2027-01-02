@@ -101,8 +101,3 @@ The full notes, with the dead ends, are in our design records:
 [the workspace data path](/scarab-ci/tech/adr/0061-workspace-data-path/),
 [the lazy mount we deleted](/scarab-ci/tech/adr/0062-workspace-export-lazy-without-node-driver/) and
 [packs](/scarab-ci/tech/adr/0067-the-pack-is-the-record/).
-
----
-
-**Next in the chronicle:** the service that carries these files had to survive losing a copy of itself.
-[The cache that isn't allowed to matter](/scarab-ci/articles/the-cache-rule/).

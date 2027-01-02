@@ -51,12 +51,18 @@ export default defineConfig({
           ? [{ tag: /** @type {const} */ ('meta'), attrs: { name: 'robots', content: 'noindex' } }]
           : []),
       ],
+      // No docs sidebar on the chronicle's articles.
+      routeMiddleware: './src/route-data.ts',
       // Docs versioning: the version dropdown rides in the header, the
       // "not the latest" notice in the banner (see the components for why
-      // Header rather than ThemeSelect).
+      // Header rather than ThemeSelect). PageTitle and Footer give a
+      // chronicle article its picture and its next chapter.
       components: {
         Header: './src/components/VersionedHeader.astro',
         Banner: './src/components/VersionBanner.astro',
+        Footer: './src/components/Footer.astro',
+        PageTitle: './src/components/PageTitle.astro',
+        Sidebar: './src/components/Sidebar.astro',
       },
       customCss: [
         // Geist is the face shadcn/ui (and thus the Lucode base) is drawn with —
@@ -80,12 +86,10 @@ export default defineConfig({
         lucode({
           // Links are relative to the site root; Starlight prepends `base`
           // (/scarab-ci/) itself — including it here would double it.
+          // The Docs menu beside them is src/components/DocsMenu.astro; on a
+          // phone the theme's drawer lists these links and the whole sidebar.
           navLinks: [
-            { label: 'Get Started', link: '/get-started/overview/' },
-            { label: 'Usage', link: '/usage/pipeline-syntax/' },
-            { label: 'Compare', link: '/compare/' },
             { label: 'Chronicle', link: '/articles/' },
-            { label: 'References', link: '/reference/api/' },
             // The public demo. Absolute URLs are passed through untouched by
             // the theme (it only rewrites relative links), so no base here.
             {
@@ -106,47 +110,69 @@ export default defineConfig({
           { base: 'reference/api', label: 'API', schema: '../../openapi.json' },
         ]),
       ],
+      // Each section needs an icon in src/components/SectionIcons.astro.
       sidebar: [
         {
-          label: 'Get Started',
+          label: 'Get started',
           items: [
             { label: 'Overview', slug: 'get-started/overview' },
             { label: 'Installation', slug: 'get-started/deploy-helm' },
             { label: 'Run locally', slug: 'get-started/run-locally' },
-            { label: 'Local Development', slug: 'get-started/local-development' },
+            { label: 'Local development', slug: 'get-started/local-development' },
+          ],
+        },
+        // The pages under usage/, by what the reader is doing.
+        {
+          label: 'Pipelines',
+          items: [
+            { label: 'Pipeline syntax', slug: 'usage/pipeline-syntax' },
+            { label: 'Environment variables', slug: 'usage/environment-variables' },
+            { label: 'File parameters', slug: 'usage/file-parameters' },
+            { label: 'Libraries', slug: 'usage/libraries' },
+            { label: 'Runs', slug: 'usage/runs' },
+            { label: 'Run logs', slug: 'usage/run-logs' },
           ],
         },
         {
-          label: 'Usage',
+          label: 'Deploying',
           items: [
-            { label: 'Pipeline Syntax', slug: 'usage/pipeline-syntax' },
-            { label: 'Libraries', slug: 'usage/libraries' },
+            { label: 'Environments', slug: 'usage/environments' },
+            { label: 'Cloud identities', slug: 'usage/cloud-identities' },
+            { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },
+            { label: 'Pushing to Amazon ECR', slug: 'usage/pushing-to-ecr' },
+          ],
+        },
+        {
+          label: 'Secrets and access',
+          items: [
             { label: 'Secrets', slug: 'usage/secrets' },
+            { label: 'Policies', slug: 'usage/policies' },
+            { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },
+            { label: 'Groups', slug: 'usage/groups' },
             { label: 'API tokens', slug: 'usage/api-tokens' },
-            { label: 'Connected apps', slug: 'usage/connected-apps' },
             { label: 'Service accounts', slug: 'usage/service-accounts' },
             { label: 'Security and audits', slug: 'usage/security-and-audits' },
             { label: 'Access reviews and leavers', slug: 'usage/access-reviews' },
-            { label: 'Repository differences', slug: 'usage/repository-differences' },
-            { label: 'Runs', slug: 'usage/runs' },
-            { label: 'File parameters', slug: 'usage/file-parameters' },
-            { label: 'Run logs', slug: 'usage/run-logs' },
-            { label: 'Environments', slug: 'usage/environments' },
-            { label: 'Groups', slug: 'usage/groups' },
-            { label: 'Cloud identities', slug: 'usage/cloud-identities' },
-            { label: 'Policies', slug: 'usage/policies' },
-            { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },
-            { label: 'Exporting settings', slug: 'usage/config-export' },
-            { label: 'Org settings from Helm', slug: 'usage/org-settings-from-helm' },
+          ],
+        },
+        {
+          label: 'Integrations',
+          items: [
+            { label: 'Your own GitHub App', slug: 'usage/github-apps' },
+            { label: 'Connected apps', slug: 'usage/connected-apps' },
+            { label: 'Using Scarab from Claude', slug: 'usage/mcp-plugin' },
             { label: 'Sending events', slug: 'usage/sending-events' },
+            { label: 'Plugin UI (framed)', slug: 'usage/plugin-ui' },
+          ],
+        },
+        {
+          label: 'Running Scarab',
+          items: [
             { label: 'Metrics and alerts', slug: 'usage/metrics' },
             { label: 'Repairs', slug: 'usage/repairs' },
-            { label: 'Your own GitHub App', slug: 'usage/github-apps' },
-            { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },
-            { label: 'Using Scarab from Claude', slug: 'usage/mcp-plugin' },
-            { label: 'Plugin UI (framed)', slug: 'usage/plugin-ui' },
-            { label: 'Pushing to Amazon ECR', slug: 'usage/pushing-to-ecr' },
-            { label: 'Environment Variables', slug: 'usage/environment-variables' },
+            { label: 'Repository differences', slug: 'usage/repository-differences' },
+            { label: 'Exporting settings', slug: 'usage/config-export' },
+            { label: 'Org settings from Helm', slug: 'usage/org-settings-from-helm' },
           ],
         },
         {
@@ -164,16 +190,8 @@ export default defineConfig({
         {
           label: 'Chronicle',
           items: [
+            // The articles themselves are listed on the page (src/lib/chronicle.ts).
             { slug: 'articles' },
-            // In the order things happened; the page footer's previous and next
-            // links follow it.
-            { slug: 'articles/sharing-files-between-pods' },
-            { slug: 'articles/the-cache-rule' },
-            { slug: 'articles/deleting-the-deployment-tracker' },
-            { slug: 'articles/the-leader-that-came-back' },
-            { slug: 'articles/half-delivered-webhooks' },
-            { slug: 'articles/ci-server-restart' },
-            { slug: 'articles/forgejo-ci-on-kubernetes' },
           ],
         },
         {

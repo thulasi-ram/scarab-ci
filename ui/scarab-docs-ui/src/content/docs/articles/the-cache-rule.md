@@ -75,8 +75,3 @@ the day, and see who complains. Anything that breaks is something you were stori
 
 The two design records are [the rule](/scarab-ci/tech/adr/0066-the-depot-is-a-cache/) and
 [what it took to follow it](/scarab-ci/tech/adr/0067-the-pack-is-the-record/).
-
----
-
-**Next in the chronicle:** in October we deleted something that worked,
-[the deployment tracker](/scarab-ci/articles/deleting-the-deployment-tracker/).
