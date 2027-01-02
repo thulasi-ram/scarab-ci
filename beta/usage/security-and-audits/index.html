@@ -1859,7 +1859,7 @@ a valid credential is only counted, and reading settings, Runs or their results 
 <td>for good</td>
 </tr>
 <tr>
-<td>Who deleted a Run’s files early, and why</td>
+<td>Who deleted a Run’s files early, when and why, and how many objects and bytes</td>
 <td>for good</td>
 </tr>
 <tr>
@@ -1943,7 +1943,8 @@ a valid credential is only counted, and reading settings, Runs or their results 
 </tbody>
 </table>
 <p>* After the Run ended. A pipeline can name one of your <a href="/scarab-ci/beta/get-started/deploy-helm/#retention-profiles">retention profiles</a> with other periods. Anyone with Writer can pin a Run, which
-keeps its step outputs and typed secrets for as long as it is pinned.</p>
+keeps its step outputs and typed secrets for as long as it is pinned. An admin of the org can have the files of one Run deleted
+before these periods are over. An output that another Run needs is kept then, and nobody can read it in the Run it was deleted from.</p>
 <p>Scarab opens connections to what you configure: the database, the bucket, the login provider, the forge, libraries, plugins and the event address. It sends us nothing.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="what-else-scarab-does-not-do">What else Scarab does not do</h2><a class="sl-anchor-link" href="#what-else-scarab-does-not-do"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What else Scarab does not do”</span></a></div>
 <ul>
@@ -1951,7 +1952,7 @@ keeps its step outputs and typed secrets for as long as it is pinned.</p>
 <li>It makes no backups. <a href="/scarab-ci/beta/get-started/backup-and-restore/">Backup and restore</a> says what to back up, and how to restore it. We test a dump, a copy of the
 bucket and the checks after a restore, and not the steps with an Ingress or a passkey.  We have not tested it with the backup tools of a cloud.</li>
 <li>It does not delete a Run. An admin can <a href="/scarab-ci/beta/get-started/deploy-helm/#delete-one-runs-files-early">delete one Run’s files early</a>; if a Step
-printed a password, replace the password first.</li>
+printed a password, replace the password first. Results, parameters, backups and old versions in the bucket are not deleted with them.</li>
 <li>It cannot erase one person’s data.</li>
 <li>It records who opened a debug shell in a Step’s Pod, and not what they typed.</li>
 <li>It does not see what people do with <code dir="auto">kubectl</code>, <code dir="auto">psql</code> or in the bucket.</li>

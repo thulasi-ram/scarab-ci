@@ -2345,7 +2345,7 @@ machine, see <a href="/scarab-ci/beta/get-started/local-development/">Local Deve
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_RUN_FILE_DELETION</code></td>
-<td>Whether an admin of an org can delete one Run’s files before their periods are over: <code dir="auto">on</code> (default) or <code dir="auto">off</code> (chart <code dir="auto">retention.runFileDeletion</code>). The server refuses to start on any other word. See <a href="/scarab-ci/beta/get-started/deploy-helm/#delete-one-runs-files-early">Delete one Run’s files early</a>.</td>
+<td>Whether an admin of an org can delete one Run’s files before their periods are over: <code dir="auto">on</code> (default) or <code dir="auto">off</code> (chart <code dir="auto">retention.runFileDeletion</code>). The server refuses to start on any other word. Stored outputs also need <code dir="auto">SCARAB_DEPOT_EXPIRY</code> to be <code dir="auto">on</code>. See <a href="/scarab-ci/beta/get-started/deploy-helm/#delete-one-runs-files-early">Delete one Run’s files early</a>.</td>
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_EVENTS_WEBHOOK_URL</code></td>

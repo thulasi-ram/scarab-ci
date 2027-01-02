@@ -3130,35 +3130,77 @@ logs or artifacts. For each profile that deletes sooner than the server’s own 
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="plaintext"><code><div class="ec-line"><div class="code"><span style="--0:#e6edf3;--1:#1f2328">retention profile `ci` deletes sooner than the server's own period: logs 14d after the Run ended instead of 30d (log_ttl_days). This applies to all Runs that name it, and all that name no profile or one that is not in the file, old ones too.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="retention profile &#x60;ci&#x60; deletes sooner than the server&#x27;s own period: logs 14d after the Run ended instead of 30d (log_ttl_days). This applies to all Runs that name it, and all that name no profile or one that is not in the file, old ones too."><div></div></button></div></figure></div>
 <div class="sl-heading-wrapper level-h3"><h3 id="delete-one-runs-files-early">Delete one Run’s files early</h3><a class="sl-anchor-link" href="#delete-one-runs-files-early"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Delete one Run’s files early”</span></a></div>
 <p>When a Step printed something that must not stay, an admin of the org can delete the files of that one Run before their
-periods are over. <strong>If a credential was printed, replace it first.</strong> Deleting the log does not make it safe.</p>
-<p>The request is for a signed-in browser and asks for a passkey each time; an API token is refused:</p>
-<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="plaintext"><code><div class="ec-line"><div class="code"><span style="--0:#e6edf3;--1:#1f2328">POST /v1/runs/&lt;run id&gt;/file-deletions</span></div></div><div class="ec-line"><div class="code"><span style="--0:#e6edf3;--1:#1f2328">{"logs": true, "artifacts": true, "reason": "a token was printed"}</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="POST /v1/runs/<run id>/file-deletions{&quot;logs&quot;: true, &quot;artifacts&quot;: true, &quot;reason&quot;: &quot;a token was printed&quot;}"><div></div></button></div></figure></div>
+periods are over. <strong>If a credential was printed, replace it first.</strong> Deleting the log does not make it safe: whoever read it still has it.</p>
+<p>On the page of a Run that has ended, open the <strong>⋯</strong> menu and pick <strong>Delete files…</strong>. The dialog says what would go, what another Run still
+needs, and until when the Run could not be rerun. Pick what to delete, give a reason and confirm with your passkey:</p>
 <ul>
-<li>From the answer on, nobody can read or download these files through Scarab: each such read answers 410. A download that
-began before may finish.</li>
-<li>The stored bytes are deleted after that, most of the time within 15 minutes. Logs wait until the forge tokens of
-the Run’s Steps are revoked. A kind is finished when a listing of the bucket shows that none is left, 15 minutes or more after the
-first delete: a cancelled Step has 10 minutes to end, and can store a file until then.</li>
-<li>Until the deletion is finished, the Run cannot be rerun, retried or pinned. <code dir="auto">GET</code> on the same path says how far it is, with the objects
-and bytes it deleted. These numbers can be a little too high or too low when a server stopped in the middle.</li>
-<li>The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
-reason, which everybody who can read the Run can see: <code dir="auto">GET</code> on the same path. A reason has 1 to 200 characters, and one that
-holds a secret of the org of 20 characters or more, or is one, is refused.</li>
-<li>The security event log has <code dir="auto">run.files.deletion_requested</code>, and <code dir="auto">run.files.deletion_finished</code> when all of it is deleted.</li>
+<li><strong>Logs</strong>: what the Steps, their sidecars and the shared services printed.</li>
+<li><strong>Artifacts</strong>. A file published as an artifact is in the stored output of its Step too. To delete it, pick both.</li>
+<li><strong>Stored outputs and inputs</strong>: the workspaces that the Steps left, the files uploaded for the Run and the secrets typed for it. They go together.</li>
 </ul>
-<p>It is refused with 409 while the Run goes on, while its snapshots are pinned and while another deletion of it is not finished.
-<code dir="auto">GET /v1/runs/&lt;run id&gt;/file-deletions/preview</code> says so before.</p>
+<p>From then on nobody can read or download these files through Scarab. The Run page says so in place of each, and each read through the API answers
+410. A download that began before may finish. With the stored outputs deleted, an open debug shell of the Run ends within seconds. The stored bytes go after that:</p>
+<table>
+<thead>
+<tr>
+<th>Files</th>
+<th>When their bytes are deleted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Logs</td>
+<td>most of the time within 15 minutes, once the forge tokens of the Run’s Steps are revoked</td>
+</tr>
+<tr>
+<td>Artifacts</td>
+<td>within minutes. An hour after that Scarab looks once more, for a file that a server stored late</td>
+</tr>
+<tr>
+<td>Secrets typed for the Run</td>
+<td>within minutes</td>
+</tr>
+<tr>
+<td>Stored outputs and uploaded files</td>
+<td>2 to 3 days after the Run ended; for a Run that ended before that, within about 4 hours</td>
+</tr>
+</tbody>
+</table>
+<p>A kind is <strong>deleted</strong> when a listing of the bucket shows that none is left. That is 15 minutes or more after the first delete of a log or an artifact, since a
+cancelled Step has 10 minutes to end and can store a file until then.</p>
+<p><strong>An output that another Run needs is kept.</strong> A later Run does not store a file that an earlier one stored already, so it can need an output of this one. An
+output goes whole or not at all. While another Run needs any file of it, it is kept, and nobody can read it in this Run. From your request on no new
+Run comes to need it: a later Run with the same file stores the file itself. So the output is deleted when the outputs of the Runs that need it at your request
+have reached the end of their period. The dialog names up to 5 such Runs and about when that is. If one of them has not ended or is pinned, nobody can tell,
+and the dialog says that.</p>
+<p>The reverse is possible too: an earlier Run stored a file, and this Run needs it there. Such a file stays in the earlier Run, where it can be read. The
+dialog says when there are any. If one must not stay, delete the outputs of the earlier Run as well.</p>
+<p><strong>Until the deletion is finished, the Run cannot be rerun, retried or pinned.</strong> After it, a Rerun makes the outputs again. A Run with uploaded files or
+typed secrets cannot be rerun after those were deleted: start a new Run.</p>
+<p><strong>Caches.</strong> With the outputs, Scarab forgets the Caches with what this Run saved, also where a later Run restored one and saved it again unchanged. The next
+Run that wants one starts without it. A Cache that a later Run changed before it saved it stays, and can hold files of this one.</p>
+<p>The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
+reason, which everybody who can read the Run can see on its page. It also says how the Run had ended, whether somebody had approved a Gate of it, and how many
+objects and bytes were deleted. A reason has 1 to 200 characters, and one that holds a secret of the org of 20 characters or more, or is one, is
+refused. The security event log has <code dir="auto">run.files.deletion_requested</code>, and <code dir="auto">run.files.deletion_finished</code> when all of it is deleted.</p>
 <p>What is not deleted:</p>
 <ul>
-<li><strong>Stored outputs, files uploaded for the Run and secrets typed for it.</strong> They go when their own period ends, and a request with
-<code dir="auto">"outputs": true</code> is refused. A file published as an artifact is in the stored output of its Step too, and can be read there.</li>
-<li>Caches that the Run saved.</li>
+<li>Results and parameters. If a secret is in one of these, replace the secret.</li>
 <li>Objects in a bucket with versioning or an object lock, until the bucket’s own rule removes them.</li>
 <li>Backups of the bucket and the database. After a restore from one, the files are back and the record may not be: repeat the deletion.</li>
-<li>The same bytes stored by another Run, events that were sent to your event address, what the forge or a plugin was sent, the log
-store that collects the output of your Pods, and what somebody downloaded.</li>
+<li>Copies on the disk of the Data Depot, until it needs the space. Nobody can read them in this Run.</li>
+<li>The same bytes stored by another Run, a file that a Run took from this one before, events that were sent to your event address, what the forge or a
+plugin was sent, the log store that collects the output of your Pods, and what somebody downloaded.</li>
 </ul>
-<p>Upgrade every server before you use it. One of an older version still shows the files until their bytes are deleted.</p>
+<p>Through the API the request needs a signed-in browser and a passkey too; an API token is refused:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="plaintext"><code><div class="ec-line"><div class="code"><span style="--0:#e6edf3;--1:#1f2328">POST /v1/runs/&lt;run id&gt;/file-deletions</span></div></div><div class="ec-line"><div class="code"><span style="--0:#e6edf3;--1:#1f2328">{"logs": true, "artifacts": true, "outputs": true, "reason": "a token was printed"}</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="POST /v1/runs/<run id>/file-deletions{&quot;logs&quot;: true, &quot;artifacts&quot;: true, &quot;outputs&quot;: true, &quot;reason&quot;: &quot;a token was printed&quot;}"><div></div></button></div></figure></div>
+<p>It is refused with 409 while the Run goes on, while its snapshots are pinned, while another deletion of it is not finished, and, with <code dir="auto">outputs</code>, when
+<code dir="auto">SCARAB_DEPOT_EXPIRY</code> is not <code dir="auto">on</code>: nothing would delete them. <code dir="auto">GET</code> on the same path lists the deletions of the Run and how far each is, and
+<code dir="auto">GET /v1/runs/&lt;run id&gt;/file-deletions/preview</code> says what the dialog says.</p>
+<p>Upgrade every server and the Data Depot before you use it. A server of an older version still shows the files until their bytes are deleted. Beside a Depot of
+an older version, a new Run can still come to need an output that you deleted, which then stays until that Run’s own outputs are old enough.</p>
+<p>If you set <code dir="auto">SCARAB_DEPOT_EXPIRY</code> to another word than <code dir="auto">on</code> after a request, nobody can read the outputs and their bytes stay. The Run page says so. They are
+deleted after you set it to <code dir="auto">on</code> again.</p>
 <p><code dir="auto">retention.runFileDeletion: off</code> (<code dir="auto">SCARAB_RUN_FILE_DELETION</code>, default <code dir="auto">on</code>) refuses new requests with 403, for an install that has to
 keep everything. Requests made before go on. The feature also needs passkeys to be on (<code dir="auto">SCARAB_STEP_UP</code>).</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="appearance">Appearance</h3><a class="sl-anchor-link" href="#appearance"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Appearance”</span></a></div>

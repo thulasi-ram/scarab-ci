@@ -1613,7 +1613,8 @@ image, its output workspace snapshot re-materialized at <code>/workspace</code> 
 running <code>sleep</code> so the operator can shell in and debug. The
 live-attach surface needs a still-running step; this one works after the fact.
 Gated behind <code>Administer</code>; the debug Pod is TTL-bounded and torn down when
-the socket closes, as it does when the person loses access. Disabled (404)
+the socket closes, as it does when the person loses access or an admin deletes the
+step&#39;s stored output. Disabled (404)
 unless a debug launcher is wired (k8s only).</p>
 </div><p class="access astro-d4xez5kb">Takes <a href="/scarab-ci/beta/reference/api/#authentication" class="astro-d4xez5kb">an API token or a signed-in session</a>.</p><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Path</h2><div class="api-fields astro-hvk65ij3"><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">id</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>Run id</p>
 </div></div><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">step</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>A step key (preferred) or the authored step id, percent-encoded</p>

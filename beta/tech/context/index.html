@@ -2333,7 +2333,7 @@ ADR-0074 and ADR-0076.</p>
 </tr>
 <tr>
 <td><strong>RunFileDeletion</strong></td>
-<td>An org Admin’s request, with a passkey and a reason, to delete the logs, artifacts or outputs of one ended Run before their retention ends (ADR-0113). Its row closes the files at once: every read answers 410, whatever is still stored. The retention pass deletes the bytes after. Outputs stand for the uploaded files and secret inputs too, and an output another Run needs stays whole. It covers the Attempts the Run had then. Until it is finished the Run cannot be rerun, retried or pinned. The Run and its events stay, and so does the row, for good. <em>Avoid</em>: Run deletion, purge.</td>
+<td>An org Admin’s request, with a passkey and a reason, to delete the logs, artifacts or outputs of one ended Run before their retention ends (ADR-0113). Its row closes the files at once: every read answers 410, whatever is still stored. The retention pass deletes the bytes after, and those of outputs and uploaded files go by the Depot’s expiry pass. Outputs stand for the uploaded files, the secret inputs and the Caches with what the Run saved, too. An output another Run needs stays whole until that Run’s own are old enough, and gets no new borrower. It covers the Attempts the Run had then. Until it is finished the Run cannot be rerun, retried or pinned. The Run and its events stay, and so does the row, for good. <em>Avoid</em>: Run deletion, purge.</td>
 </tr>
 <tr>
 <td><strong>EventRelay</strong></td>
