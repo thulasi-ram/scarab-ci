@@ -1229,7 +1229,7 @@ expired. If the lines name only outputs you have replaced or do not need, you ca
 **What the result covers.** The records that existed during the check. A step that ends later stores new
 content, but it can also share an older file, and that file's copy may go bad after the check read it. So
 set `on` soon after a check that ended with 0. If days have passed, run it again first. Run it again too
-after you restored the database or the bucket from a backup.
+after you [restored the database or the bucket from a backup](/scarab-ci/get-started/backup-and-restore/).
 
 It does not check saved Caches (one with a missing file is a miss, and the step is slower) or what
 `outputs:` left out of a step's published workspace, except that it reads the packs those files are in. It
@@ -2988,6 +2988,11 @@ In a cluster, run it in the server Pod, which has the database URL:
 kubectl exec -n scarab deploy/scarab -c scarab-server -- \
   scarab-server admin grant --org acme --subject github:alice --role member
 ```
+
+## Back up and restore
+
+Scarab makes no backups. Back up Postgres, then the bucket, and keep the master key apart from both.
+[Backup and restore](/scarab-ci/get-started/backup-and-restore/) has the order, the steps of a restore and how to check it.
 
 ## Upgrading to Scarab 0.7
 

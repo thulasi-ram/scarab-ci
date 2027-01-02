@@ -21,7 +21,7 @@ Scarab runs in your Kubernetes cluster, on your database and your bucket. We hos
 | **Master key** | encrypts with the key you give it | making it, and keeping a copy apart from the database backup |
 | **Cluster** | runs each Step in a Pod of its own | its access and its audit log. Whoever can open a shell in the server's Pod or read its Secret has the master key and can give roles |
 | **Changes** | records approvals and the Runs they let through | code review and branch protection on the forge; the history of your Helm values |
-| **Scarab itself** | signed releases and a changelog | upgrading, and testing a restore |
+| **Scarab itself** | signed releases and a changelog | upgrading, and testing a [restore](/scarab-ci/get-started/backup-and-restore/) |
 
 ## What an auditor asks
 
@@ -202,7 +202,7 @@ An audit often looks back over months, so set these before that period starts. N
 Approvers and `self_approval` can also come [from Helm](/scarab-ci/usage/org-settings-from-helm/). Leave `scarab.oauth.signInReads` at `roles` and `scarab.devInsecure` at
 `false`.
 
-Then do these once, and keep what comes out: an access review, a list of repository differences, a test that an event reaches your store, and a restore of your backup.
+Then do these once, and keep what comes out: an access review, a list of repository differences, a test that an event reaches your store, and a [restore of your backup](/scarab-ci/get-started/backup-and-restore/).
 
 ## What is stored where
 
@@ -239,7 +239,8 @@ Scarab opens connections to what you configure: the database, the bucket, the lo
 ## What else Scarab does not do
 
 - It holds no SOC 2 report and no ISO 27001 certificate, and we have published no penetration test. Every release before 1.0.0 is a beta.
-- It makes no backups, and the docs have no restore procedure that we tested. Cover Postgres, the bucket, the master key and your Helm values.
+- It makes no backups. [Backup and restore](/scarab-ci/get-started/backup-and-restore/) says what to back up, and how to restore it. We test a dump, a copy of the
+  bucket and the checks after a restore, and not the steps with an Ingress or a passkey. {/* TO PROVE: 1 to 8, 14 */} We have not tested it with the backup tools of a cloud.
 - It does not delete the files of one Run early, or a Run at all. If a Step printed a password, replace the password.
 - It cannot erase one person's data.
 - It records who opened a debug shell in a Step's Pod, and not what they typed.
