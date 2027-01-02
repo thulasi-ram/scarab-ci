@@ -8,8 +8,7 @@
   new ones
 - **Confirmed by the owner, 2027-01-02:** an output goes whole or not at all; uploaded files and typed secrets go with the outputs; an off switch, on
   by default
-- **Built:** the request, the refusal of every read, and the deletion of logs and artifacts. A request for outputs, uploaded files and secret
-  inputs is refused: nothing deletes them early yet, so it would never be finished and its Run never rerun.
+- **Built:** all of it, with the action on the Run page.
 
 ## Context
 
@@ -36,17 +35,34 @@ Attempt can be read.
 still to be revoked. A kind is finished when a listing of its prefixes is empty, at least 15 minutes after the first delete by the database's clock. A Run is often cancelled right before, and its Pods then have 10 minutes, in which
 the server still stores their files.
 
+**Outputs and uploaded files go by the Depot's expiry pass**, which stays the only code that deletes a committed pack. It gets a third arm: a fence that a
+deletion asks for is a victim before its age, with every other check as before, in the same transaction and under the same lock. A fence that another Run
+borrows from is not. Two waits take the place of the age. The Run ended more than 24 hours ago, so no workspace token of it is good and no drain can store the output
+again. And the request is an hour old, since a Step of another Run can be restoring a Cache at that moment. The reclaimer deletes the bytes after that, as it
+does today. The retention pass writes down which Runs need an output, and the kind is finished when the Depot has no row and a listing of each fence of the Run
+is empty, also of an Attempt that failed and left no record. So a server where `SCARAB_DEPOT_EXPIRY` is not `on` refuses a request for outputs.
+
+**A Cache is forgotten, with the request.** Each entry records the Run that saved it last. A Cache only saves time, so to forget one is always safe.
+
+**Artifacts get a second look**, an hour after they are finished. A server that hung while it stored one can do it after the last listing. By then the Run may
+have been rerun, so the look goes only to the keys of the covered Attempts.
+
+**A copy that no Run took goes early too.** A dispatch that reuses a file copies it before the new Run records it. When that creation fails, no row names the copy, and it
+would stay for the whole period under a Run that nobody looks at. The same arm takes it a day later.
+
 **A pass asks again after it lists.** One that slept through the end of the deletion and a Rerun would list the files of the new Attempt. It is the one
 guard of them.
 
-**The record stays.** Postgres refuses to delete the rows, or to change what was asked. They say who, when, why, what was covered, and about how many objects and bytes went: a server that stops between a delete and its record, or two at once, make the numbers inexact.
+**The record stays.** Postgres refuses to delete the rows, or to change what was asked. They say who, when, why, what was covered, how the Run had ended, whether a Gate of it was approved, and how many objects and bytes went. Each object that a listing finds is written down by its key
+before it is deleted, so neither a server that stops in the middle nor two at once count one twice. Those rows go when the kind is finished.
 
 **An Attempt that starts after a prune stores its log** (git-bug 76cbf5b). A prune leaves a tombstone for each unit the Run had, and only those
 take no stream.
 
 ## What stays
 
-The Run, its Steps, results and events; outputs that another Run needs, whole; copies on the Depot's disk, unreadable through Scarab; Caches; old versions and locked objects
+The Run, its Steps, results, parameters and events; outputs that another Run needs, whole, until it no longer does; a Cache that a later Run saved again; copies on the Depot's disk,
+unreadable through Scarab; old versions and locked objects
 in the bucket; backups; what was sent or downloaded.
 
 ## Alternatives
@@ -59,7 +75,9 @@ in the bucket; backups; what was sent or downloaded.
 
 - One Admin can delete evidence. The record and its copy at the event receiver are the limit. `SCARAB_RUN_FILE_DELETION=off` is for an install that has
   to keep everything.
-- On a busy repository most outputs are needed by a later Run, so they stay. The preview says so before the Admin confirms.
+- On a busy repository most outputs are needed by a later Run, so they stay until that Run's own are old enough. The Admin is told before confirming, and about
+  until when, as the Run cannot be rerun for so long.
+- Outputs take 2 to 3 days after the end of the Run, and the deletion is unfinished for that time.
 - A Run that took a file before the request keeps its own copy. One that is being created then is failed: the insert of its files and the request
   lock the same row.
 - A rollback to 0.37 stops while a deletion is unfinished, since that server would show the files again.

@@ -1439,8 +1439,9 @@ retention:
   # (SCARAB_DEPOT_EXPIRY_BATCH), and as many old packs without a record; there is
   # a pass every 5 minutes. Empty uses the server's default, 100.
   depotExpiryBatch: ""
-  # Whether an admin of an org can delete the logs and artifacts of one Run
-  # before their retention ends (SCARAB_RUN_FILE_DELETION): `on` or `off`.
+  # Whether an admin of an org can delete the logs, artifacts and stored outputs
+  # of one Run before their retention ends (SCARAB_RUN_FILE_DELETION): `on` or
+  # `off`. Stored outputs also need depotExpiry to be `on`.
   # Each time it takes a passkey and a reason, and both are kept for good. Empty
   # uses the server's default, `on`. Any other word fails the render. `off` refuses
   # new requests; those made before go on. A server older than this version has no

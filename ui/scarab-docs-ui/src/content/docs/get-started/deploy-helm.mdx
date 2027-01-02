@@ -1083,37 +1083,61 @@ retention profile `ci` deletes sooner than the server's own period: logs 14d aft
 When a Step printed something that must not stay, an admin of the org can delete the files of that one Run before their
 periods are over. **If a credential was printed, replace it first.** Deleting the log does not make it safe.
 
-The request is for a signed-in browser and asks for a passkey each time; an API token is refused:
+On the page of a Run that has ended, open the **⋯** menu and pick **Delete files…**. The dialog says what would go, what another Run still
+needs, and until when the Run could not be rerun. Pick what to delete, give a reason and confirm with your passkey:
 
-```
-POST /v1/runs/<run id>/file-deletions
-{"logs": true, "artifacts": true, "reason": "a token was printed"}
-```
+- **Logs**: what the Steps, their sidecars and the shared services printed.
+- **Artifacts**. A file published as an artifact is in the stored output of its Step too. To delete it, pick both.
+- **Stored outputs and inputs**: the workspaces that the Steps left, the files uploaded for the Run and the secrets typed for it. They go together.
 
-- From the answer on, nobody can read or download these files through Scarab: each such read answers 410. A download that
-  began before may finish.
-- The stored bytes are deleted after that, most of the time within 15 minutes. Logs wait until the forge tokens of
-  the Run's Steps are revoked. A kind is finished when a listing of the bucket shows that none is left, 15 minutes or more after the
-  first delete: a cancelled Step has 10 minutes to end, and can store a file until then.
-- Until the deletion is finished, the Run cannot be rerun, retried or pinned. `GET` on the same path says how far it is, with the objects
-  and bytes it deleted. These numbers can be a little too high or too low when a server stopped in the middle.
-- The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
-  reason, which everybody who can read the Run can see: `GET` on the same path. A reason has 1 to 200 characters, and one that
-  holds a secret of the org of 20 characters or more, or is one, is refused.
-- The security event log has `run.files.deletion_requested`, and `run.files.deletion_finished` when all of it is deleted.
+From then on nobody can read or download these files through Scarab. The Run page says so in place of each, and each read through the API answers
+410. A download that began before may finish. The stored bytes go after that:
 
-It is refused with 409 while the Run goes on, while its snapshots are pinned and while another deletion of it is not finished.
-`GET /v1/runs/<run id>/file-deletions/preview` says so before.
+| Files | When their bytes are deleted |
+|-------|------------------------------|
+| Logs | most of the time within 15 minutes, once the forge tokens of the Run's Steps are revoked |
+| Artifacts | within minutes. An hour after that Scarab looks once more, for a file that a server stored late |
+| Secrets typed for the Run | within minutes |
+| Stored outputs and uploaded files | 2 to 3 days after the Run ended; for a Run that ended before that, within about 3 hours |
+
+A kind is **deleted** when a listing of the bucket shows that none is left. That is 15 minutes or more after the first delete of a log or an artifact, since a
+cancelled Step has 10 minutes to end and can store a file until then.
+
+**An output that another Run needs is kept.** A later Run does not store a file that an earlier one stored already, so it can need an output of this one. An
+output goes whole or not at all. While another Run needs any file of it, it is kept, and nobody can read it in this Run. It is deleted when
+that Run no longer needs it: when its own outputs have reached the end of their period. The dialog names up to 5 such Runs and about when that is. If
+one of them has not ended or is pinned, nobody can tell, and the dialog says that.
+
+**Until the deletion is finished, the Run cannot be rerun, retried or pinned.** After it, a Rerun makes the outputs again. A Run with uploaded files or
+typed secrets cannot be rerun after those were deleted: start a new Run.
+
+**Caches.** With the outputs, Scarab forgets the Caches that this Run was the last to save. The next Run that wants one starts without it. A Cache that a later
+Run restored and saved again belongs to that Run and stays, with the files it took over.
+
+The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
+reason, which everybody who can read the Run can see on its page. It also says how the Run had ended, whether somebody had approved a Gate of it, and how many
+objects and bytes were deleted. A reason has 1 to 200 characters, and one that holds a secret of the org of 20 characters or more, or is one, is
+refused. The security event log has `run.files.deletion_requested`, and `run.files.deletion_finished` when all of it is deleted.
 
 What is not deleted:
 
-- **Stored outputs, files uploaded for the Run and secrets typed for it.** They go when their own period ends, and a request with
-  `"outputs": true` is refused. A file published as an artifact is in the stored output of its Step too, and can be read there.
-- Caches that the Run saved.
+- Results and parameters. If a secret is in one of these, replace the secret.
 - Objects in a bucket with versioning or an object lock, until the bucket's own rule removes them.
 - Backups of the bucket and the database. After a restore from one, the files are back and the record may not be: repeat the deletion.
-- The same bytes stored by another Run, events that were sent to your event address, what the forge or a plugin was sent, the log
-  store that collects the output of your Pods, and what somebody downloaded.
+- Copies on the disk of the Data Depot, until it needs the space. Scarab gives them to nobody.
+- The same bytes stored by another Run, a file that a Run took from this one before, events that were sent to your event address, what the forge or a
+  plugin was sent, the log store that collects the output of your Pods, and what somebody downloaded.
+
+Through the API the request needs a signed-in browser and a passkey too; an API token is refused:
+
+```
+POST /v1/runs/<run id>/file-deletions
+{"logs": true, "artifacts": true, "outputs": true, "reason": "a token was printed"}
+```
+
+It is refused with 409 while the Run goes on, while its snapshots are pinned, while another deletion of it is not finished, and, with `outputs`, when
+`SCARAB_DEPOT_EXPIRY` is not `on`: nothing would delete them. `GET` on the same path lists the deletions of the Run and how far each is, and
+`GET /v1/runs/<run id>/file-deletions/preview` says what the dialog says.
 
 Upgrade every server before you use it. One of an older version still shows the files until their bytes are deleted.
 
