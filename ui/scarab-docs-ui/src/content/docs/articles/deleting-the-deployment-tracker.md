@@ -82,8 +82,3 @@ The old code is at the tag
 [`archive/deployment-record`](https://github.com/thulasi-ram/scarab-ci/tree/archive/deployment-record) if you
 want to see it, and the full argument is in
 [the design record](/scarab-ci/tech/adr/0074-deployments-leave-core/).
-
----
-
-**Next in the chronicle:** four days later we went looking for trouble in a different place, and found
-[a leader that could come back after it had been replaced](/scarab-ci/articles/the-leader-that-came-back/).

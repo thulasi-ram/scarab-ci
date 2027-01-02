@@ -159,8 +159,3 @@ Look for a place in your code that reads something, decides, and then writes. Gi
 more move for whoever else can change that row. Then write down one thing that must be true in every state, whatever the order.
 
 If it passes the first time, put a bug in and check that it fails.
-
----
-
-**Next in the chronicle:** we check a claim in our own README, and it is wrong.
-[What happens to a running build when the CI server restarts?](/scarab-ci/articles/ci-server-restart/)

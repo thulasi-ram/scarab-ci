@@ -26,3 +26,11 @@ export const articles: Article[] = [
 
 /** Not a chapter: it is in the page's Related list. */
 export const guide: Article = { slug: 'forgejo-ci-on-kubernetes', date: 'Guide', icon: 'git-branch', tone: 'emerald', blurb: 'Four ways to do it, and what each asks of your cluster.' };
+
+/** The article a docs entry id (`articles/<slug>`) names, if it is one. */
+export const chapter = (id: string): Article | undefined =>
+  [...articles, guide].find((a) => id === `articles/${a.slug}`);
+
+/** The chapter that happened after this one; none after the last or the guide. */
+export const nextChapter = (article: Article): Article | undefined =>
+  articles[articles.indexOf(article) - 1];

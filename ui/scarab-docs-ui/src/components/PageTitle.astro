@@ -1,19 +1,22 @@
 ---
 // PageTitle override: a chronicle article opens with its picture, and its date
-// and title on a dark card, like the featured article on /articles/. Every
-// other page keeps the theme's title.
+// and title on a dark card, like the featured article on /articles/, and is
+// laid out for reading: no docs sidebar (src/route-data.ts), a wider column and
+// larger text. Every other page keeps the theme's title.
 import LucodePageTitle from 'lucode-starlight/components/overrides/PageTitle.astro';
-import { articles, guide } from '../lib/chronicle';
+import { chapter } from '../lib/chronicle';
+import { DOCS_BASE } from '../lib/docs-env.mjs';
 import DotArt from './DotArt.astro';
 
 const { entry } = Astro.locals.starlightRoute;
-const article = [...articles, guide].find((a) => entry.id === `articles/${a.slug}`);
+const article = chapter(entry.id);
 ---
 
 {
   article ? (
     <div class="article-hero">
       <div class="card">
+        <a class="back" href={`${DOCS_BASE}articles/`}>← Chronicle</a>
         <div class="caption">
           <p class="date">{article.date}</p>
           <h1 id="_top">{entry.data.title}</h1>
@@ -29,7 +32,53 @@ const article = [...articles, guide].find((a) => entry.id === `articles/${a.slug
   )
 }
 
+<style is:global>
+  body:has(.article-hero) .nav-bar a[href$='/articles/'] {
+    text-decoration: underline;
+    text-decoration-color: var(--scarab-emerald);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.45em;
+  }
+  body:has(.article-hero) [data-slot='docs'] .main {
+    max-width: 46rem;
+  }
+  /* The theme sets 15px on each of these. */
+  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th, blockquote, p a, li a, td a) {
+    font-size: 1.0625rem;
+    line-height: 1.7;
+  }
+  @media (min-width: 1024px) {
+    body:has(.article-hero) [data-slot='docs'] {
+      padding-inline: 1.5rem;
+    }
+  }
+  @media (min-width: 1280px) {
+    body:has(.article-hero) [data-slot='docs'] {
+      grid-template-columns: minmax(0, 46rem) 15rem;
+      gap: 4rem;
+      justify-content: center;
+    }
+  }
+</style>
+
 <style>
+  .back {
+    position: absolute;
+    top: 1.25rem;
+    left: 1.5rem;
+    font: 500 0.8125rem/1.4 var(--sl-font-mono);
+    color: oklch(85% 0.012 160);
+    text-decoration: none;
+  }
+  .back:hover {
+    color: #fff;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .back:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
   .card {
     position: relative;
     isolation: isolate;

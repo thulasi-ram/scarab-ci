@@ -75,8 +75,3 @@ then it assumes the first try is still running, and answers 409.)
 
 [The webhook answers](/scarab-ci/get-started/deploy-helm/#webhook-deliveries) are in the install guide, and the
 [design record](/scarab-ci/tech/adr/0083-a-redelivery-creates-only-the-runs-a-delivery-is-missing/) has the cases we argued about.
-
----
-
-**Next in the chronicle:** we put five old bugs back to test a tool, and it finds four new ones.
-[A model checker found four bugs our tests missed](/scarab-ci/articles/four-bugs-from-a-model-checker/).

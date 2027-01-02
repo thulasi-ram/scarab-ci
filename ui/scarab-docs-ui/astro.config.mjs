@@ -51,12 +51,16 @@ export default defineConfig({
           ? [{ tag: /** @type {const} */ ('meta'), attrs: { name: 'robots', content: 'noindex' } }]
           : []),
       ],
+      // No docs sidebar on the chronicle's articles.
+      routeMiddleware: './src/route-data.ts',
       // Docs versioning: the version dropdown rides in the header, the
       // "not the latest" notice in the banner (see the components for why
-      // Header rather than ThemeSelect).
+      // Header rather than ThemeSelect). PageTitle and Footer give a
+      // chronicle article its picture and its next chapter.
       components: {
         Header: './src/components/VersionedHeader.astro',
         Banner: './src/components/VersionBanner.astro',
+        Footer: './src/components/Footer.astro',
         PageTitle: './src/components/PageTitle.astro',
         Sidebar: './src/components/Sidebar.astro',
       },
@@ -164,18 +168,8 @@ export default defineConfig({
         {
           label: 'Chronicle',
           items: [
+            // The articles themselves are listed on the page (src/lib/chronicle.ts).
             { slug: 'articles' },
-            // In the order things happened; the page footer's previous and next
-            // links follow it.
-            { slug: 'articles/sharing-files-between-pods' },
-            { slug: 'articles/the-cache-rule' },
-            { slug: 'articles/deleting-the-deployment-tracker' },
-            { slug: 'articles/the-leader-that-came-back' },
-            { slug: 'articles/half-delivered-webhooks' },
-            { slug: 'articles/four-bugs-from-a-model-checker' },
-            { slug: 'articles/model-checking-a-race' },
-            { slug: 'articles/ci-server-restart' },
-            { slug: 'articles/forgejo-ci-on-kubernetes' },
           ],
         },
         {

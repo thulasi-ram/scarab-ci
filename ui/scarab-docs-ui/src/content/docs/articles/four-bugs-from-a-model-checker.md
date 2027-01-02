@@ -102,8 +102,3 @@ If you have code like that, and you keep fixing "one more case" in it, that is t
 
 The [model and its whole record](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) are in the
 repository, including the list of what it leaves out.
-
----
-
-**Next in the chronicle:** how to do this yourself, with a race small enough to fit on a page.
-[Model checking a race in 72 lines of Rust](/scarab-ci/articles/model-checking-a-race/).
