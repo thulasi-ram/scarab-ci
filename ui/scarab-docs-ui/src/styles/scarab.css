@@ -246,12 +246,19 @@ site-search button[data-open-modal]:hover > kbd {
   background: color-mix(in oklab, var(--scarab-emerald) 10%, transparent);
 }
 
-/* Lucode keeps the previous and next links on one line, so two long titles made
- * the page wider than a phone. */
+/* Nothing may make a page wider than a phone. Lucode keeps the previous and next
+ * links on one line, and each title too; an API page's title can be a path, and
+ * an aside's can hold a long setting. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }
+.pagination-links > a { height: auto; min-height: 2rem; white-space: normal; }
+h1, .starlight-aside__title { overflow-wrap: anywhere; }
 
 /* Keep background doodles behind prose (Doodle.astro renders them). */
 .sl-markdown-content { position: relative; z-index: 1; }
+/* A turned doodle sticks out of the column. On a phone that is out of the page. */
+@media (max-width: 50rem) {
+  main { overflow-x: clip; }
+}
 
 /* ---- Code blocks: a subtle emerald-tinted carapace ---------------------
  * Lucode drives every code surface (Expressive Code frames, cards, tabs,

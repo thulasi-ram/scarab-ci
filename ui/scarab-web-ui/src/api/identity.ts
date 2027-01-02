@@ -185,6 +185,13 @@ export async function listAuthProviders(): Promise<AuthProvider[]> {
   return (await res.json()) as AuthProvider[];
 }
 
+/** What the operator put on the sign-in page (`GET /v1/auth/sign-in-page`),
+ * readable before sign-in. An older server has no such route: nothing then. */
+export async function signInPage(): Promise<components["schemas"]["SignInPageDto"]> {
+  const res = await fetch("/v1/auth/sign-in-page").catch(() => null);
+  return res?.ok ? await res.json() : {};
+}
+
 /** Start linking another provider's account (`POST /v1/me/identities/link`):
  * the browser is then sent to the returned authorize URL, and the callback
  * lands back on `/account` with the outcome in the query string. */

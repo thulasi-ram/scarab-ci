@@ -17,11 +17,12 @@
 import { For, Show, createResource } from "solid-js";
 import markInk from "./assets/brand/scarab.svg";
 import markCream from "./assets/brand/scarab-dark.svg";
-import { listAuthProviders } from "./api/client";
+import { listAuthProviders, signInPage } from "./api/client";
 import { loginChoices, signInRefusal } from "./identities";
 
 export default function Login() {
   const [providers] = createResource(listAuthProviders);
+  const [page] = createResource(signInPage);
   // Come back to the page that needed the sign-in (a confirmation link, say).
   const refusal = signInRefusal(window.location.search);
   const choices = () =>
@@ -59,6 +60,15 @@ export default function Login() {
         <p class="login-note">
           You'll be redirected to your identity provider and back.
         </p>
+        <Show when={page()?.privacy_notice_url}>
+          {(url) => (
+            <p class="login-note">
+              <a href={url()} target="_blank" rel="noreferrer">
+                Privacy notice
+              </a>
+            </p>
+          )}
+        </Show>
       </div>
     </div>
   );

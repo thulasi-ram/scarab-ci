@@ -903,6 +903,28 @@
         "security": []
       }
     },
+    "/v1/auth/sign-in-page": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "What the operator put on the sign-in page",
+        "operationId": "sign_in_page",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPageDto"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
     "/v1/cloud-identities/trust": {
       "get": {
         "tags": [
@@ -28519,7 +28541,8 @@
           "missing_gate_mode",
           "max_approval_age_s",
           "replace_waiting_runs",
-          "self_approval"
+          "self_approval",
+          "unknown_starter"
         ],
         "properties": {
           "added_gate_expiry_s": {
@@ -28557,6 +28580,10 @@
           "self_approval": {
             "$ref": "#/components/schemas/SelfApprovalSettingDto",
             "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it."
+          },
+          "unknown_starter": {
+            "$ref": "#/components/schemas/UnknownStarterDto",
+            "description": "`two_approvals` (default) or `usual_approvals`: what a Run needs when\nScarab does not know who started it. It matters only where\n`self_approval` is `refuse`."
           }
         }
       },
@@ -38231,6 +38258,17 @@
                 "description": "`allow` (default) or `refuse`: whether whoever started a Run counts as\nan approver of it. `refuse` → `allow` needs a step-up. Omitted keeps\nwhat is stored."
               }
             ]
+          },
+          "unknown_starter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UnknownStarterDto",
+                "description": "`two_approvals` (default) or `usual_approvals`: what a Run needs when\nScarab does not know who started it, where `self_approval` is `refuse`.\n`two_approvals` → `usual_approvals` needs a step-up. Omitted keeps what\nis stored."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -40133,7 +40171,7 @@
           },
           "caller": {
             "type": "string",
-            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`agent_token:<id>` (an API token made for an agent),\n`service_account_token:<id>`, `operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org),\n`server:identity_link` (two accounts became one) or `server:chart` (the\nHelm chart's values, at a server's start)."
+            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`agent_token:<id>` (an API token made for an agent),\n`service_account_token:<id>`, `operator:break-glass`, `operator:grant`,\n`operator:end-access`,\n`server:forge_membership` (the forge said the person left the org),\n`server:identity_link` (two accounts became one) or `server:chart` (the\nHelm chart's values, at a server's start)."
           },
           "confirmation_id": {
             "type": [
@@ -40150,7 +40188,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`op.completed` (a change was made, or a confirmed one failed with\n`detail.status`: `op` says which, `target` to what),\n`op.authorised` (it was confirmed, before it was made),\n`step_up.confirmed`, `step_up.refused`,\n`request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_added|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`op.completed` (a change was made, or a confirmed one failed with\n`detail.status`: `op` says which, `target` to what),\n`op.authorised` (it was confirmed, before it was made),\n`step_up.confirmed`, `step_up.refused`,\n`request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_added|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`,\n`access.operator_ended`."
           },
           "op": {
             "type": [
@@ -40239,6 +40277,7 @@
           "asked_by",
           "you_asked",
           "starter_unknown",
+          "two_people_needed",
           "nobody_left"
         ],
         "properties": {
@@ -40255,7 +40294,11 @@
           },
           "starter_unknown": {
             "type": "boolean",
-            "description": "Scarab does not know who started the Run, or a Run it follows: two\ndifferent people must approve, also where one is enough otherwise."
+            "description": "Scarab does not know who started the Run, or a Run it follows. Whoever\napproves may be that person."
+          },
+          "two_people_needed": {
+            "type": "boolean",
+            "description": "Because of that, two different people must approve, also where one is\nenough otherwise. `false` where the Environment's `unknown_starter` is\n`usual_approvals`."
           },
           "you_asked": {
             "type": "boolean",
@@ -40523,6 +40566,13 @@
             "format": "int64",
             "description": "Unix ms. Of the last one, in a row that counts several."
           },
+          "client_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the sign-in came from, in a `signed_in` record or one\n`refused` sign-in. Absent unless the operator turned it on\n(`scarab.audit.clientAddress`)."
+          },
           "count": {
             "type": "integer",
             "format": "int32",
@@ -40586,6 +40636,19 @@
               "null"
             ],
             "description": "SHA-256 of the session id, as in the security event log."
+          }
+        }
+      },
+      "SignInPageDto": {
+        "type": "object",
+        "description": "What the operator wants on the sign-in page.",
+        "properties": {
+          "privacy_notice_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `https` address of the company's own privacy notice, for a link.\nAbsent: show none."
           }
         }
       },
@@ -41597,6 +41660,14 @@
             "type": "string"
           }
         }
+      },
+      "UnknownStarterDto": {
+        "type": "string",
+        "description": "What a Run needs when Scarab does not know who started it, where\n`self_approval` is `refuse`.",
+        "enum": [
+          "two_approvals",
+          "usual_approvals"
+        ]
       },
       "UnlistedConnectionDto": {
         "type": "object",

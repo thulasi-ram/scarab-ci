@@ -9,6 +9,8 @@ mod ended;
 /// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
 /// protection rules, and what ends it.
 pub(crate) mod environment_maintainers;
+/// Ending everybody's sessions and tokens at once.
+pub(crate) mod everyone;
 /// `ForgeGroupStore` (ADR-0098 §4): forge teams and the copies of their
 /// members.
 mod forge_groups;
@@ -63,9 +65,9 @@ impl scarab_identity::SessionStore for PostgresDb {
     async fn put(
         &self,
         session: &scarab_identity::Session,
-        provider: Option<&str>,
+        via: scarab_identity::SignInVia<'_>,
     ) -> Result<(), scarab_identity::IdentityError> {
-        sign_ins::start_session(self.pool(), session, provider).await
+        sign_ins::start_session(self.pool(), session, via).await
     }
 
     async fn get(

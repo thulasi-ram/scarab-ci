@@ -204,7 +204,7 @@ fn route_list(routes: Routes) -> Routes {
         begin_link_identity, confirm_identity_merge, identity_merge, unlink_identity,
     };
     use crate::api::auth::login::{
-        auth_providers, login, logout, oauth_callback, oauth_login_redirect,
+        auth_providers, login, logout, oauth_callback, oauth_login_redirect, sign_in_page,
     };
     use crate::api::auth::me::me;
     use crate::api::auth::members::list_members;
@@ -329,6 +329,7 @@ fn route_list(routes: Routes) -> Routes {
         .get("/v1/auth/login", &ops::SERVER_READ, oauth_login_redirect)
         .get("/v1/auth/callback", &ops::SERVER_READ, oauth_callback)
         .get("/v1/auth/providers", &ops::SERVER_READ, auth_providers)
+        .get("/v1/auth/sign-in-page", &ops::SERVER_READ, sign_in_page)
         .post("/v1/auth/logout", &ops::AUTH_LOGOUT, logout)
         .get("/v1/me", &ops::ACCOUNT_READ, me)
         .get("/v1/about", &ops::SERVER_READ, about)

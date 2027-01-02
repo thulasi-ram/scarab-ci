@@ -9,7 +9,7 @@ use scarab_org_settings::ItemKey;
 use scarab_project::{
     ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility, EnvironmentProtectionRules,
     MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, ReplaceWaitingRuns,
-    SelfApproval, WritePrecondition,
+    SelfApproval, UnknownStarter, WritePrecondition,
 };
 
 use crate::chart_items::{chart_owns, keep_chart_out};
@@ -126,6 +126,8 @@ pub(crate) fn baseline_rules_from_row(
             .ok_or_else(|| unreadable("replace-waiting setting"))?;
     let self_approval = SelfApproval::parse(&row.get::<String, _>("self_approval"))
         .ok_or_else(|| unreadable("self-approval setting"))?;
+    let unknown_starter = UnknownStarter::parse(&row.get::<String, _>("unknown_starter"))
+        .ok_or_else(|| unreadable("unknown-starter setting"))?;
     Ok(EnvironmentProtectionRules {
         approval_gate: ApprovalGateRules {
             missing_gate,
@@ -134,6 +136,7 @@ pub(crate) fn baseline_rules_from_row(
             max_approval_age_s,
             replace_waiting_runs,
             self_approval,
+            unknown_starter,
         },
         ..protection_rules_from_row(row, what)?
     })
@@ -143,7 +146,7 @@ pub(crate) const ORG_ENVIRONMENT_COLUMNS: &str =
     "id, org, name, display_name, description, created_at, updated_at, updated_by, \
      approvers, allowed_refs, wait_timer_s, require_reason, eligible_all_projects, \
      missing_gate_mode, added_gate_expiry_s, required_approvals, max_approval_age_s, \
-     replace_waiting_runs, self_approval";
+     replace_waiting_runs, self_approval, unknown_starter";
 
 /// One Environment's eligible project patterns, sorted, read with `executor`.
 pub(crate) async fn eligible_project_patterns_of<'e, E>(

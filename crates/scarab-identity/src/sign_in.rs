@@ -115,6 +115,17 @@ pub struct SignInRecord {
     pub session_hash: Option<String>,
     /// The id of the Principal who ended it; only in a [`SignInKind::Ended`].
     pub ended_by: Option<String>,
+    /// The address it came from ([`SignInVia`]), in a row about one sign-in.
+    pub client_address: Option<String>,
+}
+
+/// How somebody signs in, as far as the log keeps it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SignInVia<'a> {
+    /// The configured login provider's id. `None` without one.
+    pub provider: Option<&'a str>,
+    /// The client's address, where the operator asked to keep it.
+    pub client_address: Option<&'a str>,
 }
 
 /// `kind` as a row holds it.
@@ -123,19 +134,20 @@ fn stored_login_kind(kind: LoginKind) -> Option<String> {
 }
 
 impl SignInRecord {
-    /// `session` has started, through `provider`.
-    pub fn signed_in(session: &Session, provider: Option<&str>) -> Self {
+    /// `session` has started.
+    pub fn signed_in(session: &Session, via: SignInVia<'_>) -> Self {
         Self {
             seq: 0,
             at: session.created_at,
             kind: SignInKind::SignedIn.as_str().to_string(),
             principal_id: Some(session.principal.subject.clone()),
-            provider: provider.map(str::to_string),
+            provider: via.provider.map(str::to_string),
             login_kind: stored_login_kind(session.login_kind),
             reason: None,
             count: 1,
             session_hash: Some(session_id_hash(&session.id)),
             ended_by: None,
+            client_address: via.client_address.map(str::to_string),
         }
     }
 
@@ -157,6 +169,7 @@ impl SignInRecord {
             count: 1,
             session_hash: Some(session_id_hash(id)),
             ended_by: None,
+            client_address: None,
         }
     }
 
@@ -180,6 +193,7 @@ impl SignInRecord {
             count: 1,
             session_hash: Some(session_hash.to_string()),
             ended_by: Some(ended_by.to_string()),
+            client_address: None,
         }
     }
 
@@ -202,6 +216,7 @@ impl SignInRecord {
             count,
             session_hash: None,
             ended_by: None,
+            client_address: None,
         }
     }
 }

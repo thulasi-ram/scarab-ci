@@ -18,6 +18,7 @@ const env = {
       max_approval_age_s: 86400,
       replace_waiting_runs: "allow" as const,
       self_approval: "allow" as const,
+      unknown_starter: "two_approvals" as const,
     },
   },
   eligibility: { all_projects: true, projects: [] },
@@ -62,6 +63,9 @@ describe("the rows", () => {
     expect(row("approvers", (f) => void (f.gate.selfApproval = "refuse"))).toBe(
       "ops-lead | All required · 1 person can approve now · not by whoever started the run",
     );
+    const usual = (f: EnvironmentEditForm) =>
+      void ((f.gate.selfApproval = "refuse"), (f.gate.unknownStarter = "usual_approvals"));
+    expect(row("approvers", usual)).toMatch(/not by whoever started the run · no second approval when that is unknown$/);
   });
 
   it("show a half-typed number as typed", () => {
@@ -109,6 +113,7 @@ describe("changedRules and planSave", () => {
     ["the wait left blank", (f) => void (f.baseline.waitTimerS = ""), true],
     ["the expiry left blank", (f) => void (f.gate.addedGateExpiryS = ""), true],
     ["who may approve their own run", (f) => void (f.gate.selfApproval = "refuse"), true],
+    ["what an unknown starter needs", (f) => void (f.gate.unknownStarter = "usual_approvals"), true],
     ["a count of every approver", (f) => void (f.gate.requiredApprovals = "1"), true],
   ];
   it.each(edits)("agree on %s", (_, edit, changes) => {

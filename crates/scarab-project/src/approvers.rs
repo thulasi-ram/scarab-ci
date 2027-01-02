@@ -67,6 +67,8 @@ pub struct ApproverRules {
     /// Who asked for the Run, where their approval does not count; `None`
     /// where it does.
     asked: Option<AskedBy>,
+    /// Two different people must approve, because it is not known who asked.
+    two_people: bool,
 }
 
 /// What a deploy from a ref needs of an Environment's rules
@@ -107,6 +109,8 @@ pub struct LeftOut {
     pub viewer: bool,
     /// Somebody else asked too, and it is not known who.
     pub starter_unknown: bool,
+    /// Two different people must approve because of it.
+    pub two_people_needed: bool,
     /// Everyone else on the approver list together is not enough.
     pub nobody_left: bool,
 }
@@ -129,7 +133,8 @@ impl ApproverRules {
     ///
     /// Where `rules` refuse self-approval, who asked is unknown until
     /// [`asked_by`](Self::asked_by) says: a caller that forgets it asks for two
-    /// people and never lets one release their own Run.
+    /// people, whatever [`UnknownStarter`](crate::UnknownStarter) the
+    /// Environment has, and never lets one release their own Run.
     pub fn new(mut rules: EffectiveProtection, groups: BTreeMap<String, ApproverGroup>) -> Self {
         for list in [&mut rules.baseline_approvers, &mut rules.overlay_approvers] {
             let mut seen = BTreeSet::new();
@@ -139,6 +144,7 @@ impl ApproverRules {
         Self {
             rules,
             groups,
+            two_people: asked.is_some(),
             asked,
         }
     }
@@ -146,7 +152,10 @@ impl ApproverRules {
     /// These rules for a gate or a launch that `asked` asked for. The same
     /// rules where self-approval is allowed.
     pub fn asked_by(mut self, asked: AskedBy) -> Self {
-        self.asked = self.asked.map(|_| asked);
+        if self.asked.is_some() {
+            self.two_people = asked.unknown && self.rules.unknown_starter_needs_two();
+            self.asked = Some(asked);
+        }
         self
     }
 
@@ -163,6 +172,7 @@ impl ApproverRules {
             people: asked.people.iter().map(|p| p.shown.clone()).collect(),
             viewer: asked.includes(viewer),
             starter_unknown: asked.unknown,
+            two_people_needed: self.two_people,
             nobody_left: self.nobody_left(),
         })
     }
@@ -171,6 +181,7 @@ impl ApproverRules {
     pub fn whoever_asked(&self) -> Self {
         Self {
             asked: None,
+            two_people: false,
             ..self.clone()
         }
     }
@@ -430,7 +441,8 @@ impl ApproverRules {
     /// several. With `n`, `n` different people from the baseline's entries
     /// together must approve, and every overlay entry must be met as well.
     /// Where self-approval is refused, the people who asked for the Run are on
-    /// no list, and for an unknown one two different people must approve.
+    /// no list, and for an unknown one two different people must approve,
+    /// unless the Environment asks for the usual approvals then.
     pub fn approval_violations(&self, approvals: &[String]) -> Vec<String> {
         let unmet = |entries: &[String]| -> Vec<String> {
             self.others(entries)
@@ -470,7 +482,7 @@ impl ApproverRules {
         );
         let have = self.people_among(approvals);
         if have < self.least_people() {
-            out.push(if asked.unknown {
+            out.push(if self.two_people {
                 format!(
                     "Scarab does not know who started this Run, so 2 different people must \
                      approve; has {have}"
@@ -504,11 +516,12 @@ impl ApproverRules {
     }
 
     /// How many different people must approve because of who asked, whatever
-    /// the lists say: two when nobody knows who did. With no approvers the
-    /// lists ask for nobody, so one other person must.
+    /// the lists say: two when nobody knows who did and the Environment wants
+    /// two then. With no approvers the lists ask for nobody, so one other
+    /// person must.
     fn least_people(&self) -> usize {
         match &self.asked {
-            Some(a) if a.unknown => 2,
+            Some(_) if self.two_people => 2,
             Some(_) if !self.has_approvers() => 1,
             _ => 0,
         }
@@ -730,6 +743,42 @@ mod tests {
         let mut rules = r.rules;
         rules.approval_gate.self_approval = crate::SelfApproval::Refuse;
         ApproverRules::new(rules, r.groups)
+    }
+
+    /// [`refusing`], where an unknown starter needs the usual approvals.
+    fn refusing_usual(r: ApproverRules) -> ApproverRules {
+        let mut rules = r.rules;
+        rules.approval_gate.unknown_starter = crate::UnknownStarter::UsualApprovals;
+        refusing(ApproverRules::new(rules, r.groups))
+    }
+
+    /// An Environment that wants no more than its usual approvals when it is
+    /// not known who started the Run.
+    /// Kills: the setting not read; a page that says the starter is known where it
+    /// only needs no second approval; one that also lets a known asker be
+    /// counted, or asks for nobody where no approver is listed; a caller that
+    /// never said who asked, and lets one person release their own Run.
+    #[test]
+    fn an_unknown_starter_may_need_the_usual_approvals() {
+        let one = || refusing_usual(rules(&["amy", "bob"], Some(1), &[], &[], &[]));
+        let nobody = || refusing_usual(rules(&[], None, &[], &[], &[]));
+        let ok = |r: &ApproverRules, by: &[&str]| r.approval_violations(&strings(by)).is_empty();
+        let unknown = one().asked_by(asked(&[], true));
+        assert!(ok(&unknown, &["amy"]) && !ok(&unknown, &[]));
+        let said = |r: &ApproverRules| {
+            let left_out = r.left_out("amy").unwrap();
+            (left_out.starter_unknown, left_out.two_people_needed)
+        };
+        assert_eq!(said(&unknown), (true, false));
+        let known = one().asked_by(asked(&["amy"], false));
+        assert_eq!(said(&known), (false, false));
+        let two = refusing(rules(&["amy", "bob"], Some(1), &[], &[], &[]));
+        assert_eq!(said(&two.asked_by(asked(&[], true))), (true, true));
+        let reran = one().asked_by(asked(&["amy"], true));
+        assert!(ok(&reran, &["bob"]) && !ok(&reran, &["amy"]));
+        let unlisted = nobody().asked_by(asked(&[], true));
+        assert!(ok(&unlisted, &["amy"]) && !ok(&unlisted, &[]));
+        assert!(!ok(&one(), &["amy"]), "nobody said who asked");
     }
 
     /// Who releases a Run that `asked` asked for, by rule (ADR 0112 §1).

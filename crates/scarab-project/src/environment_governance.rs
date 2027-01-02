@@ -20,7 +20,7 @@ use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules, EnvironmentId,
     EnvironmentProjectEligibility, EnvironmentProtectionRules, GrantRequest, ImageGrant,
     NewEnvironmentProjectEligibility, NewOrgEnvironmentName, OrgEnvironment,
-    OrgEnvironmentDisplayName, OrgEnvironmentError, SelfApproval,
+    OrgEnvironmentDisplayName, OrgEnvironmentError, SelfApproval, UnknownStarter,
 };
 
 /// What [`EnvironmentGovernanceStore::delete_environment_cascade`] deleted
@@ -255,6 +255,13 @@ impl EffectiveProtection {
     /// (ADR 0112 §1).
     pub fn refuses_self_approval(&self) -> bool {
         self.approval_gate.self_approval == SelfApproval::Refuse
+    }
+
+    /// Whether a Run that somebody unknown asked for needs two different
+    /// people, where [`refuses_self_approval`](Self::refuses_self_approval)
+    /// (ADR 0112 §2).
+    pub(crate) fn unknown_starter_needs_two(&self) -> bool {
+        self.approval_gate.unknown_starter == UnknownStarter::TwoApprovals
     }
 
     /// The approver set an Environment approval gate's release is recorded

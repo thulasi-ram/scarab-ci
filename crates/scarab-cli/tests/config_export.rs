@@ -517,7 +517,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
                     created_at: T0,
                     login_kind: LoginKind::Api,
                 },
-                None,
+                scarab_identity::SignInVia::default(),
             )
             .await
             .unwrap();
@@ -628,6 +628,7 @@ async fn values_for_the_chart_put_back_change_nothing() {
                 "max_approval_age_s": 7200,
                 "replace_waiting_runs": "refuse",
                 "self_approval": "refuse",
+                "unknown_starter": "usual_approvals",
             },
         }),
     )

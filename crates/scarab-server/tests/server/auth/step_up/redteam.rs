@@ -475,7 +475,10 @@ async fn a_pre_upgrade_session_cannot_enroll_the_first_passkey() {
         created_at: 0,
         login_kind: LoginKind::Browser,
     };
-    h.sessions.put(&sess, None).await.unwrap();
+    h.sessions
+        .put(&sess, scarab_identity::SignInVia::default())
+        .await
+        .unwrap();
     let s = Sess {
         id: sess.id.clone(),
         csrf,

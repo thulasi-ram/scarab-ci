@@ -3,7 +3,7 @@
 //! launch behind the gate asks.
 
 use super::*;
-use scarab_project::SelfApproval;
+use scarab_project::{SelfApproval, UnknownStarter};
 
 /// [`GATED`], started by a push.
 const ON_PUSH: &str = r#"
@@ -178,6 +178,25 @@ async fn the_route_the_timer_and_the_launch_leave_out_whoever_started_it() {
     }
 }
 
+/// A push by an unlinked account, where the Environment wants the usual
+/// approvals for a starter it does not know: one of the two is enough, on the
+/// route and at the launch.
+/// Kills: the setting stored and not read by the gate or by the launch.
+#[tokio::test]
+async fn one_approver_releases_an_unknown_starters_run_when_the_environment_says_so() {
+    let mut p = protection(&["bob", "carl"], Some(1), SelfApproval::Refuse);
+    p.approval_gate.unknown_starter = UnknownStarter::UsualApprovals;
+    let s = signed_in(p).await;
+    let run = at_the_gate(&s, Start::Push).await;
+    let gate = &s.step_dto_as(&run, "approve", "bob").await["self_approval"];
+    assert_eq!(gate["starter_unknown"], true, "{gate}");
+    assert_eq!(gate["two_people_needed"], false, "{gate}");
+    let (_, b) = approve_as(&s, &run, "bob").await;
+    assert_eq!(b["released"], true, "{b}");
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
 /// Bob approved alice's Run, then reruns the deploy Step alone: he asked for
 /// this launch, so his approval does not carry it. Rerunning the gate asks
 /// again, and carl, who asked for nothing, releases it.
@@ -220,6 +239,7 @@ async fn an_approver_who_reruns_the_deploy_does_not_approve_it() {
             "asked_by": ["alice", "bob"],
             "you_asked": true,
             "starter_unknown": false,
+            "two_people_needed": false,
             "nobody_left": false,
         }),
         "{gate}"

@@ -14,6 +14,7 @@ use scarab_identity::names_a_group;
 use crate::{
     glob_match, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ReplaceWaitingRuns, SelfApproval,
+    UnknownStarter,
 };
 
 /// One way a governance write loosens an Environment, in words a human
@@ -248,6 +249,13 @@ fn approval_gate_loosenings(old: &Judged, new: &Judged) -> Vec<Loosening> {
             "lets the person who started a Run approve it",
         ));
     }
+    if o.unknown_starter == UnknownStarter::TwoApprovals
+        && n.unknown_starter == UnknownStarter::UsualApprovals
+    {
+        out.push(Loosening::new(
+            "no longer needs two approvals when it is not known who started a Run",
+        ));
+    }
     out
 }
 
@@ -424,6 +432,14 @@ mod tests {
             vec!["lets the person who started a Run approve it"]
         );
         assert!(judged(&allow, &refuse, str::to_string).is_empty());
+
+        let mut usual = refuse.clone();
+        usual.approval_gate.unknown_starter = UnknownStarter::UsualApprovals;
+        assert_eq!(
+            judged(&refuse, &usual, str::to_string),
+            vec!["no longer needs two approvals when it is not known who started a Run"]
+        );
+        assert!(judged(&usual, &refuse, str::to_string).is_empty());
     }
 
     /// How replacing `old` with `new` loosens, with `shown` naming an entry.

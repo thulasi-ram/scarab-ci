@@ -5,7 +5,14 @@ use std::net::SocketAddr;
 use crate::base::config::error::ConfigError;
 use crate::base::config::plugins::{listeners_clash, PluginsConfig};
 
-/// The address, or `None` while `/metrics` stays on the API's. It must not be
+/// The address, or `None` while `/metrics` stays on the API's.
+///
+/// A server that is told nothing keeps it there, while the chart names a port.
+/// Outside the chart nobody has said that a second port is free, and one that is
+/// taken stops the server; a chart from before the setting scrapes the API's.
+/// The startup report says which of the two it is.
+///
+/// It must not be
 /// another listener's: the second of the two to bind would stop the server with
 /// an error that names neither setting.
 pub(in crate::base::config) fn from_env(

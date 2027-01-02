@@ -430,15 +430,18 @@ describe("Environment approval gates", () => {
   });
 
   it("says whose approval does not count, and why", () => {
-    const own = { asked_by: ["alice"], you_asked: false, starter_unknown: false, nobody_left: false };
+    const own = { asked_by: ["alice"], you_asked: false, starter_unknown: false, two_people_needed: false, nobody_left: false };
     const of = (p: Partial<typeof own>) => selfApprovalText({ ...authored, self_approval: { ...own, ...p } });
     expect(selfApprovalText(authored)).toBeNull();
     expect(of({})).toBe("alice started or reran this run, so an approval from alice does not count.");
     expect(of({ you_asked: true, nobody_left: true })).toBe(
       "You started or reran this run, so your approval does not count. No other approver can release this gate. An admin has to add one.",
     );
-    expect(of({ asked_by: [], starter_unknown: true })).toBe(
+    expect(of({ asked_by: [], starter_unknown: true, two_people_needed: true })).toBe(
       "Scarab does not know who started this run, so two different people must approve.",
+    );
+    expect(of({ asked_by: [], starter_unknown: true })).toBe(
+      "Scarab does not know who started this run. Whoever approves it may have started it.",
     );
     // A schedule: nobody is left out.
     expect(of({ asked_by: [] })).toBeNull();

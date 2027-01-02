@@ -176,6 +176,9 @@ pub struct AppState {
     /// peer IP, or, from a `SCARAB_TRUSTED_PROXIES` peer, the header named
     /// by `SCARAB_CLIENT_IP_HEADER`.
     pub client_addresses: crate::base::config::ClientAddresses,
+    /// The company's own privacy notice (`SCARAB_PRIVACY_NOTICE_URL`), for the
+    /// sign-in page.
+    pub(crate) privacy_notice_url: Option<String>,
     /// `SCARAB_PLUGIN_FRAME_ORIGIN`: where Plugin frames are served from.
     /// `None`: the web UI's origin.
     pub plugin_frame_origin: Option<String>,
@@ -481,6 +484,7 @@ impl AppState {
             plugin_endpoint_limits: Arc::default(),
             frame_sessions: None,
             client_addresses: Default::default(),
+            privacy_notice_url: None,
             plugin_frame_origin: None,
             plugin_frames: None,
             plugin_endpoint_upstream_override: None,
@@ -1003,12 +1007,19 @@ impl AppState {
 
     /// Count per-client limits against the client address `addresses`
     /// reads (`SCARAB_CLIENT_IP_HEADER` from a `SCARAB_TRUSTED_PROXIES`
-    /// peer) instead of the connection's peer IP.
+    /// peer) instead of the connection's peer IP, and write it down where
+    /// `addresses` says so (`SCARAB_AUDIT_CLIENT_ADDRESS`).
     pub fn with_client_addresses(
         mut self,
         addresses: crate::base::config::ClientAddresses,
     ) -> Self {
         self.client_addresses = addresses;
+        self
+    }
+
+    /// Link to `url` from the sign-in page.
+    pub fn with_privacy_notice(mut self, url: Option<String>) -> Self {
+        self.privacy_notice_url = url;
         self
     }
 

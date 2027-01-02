@@ -8,11 +8,13 @@
 //! login provider's token endpoint is a closed port on this host, so an
 //! exchange fails at once.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::extract::connect_info::ConnectInfo;
+use axum::http::{HeaderName, Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -21,7 +23,7 @@ use scarab_identity::{
     ApiTokenStore, FoldedPasskey, IdentityStore, LoginKind, Placeholder, Principal, PrincipalToken,
     PrincipalTokenKind, ProviderIdentity, Role, Scope, SignInLog, SignInRecord, SignInRefusal,
 };
-use scarab_server::config::OAuthConfig;
+use scarab_server::config::{ClientAddresses, OAuthConfig};
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::retention::{
     sweep_ended_tokens, sweep_expired_sessions, sweep_sign_ins, GcConfig, RetentionConfig,
@@ -311,6 +313,100 @@ async fn a_flood_of_refusals_is_counted() {
     flush_sign_ins(&w.st, true).await;
     assert_eq!(counts()[32..], [1]);
     assert_eq!(counts().iter().sum::<i32>(), 12 + 1 + 12 + 11);
+}
+
+/// `10.0.0.0/8` is the ingress, which names the client in `X-Real-IP`.
+fn behind_an_ingress() -> ClientAddresses {
+    ClientAddresses::from_header(HeaderName::from_static("x-real-ip"), ["10.0.0.0/8"]).unwrap()
+}
+
+/// Off, an address is kept nowhere. On, a sign-in and a refused one have it
+/// whole. Kills: the setting on by default, or forgotten; an IPv6 address cut to
+/// its /64, as the limits count it; a header believed from a peer that is not the
+/// proxy, so that a client picks its address; the record of several refused
+/// sign-ins, or a sign-out, with the address of one client.
+#[tokio::test]
+async fn a_sign_in_keeps_the_address_only_when_asked() {
+    for keep in [false, true] {
+        let auth = FakeAuthenticator::new()
+            .with_credential("root", principal("root", Role::Owner))
+            .with_credential("amy", principal("amy", Role::Viewer));
+        let w = world(auth, |st| {
+            st.with_client_addresses(match keep {
+                true => behind_an_ingress().recorded(),
+                false => behind_an_ingress(),
+            })
+        });
+        let from = |peer: &str, header: &str, code: &str| {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header("content-type", "application/json")
+                .header("x-real-ip", header)
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            req.body(Body::from(json!({ "credential": code }).to_string()))
+                .unwrap()
+        };
+        let client = "2001:db8:1:2:3:4:5:6";
+        let (_, root) = w.send(from("10.0.0.7:9", client, "root")).await;
+        let root = root["session"].as_str().unwrap();
+        // Not the ingress: what it writes in the header says nothing.
+        let (_, amy) = w.send(from("192.0.2.7:9", client, "amy")).await;
+        let amy = amy["session"].as_str().unwrap();
+        w.call("POST", "/v1/auth/logout", amy).await;
+        for n in 1..=12 {
+            let (st, _) = w
+                .send(from("10.0.0.7:9", &format!("203.0.113.{n}"), "nobody"))
+                .await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+        }
+        flush_sign_ins(&w.st, true).await;
+
+        let (st, page) = w.read(root, "").await;
+        assert_eq!(st, StatusCode::OK, "{page}");
+        let mut got: Vec<(&str, i64, Option<&str>)> = page["sign_ins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["kind"].as_str().unwrap(),
+                    r["count"].as_i64().unwrap(),
+                    r.get("client_address").map(|a| a.as_str().unwrap()),
+                )
+            })
+            .collect();
+        got.reverse();
+        let refused: Vec<String> = (1..=10).map(|n| format!("203.0.113.{n}")).collect();
+        let kept = |address| keep.then_some(address);
+        let mut want = vec![
+            ("signed_in", 1, kept(client)),
+            ("signed_in", 1, kept("192.0.2.7")),
+            ("signed_out", 1, None),
+        ];
+        want.extend(refused.iter().map(|a| ("refused", 1, kept(a.as_str()))));
+        want.push(("refused", 2, None));
+        assert_eq!(got, want, "recorded: {keep}");
+    }
+}
+
+/// Anybody can ask, since nobody is signed in on that page. Kills: a link that
+/// needs a session, and one shown by an install that named none.
+#[tokio::test]
+async fn the_sign_in_page_links_to_the_notice_that_was_set() {
+    let notice = "https://acme.example/privacy";
+    for (set, want) in [
+        (None, json!({})),
+        (
+            Some(notice.to_string()),
+            json!({ "privacy_notice_url": notice }),
+        ),
+    ] {
+        let w = world(FakeAuthenticator::new(), |st| st.with_privacy_notice(set));
+        let req = Request::builder().uri("/v1/auth/sign-in-page");
+        let (st, body) = w.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!((st, body), (StatusCode::OK, want));
+    }
 }
 
 /// Only a global administrator reads the log, newest first, a page at a time,

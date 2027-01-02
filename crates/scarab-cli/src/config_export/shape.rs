@@ -386,6 +386,7 @@ const APPROVAL_GATE: Shape = Shape {
         ("added_gate_expiry_s", "added_gate_expiry_s", As::Plain),
         ("replace_waiting_runs", "replace_waiting_runs", As::Plain),
         ("self_approval", "self_approval", As::Plain),
+        ("unknown_starter", "unknown_starter", As::Plain),
     ],
     leave: &[],
 };

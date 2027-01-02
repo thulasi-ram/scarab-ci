@@ -47,16 +47,39 @@ release.yml uses that version's section as the GitHub Release text. See
     admin.
 
   [Who sets a value in place of the org's](https://thulasi-ram.github.io/scarab-ci/usage/secrets/#who-sets-a-value-in-place-of-the-orgs).
+- **`/metrics` leaves the port of the API, with the Helm chart.** It asks for no credential, and whoever could open the web UI could read it. It is now
+  on port 9090 of the server's Pods and on the Service `<release fullname>-metrics`, and the API's port answers 404.
+  - What to do: if a scraper, a dashboard or a script of yours reads `/metrics` of the server on port 8080 or through the main Service, point it at
+    the new port. If a NetworkPolicy of yours covers the server, let Prometheus in there.
+  - The chart's ServiceMonitor follows by itself. The Data Depot's `/metrics` stays where it is.
+  - If you pin `image.tag` to 0.37 or older with this chart, set `metrics.port: ""`: that server does not know the setting, and the targets would be down.
+  - If port 9090 is already your `plugins.brokerPort`, the render fails and says so. Pick another one.
+  - `helm upgrade --reuse-values` keeps it on the API's port, open as before. Set `metrics.port: 9090` there, and check that
+    `curl -i https://<your-scarab>/metrics` answers 404.
+  - To keep it as it was, set `metrics.port: ""`. A server without the chart keeps it on the API's port until you set `SCARAB_METRICS_ADDR`.
+
+  [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
+- **Postgres refuses to change or delete a Run's events.** SQL of your own that cleans up the table `events` fails with
+  `events is append-only: DELETE refused for Run …`, and its transaction is rolled back. Scarab itself never deletes from it.
+  - To delete the events of one Run, name it first in the same transaction: `SET LOCAL scarab.removing_run = '<run id>'`, one transaction for each Run.
+    Changing an event is always refused. `TRUNCATE` is not stopped.
+  - A backup and its restore are not affected.
+  - The first start after the upgrade waits up to 5 seconds for running writes to `events`, and the servers that still run wait with theirs. If it
+    fails with a lock timeout, the restart tries again. If it keeps failing, a transaction is open or a long vacuum of `events` is running, which
+    can take hours on a large table. `pg_stat_activity` shows it. Let it end first.
+
+  [Can the records be altered](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/#can-the-records-be-altered).
 - **A JSON body with a missing or mistyped field gets 400, and no longer 422,** from every call for Environments, Policies, libraries, GitHub Apps,
   plugin frames, loopback redirects and linking an identity. Other calls already did this. The text still names the field. A script that looks for 422 from
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
-  Take `self_approval` out of the Helm values first: 0.37 does not know the key and does not start with it. An Environment's `refuse` does nothing
-  there and holds again after the next upgrade. Where the chart owns the Environment, put the key back in the values of that upgrade.
+  Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An
+  Environment's `refuse` does nothing there and holds again after the next upgrade. Where the chart owns the Environment, put the keys back in
+  the values of that upgrade.
   [Roll back to 0.37](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/#to-037).
   Everyone who signs in reads every org again on 0.37. Roles on all orgs do nothing there, and are back after the next upgrade.
 
@@ -67,9 +90,14 @@ release.yml uses that version's section as the GitHub Release text. See
   until an owner restores them. An open debug shell or followed log closes within about 30 seconds, as it now does after a sign-out or a
   lost role too. Service accounts go on.
   [Remove a person](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#remove-a-person).
+- **End every session and token after a restore.** `scarab-server admin end-access --reason "…"`, run in the server's Pod, ends sessions, API tokens,
+  service accounts' tokens and connected apps. `--dry-run` counts them first. It is recorded as `access.operator_ended`. It does not undo what else the
+  restore brought back, such as roles, passkeys, secrets and removed people.
+  [End access that came back](https://thulasi-ram.github.io/scarab-ci/get-started/backup-and-restore/#end-access-that-came-back) has the steps in order.
+  [Ending everybody's sessions and tokens](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#ending-everybodys-sessions-and-tokens).
 - **An Environment can keep people from approving their own Runs.** Clear **Whoever started a run may approve it** on its page, or set
   `approval_gate.self_approval: refuse`, also in Helm. The approval of whoever started or reran the Run, or retried a rejected gate, then does not count, and a Run whose starter Scarab does not
-  know needs two different approvers. It is off until you set it. Turn it on after every server is upgraded: an older server beside a new one
+  know needs two different approvers, or the usual ones with `approval_gate.unknown_starter: usual_approvals`. It is off until you set it. Turn it on after every server is upgraded: an older server beside a new one
   still counts such an approval.
   [Keep people from approving their own Runs](https://thulasi-ram.github.io/scarab-ci/usage/environments/#keep-people-from-approving-their-own-runs).
 - **See what repositories set differently from the org.** **Organization settings › Repository differences** lists every Environment rule,
@@ -91,17 +119,21 @@ release.yml uses that version's section as the GitHub Release text. See
   webhook. Among them: no server schedules, and a record was lost. It is off by default. Three new counters say how many security events, sign-in records and plugin calls were
   not recorded although the change was made, and `scarab_scheduler_last_pass_age_seconds` says whether the scheduler moves.
   [Metrics and alerts](https://thulasi-ram.github.io/scarab-ci/usage/metrics/).
-- **`/metrics` can have a port of its own.** It asks for no credential and is on the API's port, so whoever can open the web UI can read it.
-  `metrics.port: 9090` moves it to a Service that is only reachable in the cluster, and the ServiceMonitor follows. It is off until you set
-  it. The docs also say how to block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway.
+- **`/metrics` has a port of its own,** 9090, on a Service that is only reachable in the cluster (see Breaking changes). The docs also say how to
+  block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway, for an install that keeps it on the API's port.
   If you have `serviceMonitor.enabled`, the upgrade adds the Data Depot to what Prometheus reads. If a NetworkPolicy of yours limits who
-  reaches the Depot, let Prometheus in on its port 8080, or those targets are down. An older server image ignores `metrics.port`.
+  reaches the Depot, let Prometheus in on its port 8080, or those targets are down.
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
-- **The server can write down who read a log or a file.** With `scarab.accessLog: sensitive` (`SCARAB_ACCESS_LOG`) it writes one line to its
+- **The server writes down who read a log or a file.** It writes one line to its
   own log for each read of a log, a workspace, an artifact, a file input, the security events and a few more: who, through which token or
   plugin, what, and whether it was refused. No query string or content is in it, and an email address only as
-  a hash. It is off until you set it, and an older server image ignores it.
+  a hash. It is on after the upgrade: about 400 bytes for each such read, so the server's log grows where a script downloads many artifacts.
+  `scarab.accessLog: off` (`SCARAB_ACCESS_LOG`) turns it off. An older server image ignores the setting and writes nothing.
   [The access log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-access-log).
+- **Scarab can keep the client address of each sign-in.** It is off by default. With `scarab.audit.clientAddress: true` the sign-in records, those of refused sign-ins
+  and the lines of the access log have it, and nothing else does. In many countries it is personal data, so ask whoever handles privacy for you
+  first. `scarab.privacyNoticeUrl` puts a link to your company's own privacy notice on the sign-in page.
+  [Client addresses](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#client-addresses).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

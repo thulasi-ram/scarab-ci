@@ -174,12 +174,20 @@ export default function EnvironmentRules(props: {
         checked={gate().selfApproval === "allow"}
         onChecked={(v) => setGateField({ selfApproval: v ? "allow" : "refuse" })}
         label="Whoever started a run may approve it"
-        help={
-          gate().selfApproval === "refuse"
-            ? "Nor may whoever reran it. When Scarab does not know who started a run, two different people must approve."
-            : undefined
-        }
+        help={gate().selfApproval === "refuse" ? "Nor may whoever reran it." : undefined}
       />
+      <Show when={gate().selfApproval === "refuse"}>
+        <Checkbox
+          checked={gate().unknownStarter === "two_approvals"}
+          onChecked={(v) => setGateField({ unknownStarter: v ? "two_approvals" : "usual_approvals" })}
+          label="Two people must approve when Scarab does not know who started a run"
+          help={
+            gate().unknownStarter === "two_approvals"
+              ? "Such as a push from a forge account nobody has linked. Any one approver may have made it."
+              : "Whoever started such a run may then be the one who approves it."
+          }
+        />
+      </Show>
       <Show when={entries().length > 0}>
         <p class="f-help">{whoCanApprove(entries())} An approver also needs Write on the run's repository.</p>
       </Show>
