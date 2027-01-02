@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::{FileDeletionProgress, FileDeletionState, RunFileDeletion, RunFileKind};
 use scarab_identity::{ChangeRecord, IdentityError, SecurityEvent};
 
@@ -69,8 +68,11 @@ pub struct DeletionFacts {
     pub updated_at: Timestamp,
     pub approved_gate: bool,
     pub deploy_run: bool,
-    /// The Caches it was the last to save, which go with its outputs.
+    /// What goes with its outputs: the Caches with what it saved, the files uploaded for
+    /// it, and the secrets typed for it.
     pub caches: u64,
+    pub uploaded_files: u64,
+    pub secret_inputs: u64,
 }
 
 /// A Run that needs a stored output of another.
@@ -93,9 +95,12 @@ pub struct NeededOutputs {
     pub runs: Vec<NeedingRun>,
     /// There are, or may be, more.
     pub more: bool,
-    /// None of the Runs read here stops needing them before this. `None`: one has
-    /// not ended or is pinned, so nobody can tell; or nobody needs any.
-    pub not_before: Option<Timestamp>,
+    /// When the Runs read here ended, each with its retention profile. `None`: one of
+    /// them has not ended or is pinned.
+    pub ended: Option<Vec<(Option<String>, i64)>>,
+    /// How many of its outputs have files that an earlier Run had stored. Those files
+    /// stay there.
+    pub from_others: u64,
 }
 
 impl NeededOutputs {
@@ -109,8 +114,8 @@ impl NeededOutputs {
 pub struct OutputsLeft {
     /// The keys of its drains.
     pub fences: Vec<String>,
-    /// A listing was taken before.
-    pub listed: bool,
+    /// How long ago the last listing was taken.
+    pub listed_ms_ago: Option<i64>,
     /// How many objects were found until now.
     pub objects: u64,
     /// The Depot has a row of a pack or a record.
@@ -132,6 +137,21 @@ const RECHECK_AFTER_MS: i64 = 60 * 60 * 1000;
 
 /// The most Runs a [`NeededOutputs`] names.
 const NAMED_RUNS: usize = 5;
+
+/// From now on no other Run comes to need the stored outputs of `run`, and none starts
+/// from a Cache it saved.
+async fn close_outputs(tx: &mut Tx, run: &RunId) -> Result<(), sqlx::Error> {
+    sqlx::query(sql::CLOSE_PACKS)
+        .bind(&run.0)
+        .bind(sql::CLOSED_TO_BORROWERS)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(sql::FORGET_CACHES)
+        .bind(&run.0)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 /// What the lock of a [`FileDeletionWork`] holds.
 type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
@@ -265,11 +285,7 @@ impl PostgresDb {
         .await
         .map_err(identity_err)?;
         if kinds.contains(&RunFileKind::Outputs.as_str()) {
-            sqlx::query(sql::FORGET_CACHES)
-                .bind(&run.0)
-                .execute(&mut *tx)
-                .await
-                .map_err(identity_err)?;
+            close_outputs(&mut tx, run).await.map_err(identity_err)?;
         }
         record_change(&mut tx, Some(&ChangeRecord::required((*event).clone())))
             .await
@@ -293,19 +309,20 @@ impl PostgresDb {
                 approved_gate: r.get("approved_gate"),
                 deploy_run: r.get("is_deploy_run"),
                 caches: r.get::<i64, _>("caches") as u64,
+                uploaded_files: r.get::<i64, _>("uploaded_files") as u64,
+                secret_inputs: r.get::<i64, _>("secret_inputs") as u64,
             })
         })
         .transpose()
     }
 
-    /// Which Runs need stored outputs of `run`, those of `org` by name, when each Run
-    /// keeps its own for `periods`. `None`: Postgres cannot tell now, as `depot
+    /// Which Runs need stored outputs of `run`, those of `org` by name, and when
+    /// those ended. `None`: Postgres cannot tell now, as `depot
     /// repair-records` is at work or its rows are missing.
     pub async fn outputs_needed(
         &self,
         run: &RunId,
         org: &str,
-        periods: &RetentionPeriods,
     ) -> Result<Option<NeededOutputs>, DbError> {
         // The output, the Run that needs it, its number, its Org and repository, its
         // retention profile, and when it ended: `None` when it has not, or is pinned.
@@ -347,14 +364,12 @@ impl PostgresDb {
             }
         }
         more |= named.len() > NAMED_RUNS || of_output.values().any(|n| *n > NAMED_RUNS);
-        let free = |(.., profile, ended_at): &Borrower| {
-            Some((*ended_at)? + periods.of(profile.as_deref()))
-        };
-        let free: Option<Vec<i64>> = borrowers.iter().map(free).collect();
+        let ended = |(.., profile, at): &Borrower| Some((profile.clone(), (*at)?));
         Ok(Some(NeededOutputs {
             outputs: row.get::<i64, _>("outputs") as u64,
             files: row.get::<i64, _>("files") as u64,
-            not_before: free.and_then(|at| at.into_iter().max()).map(Timestamp),
+            ended: borrowers.iter().map(ended).collect(),
+            from_others: row.get::<i64, _>("from_others") as u64,
             runs: named
                 .into_iter()
                 .take(NAMED_RUNS)
@@ -515,6 +530,9 @@ impl PostgresDb {
         let Some(mut tx) = self.lock_file_deletion(work).await? else {
             return Ok(None);
         };
+        // A record or a Cache can have come after the request, from a Step that ended
+        // with the Run.
+        close_outputs(&mut tx, &work.run).await.map_err(db_err)?;
         let row = sqlx::query(sql::OUTPUTS_LEFT)
             .bind(&work.run.0)
             .bind(work.kind == RunFileKind::UploadedFiles)
@@ -522,8 +540,9 @@ impl PostgresDb {
             .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
-        let (listed, objects): (bool, i64) = sqlx::query_as(
-            "SELECT started_at IS NOT NULL, objects FROM run_file_deletion_kinds
+        let (listed_ms_ago, objects): (Option<i64>, i64) = sqlx::query_as(
+            "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint - listed_at, objects
+             FROM run_file_deletion_kinds
              WHERE deletion_id = $1 AND kind = $2",
         )
         .bind(&work.id)
@@ -531,9 +550,10 @@ impl PostgresDb {
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
         Ok(Some(OutputsLeft {
             fences: row.get("fences"),
-            listed,
+            listed_ms_ago,
             objects: objects as u64,
             stored: row.get("stored"),
             ended_ms_ago: row.get("ended_ms_ago"),
@@ -678,13 +698,7 @@ impl PostgresDb {
             return Ok(false);
         };
         if work.kind == RunFileKind::Outputs {
-            // A Step that succeeded as the Run ended can have saved a Cache after the
-            // request.
-            for statement in [
-                sql::FORGET_ROOTS[0],
-                sql::FORGET_ROOTS[1],
-                sql::FORGET_CACHES,
-            ] {
+            for statement in sql::FORGET_ROOTS {
                 sqlx::query(statement)
                     .bind(&work.run.0)
                     .execute(&mut *tx)

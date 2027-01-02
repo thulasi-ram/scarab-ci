@@ -3574,9 +3574,10 @@ export interface paths {
          * Delete a run's files before their retention ends
          * @description With `outputs` go the stored outputs of the steps, the files uploaded for the run and
          *     the secrets typed for it. An output that another run needs any file of is kept whole,
-         *     and nobody can read it in this run; it goes when that run no longer needs it. The
-         *     other outputs go 2 to 3 days after the run ended. What stays: results and parameters,
-         *     backups and old versions of the bucket, a download that has begun, and what other runs
+         *     and nobody can read it in this run; it goes when that run's own outputs are old
+         *     enough, and no later run comes to need it. The other outputs go 2 to 3 days after the
+         *     run ended. What stays: results and parameters, backups and old versions of the bucket,
+         *     files that an earlier run had stored, a download that has begun, and what other runs
          *     made of the files.
          *
          *     Admin of the run's org, in a browser, each time with a passkey.
@@ -4021,7 +4022,8 @@ export interface paths {
          *     running `sleep` so the operator can shell in and debug. The
          *     live-attach surface needs a still-running step; this one works after the fact.
          *     Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-         *     the socket closes, as it does when the person loses access. Disabled (404)
+         *     the socket closes, as it does when the person loses access or an admin deletes the
+         *     step's stored output. Disabled (404)
          *     unless a debug launcher is wired (k8s only).
          */
         get: operations["debug_pod_step"];
@@ -6641,7 +6643,7 @@ export interface components {
             approved_gate: boolean;
             /**
              * Format: int64
-             * @description How many caches this run was the last to save. They go with the outputs.
+             * @description How many caches have what this run saved. They go with the outputs.
              */
             caches: number;
             /** @description The run is marked as one that deploys. */
@@ -6653,11 +6655,17 @@ export interface components {
             /**
              * Format: int64
              * @description About when a deletion of the outputs would be finished (unix ms). Until then
-             *     the run cannot be rerun, retried or pinned. It can take longer when
-             *     `needed_by_more`. Absent when a run that needs one has not ended or is pinned:
-             *     nobody can tell then.
+             *     the run cannot be rerun, retried or pinned. With `needed_by_more` it is the
+             *     latest, unless one of those runs is pinned. Absent when a run that needs one has
+             *     not ended or is pinned: nobody can tell then.
              */
             outputs_finished_about?: number | null;
+            /**
+             * Format: int64
+             * @description How many stored outputs have files that an earlier run had stored. Those files
+             *     stay in that run, and can be read there.
+             */
+            outputs_from_others?: number | null;
             /**
              * Format: int64
              * @description How many stored outputs another run needs. Each stays whole. Absent when it
@@ -6670,6 +6678,18 @@ export interface components {
             refused?: string | null;
             /** @description How the run ended. */
             run_status: string;
+            /**
+             * Format: int64
+             * @description How many secrets were typed for the run. After a deletion of the outputs a step
+             *     that needs one cannot be rerun.
+             */
+            secret_inputs: number;
+            /**
+             * Format: int64
+             * @description How many files were uploaded for the run. After a deletion of the outputs a run
+             *     with one cannot be rerun at all.
+             */
+            uploaded_files: number;
             /**
              * Format: int64
              * @description How many of the files uploaded for the run another run needs. Absent when it
@@ -6689,8 +6709,9 @@ export interface components {
             /**
              * @description The stored outputs of its steps, with the files uploaded for the run and the
              *     secrets typed for it. An output that another run needs any file of is kept
-             *     whole until that run no longer does. The caches that this run was the last to
-             *     save go too: the next run that wants one starts without it.
+             *     whole until that run's own outputs are old enough; no later run comes to need it.
+             *     The caches with what this run saved go too: the next run that wants one starts
+             *     without it.
              */
             outputs?: boolean;
             /**

@@ -10,6 +10,11 @@
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0198_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --
+-- It stops while a deletion is not finished, or while the last look after one is due
+-- (an hour after it finished): the servers before it count nothing and look only once. Start
+-- the newer server and let it finish, or accept it:
+--   PGOPTIONS='-c scarab.drop_unfinished_deletions=yes' psql …
+--
 -- What goes: what the unfinished deletions have counted until now, and what the look
 -- after a finished one found. What was deleted stays deleted.
 --
@@ -19,6 +24,22 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+DO $$
+BEGIN
+    IF to_regclass('run_file_deletion_rechecks') IS NOT NULL
+       AND current_setting('scarab.drop_unfinished_deletions', true) IS DISTINCT FROM 'yes' THEN
+        -- Nested: a second run never reads a table the first dropped.
+        IF EXISTS (SELECT 1 FROM run_file_deletions WHERE finished_at IS NULL)
+           OR EXISTS (SELECT 1 FROM run_file_deletion_rechecks WHERE checked_at IS NULL) THEN
+            RAISE EXCEPTION 'files of a Run are still being deleted: let the deletion finish '
+                'and wait an hour, or set scarab.drop_unfinished_deletions to yes; nothing '
+                'was changed';
+        END IF;
+    END IF;
+END
+$$;
+
+ALTER TABLE IF EXISTS run_file_deletion_kinds DROP COLUMN IF EXISTS listed_at;
 DROP TABLE IF EXISTS run_file_deletion_rechecks;
 DROP TABLE IF EXISTS run_file_deletion_objects;
 

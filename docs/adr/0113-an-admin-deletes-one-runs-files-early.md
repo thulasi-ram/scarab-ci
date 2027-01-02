@@ -37,18 +37,22 @@ the server still stores their files.
 
 **Outputs and uploaded files go by the Depot's expiry pass**, which stays the only code that deletes a committed pack. It gets a third arm: a fence that a
 deletion asks for is a victim before its age, with every other check as before, in the same transaction and under the same lock. A fence that another Run
-borrows from is not. Two waits take the place of the age. The Run ended more than 24 hours ago, so no workspace token of it is good and no drain can store the output
+borrows from is not, and the request closes the packs to new borrowers: their `dedup_scope` becomes `closed`, which is the scope of no Run, and the
+Depot leaves such a pack out of the directories it shares between Orgs. A later Run stores the bytes itself. Without that, each new Run of an active repository
+would keep the output for one more period. The statement passes over a pack that another transaction holds, and the next pass closes it, so a request waits for no claim.
+Two waits take the place of the age. The Run ended more than 24 hours ago, so no workspace token of it is good and no drain can store the output
 again. And the request is an hour old, since a Step of another Run can be restoring a Cache at that moment. The reclaimer deletes the bytes after that, as it
 does today. The retention pass writes down which Runs need an output, and the kind is finished when the Depot has no row and a listing of each fence of the Run
-is empty, also of an Attempt that failed and left no record. So a server where `SCARAB_DEPOT_EXPIRY` is not `on` refuses a request for outputs.
+is empty, also of an Attempt that failed and left no record. It lists at most once an hour. So a server where `SCARAB_DEPOT_EXPIRY` is not `on` refuses a request for outputs.
 
-**A Cache is forgotten, with the request.** Each entry records the Run that saved it last. A Cache only saves time, so to forget one is always safe.
+**A Cache is forgotten, with the request and in each pass after it.** That is each one the Run was the last to save, and each with the same content as one it
+saved. A Cache only saves time, so to forget one is always safe.
+
+**An open debug shell ends.** Its Pod was started with a copy of the files. The server that holds the socket asks every 10 seconds whether the output was
+deleted, and ends the shell and the Pod.
 
 **Artifacts get a second look**, an hour after they are finished. A server that hung while it stored one can do it after the last listing. By then the Run may
 have been rerun, so the look goes only to the keys of the covered Attempts.
-
-**A copy that no Run took goes early too.** A dispatch that reuses a file copies it before the new Run records it. When that creation fails, no row names the copy, and it
-would stay for the whole period under a Run that nobody looks at. The same arm takes it a day later.
 
 **A pass asks again after it lists.** One that slept through the end of the deletion and a Rerun would list the files of the new Attempt. It is the one
 guard of them.
@@ -61,7 +65,7 @@ take no stream.
 
 ## What stays
 
-The Run, its Steps, results, parameters and events; outputs that another Run needs, whole, until it no longer does; a Cache that a later Run saved again; copies on the Depot's disk,
+The Run, its Steps, results, parameters and events; outputs that another Run needs, whole, until it no longer does; a Cache that a later Run changed and saved; files that an earlier Run had stored; copies on the Depot's disk,
 unreadable through Scarab; old versions and locked objects
 in the bucket; backups; what was sent or downloaded.
 
@@ -75,9 +79,12 @@ in the bucket; backups; what was sent or downloaded.
 
 - One Admin can delete evidence. The record and its copy at the event receiver are the limit. `SCARAB_RUN_FILE_DELETION=off` is for an install that has
   to keep everything.
-- On a busy repository most outputs are needed by a later Run, so they stay until that Run's own are old enough. The Admin is told before confirming, and about
-  until when, as the Run cannot be rerun for so long.
+- On a busy repository most outputs are needed by a later Run, so they stay until the outputs of the Runs that need them at the request are old enough. The
+  Admin is told before confirming, and about until when, as the Run cannot be rerun for so long.
+- A Depot of an older version still lets a new Run borrow a directory of a closed pack. The output then stays until that Run's own is old enough.
+- Where a dispatch copied an uploaded file for a new Run and the creation of that Run failed, the copy stays for its whole period. No Run names it, so nobody
+  can read it.
 - Outputs take 2 to 3 days after the end of the Run, and the deletion is unfinished for that time.
 - A Run that took a file before the request keeps its own copy. One that is being created then is failed: the insert of its files and the request
   lock the same row.
-- A rollback to 0.37 stops while a deletion is unfinished, since that server would show the files again.
+- A rollback to 0.37 stops while a deletion is unfinished or the second look at its artifacts is due, since that server would show the files again.

@@ -8,6 +8,40 @@ macro_rules! approved_gate {
     };
 }
 
+/// The Caches whose content Run `$1` saved: those it was the last to save, and those
+/// that a later Run restored and saved again unchanged.
+macro_rules! caches_of_the_run {
+    () => {
+        "project = (SELECT project FROM runs WHERE id = $1)
+         AND (run_id = $1 OR tree_root IN (
+             SELECT saved.value FROM depot_drain_records dr
+             CROSS JOIN LATERAL jsonb_each_text(
+                 CASE jsonb_typeof(dr.record->'cache_roots')
+                     WHEN 'object' THEN dr.record->'cache_roots' ELSE '{}' END) saved
+             WHERE dr.run = $1))"
+    };
+}
+
+/// What `depot_packs.dedup_scope` says of a pack that no new record may stand on: an
+/// admin asked to delete it. It is the scope of no Run, and the Depot leaves it out of
+/// the directories it shares between Orgs too. A Depot from before it still lets a
+/// record stand on a directory in such a pack, and on no file.
+pub const CLOSED_TO_BORROWERS: &str = "closed";
+
+/// Close the committed packs of Run `$1` to new borrowers, as `$2`
+/// ([`CLOSED_TO_BORROWERS`]). Without this an output that is kept for one Run gets new
+/// Runs that need it for as long as its repository is active.
+///
+/// It passes over a pack that a record is claiming, or expiry is deleting, now: a claim
+/// locks packs in an order of its own, so waiting here could end in a deadlock. The
+/// next pass closes what this one left.
+pub const CLOSE_PACKS: &str = "UPDATE depot_packs SET dedup_scope = $2
+     WHERE pack_key IN (
+         SELECT p.pack_key FROM depot_packs p
+         WHERE p.fence_key IN (SELECT fence_key FROM depot_drain_records WHERE run = $1)
+           AND p.committed AND p.dedup_scope IS DISTINCT FROM $2
+         FOR NO KEY UPDATE OF p SKIP LOCKED)";
+
 /// The deletions of Run `$1`, the first one first, each with its kinds.
 pub const OF_RUN: &str = "SELECT d.id, d.requested_by, d.requested_at, d.reason, d.attempts,
             d.last_take, d.finished_at, d.run_status, d.run_ended_at, d.approved_gate,
@@ -35,21 +69,23 @@ pub const LOCK_RUN: &str = concat!(
 pub const UNFINISHED_OF_RUN: &str = "SELECT EXISTS (
          SELECT 1 FROM run_file_deletions WHERE run_id = $1 AND finished_at IS NULL)";
 
-/// What the record keeps of Run `$1`, and how many Caches it is the last to have
-/// saved.
+/// What the record keeps of Run `$1`, and how many Caches, uploaded files and typed
+/// secrets would go.
 pub const FACTS: &str = concat!(
     "SELECT r.status, r.updated_at, r.is_deploy_run, ",
     approved_gate!(),
     " AS approved_gate,
-            (SELECT count(*) FROM cache_entries c
-             WHERE c.project = r.project AND c.run_id = r.id) AS caches
+            (SELECT count(*) FROM cache_entries WHERE ",
+    caches_of_the_run!(),
+    ") AS caches,
+            (SELECT count(*) FROM run_file_inputs WHERE run_id = $1) AS uploaded_files,
+            (SELECT count(*) FROM run_secret_inputs
+             WHERE run_id = $1 AND sealed IS NOT NULL) AS secret_inputs
      FROM runs r WHERE r.id = $1"
 );
 
-/// Forget the Caches that Run `$1` was the last to save: no later Run starts from
-/// one.
-pub const FORGET_CACHES: &str = "DELETE FROM cache_entries
-     WHERE run_id = $1 AND project = (SELECT project FROM runs WHERE id = $1)";
+/// Forget the Caches whose content Run `$1` saved: no later Run starts from one.
+pub const FORGET_CACHES: &str = concat!("DELETE FROM cache_entries WHERE ", caches_of_the_run!());
 
 /// Lock the Runs `$1` against a request to delete their files until the transaction
 /// ends. The weakest lock that conflicts with the `FOR UPDATE` of [`LOCK_RUN`]: the
@@ -161,6 +197,9 @@ pub const BORROWERS: &str = concat!(
     " AS complete,
             (SELECT count(*) FROM held JOIN mine USING (fence_key) WHERE NOT given) AS outputs,
             (SELECT count(*) FROM held JOIN mine USING (fence_key) WHERE given) AS files,
+            (SELECT count(*) FROM mine WHERE NOT given AND EXISTS (
+                 SELECT 1 FROM depot_fence_borrows e WHERE e.borrower_fence = mine.fence_key
+                   AND e.owner_fence NOT IN (SELECT fence_key FROM mine))) AS from_others,
             COALESCE((SELECT jsonb_agg(jsonb_build_array(
                           d.fence_key, d.run, r.run_number, r.tenant_org, r.tenant_project,
                           r.ir->>'retention_profile',
@@ -199,6 +238,7 @@ pub const NOTE_FOUND: &str = "INSERT INTO run_file_deletion_objects
 /// The counts of kind `$2` of deletion `$1`, from what was found.
 pub const COUNT_FOUND: &str = "UPDATE run_file_deletion_kinds k
      SET state = 'deleting', checked_at = $3, objects = f.n, bytes = f.b,
+         listed_at = (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
          started_at = COALESCE(started_at, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)
      FROM (SELECT count(*) AS n, COALESCE(sum(bytes), 0)::bigint AS b
            FROM run_file_deletion_objects WHERE deletion_id = $1 AND kind = $2) f

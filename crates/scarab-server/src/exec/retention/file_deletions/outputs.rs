@@ -8,13 +8,21 @@ use std::sync::Arc;
 
 use scarab_db_postgres::file_deletions::{FileDeletionWork, Found, OutputsLeft};
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::stores::*;
 use scarab_engine::{DbError, RunFileKind, Timestamp};
 use scarab_storage::{ObjectStore, StorageError};
 use scarab_workspace_client::{drain_fence_key, run_file_fence_step, RUN_FILE_FENCE_ATTEMPT};
 
-use crate::depot::workspaced::{FENCE_RESIDUE_TTL_SECS, PACK_RECLAIM_STALE_SECS};
+use crate::depot::workspaced::{
+    FENCE_RESIDUE_TTL_SECS, PACK_RECLAIM_STALE_SECS, PACK_RECLAIM_SWEEP_SECS,
+};
+
+/// A listing takes a request for each Attempt, and the reclaimer, which it waits for,
+/// scans once an hour.
+const LIST_EVERY_MS: i64 = PACK_RECLAIM_SWEEP_SECS as i64 * 1000;
+
+/// The Attempt in the fence of a debug Pod's token.
+const DEBUG_ATTEMPT: &str = "debug";
 
 /// Look after `work`, which is about outputs or uploaded files. Whether none is left:
 /// the Depot has no row of one, no workspace token of the Run is good any more, so
@@ -23,7 +31,6 @@ pub(super) async fn look_after(
     db: &PostgresDb,
     store: &Arc<dyn ObjectStore>,
     work: &FileDeletionWork,
-    periods: &RetentionPeriods,
     now: Timestamp,
 ) -> Result<bool, String> {
     let known = fences_of(db, work).await.map_err(|e| e.to_string())?;
@@ -32,7 +39,8 @@ pub(super) async fn look_after(
         return Ok(false);
     };
     let over = !left.stored && worth_a_look(&left);
-    if !left.listed || over {
+    let listed_lately = left.listed_ms_ago.is_some_and(|ago| ago < LIST_EVERY_MS);
+    if left.listed_ms_ago.is_none() || (over && !listed_lately) {
         let mut found = Vec::new();
         for fence in &left.fences {
             let prefix = format!("packs/{fence}/");
@@ -58,7 +66,7 @@ pub(super) async fn look_after(
     delete_staged(db, store, work, now).await?;
     let org = db.run_tenant(&work.run).await.map_err(|e| e.to_string())?;
     let org = org.map(|(org, _)| org).unwrap_or_default();
-    let needed = db.outputs_needed(&work.run, &org, periods).await;
+    let needed = db.outputs_needed(&work.run, &org).await;
     // What Postgres cannot tell now stays as it was written down before.
     if let Some(needed) = needed.map_err(|e| e.to_string())? {
         let noted = db.note_files_kept(work, &needed, now).await;
@@ -80,7 +88,8 @@ fn worth_a_look(left: &OutputsLeft) -> bool {
 }
 
 /// The fences under which the Run can have stored files of this kind. A record names
-/// its own, but a failed Attempt leaves packs without one.
+/// its own, but a failed Attempt leaves packs without one, and the
+/// shell of a debug Pod could.
 async fn fences_of(db: &PostgresDb, work: &FileDeletionWork) -> Result<Vec<String>, DbError> {
     let run = &work.run.0;
     if work.kind == RunFileKind::UploadedFiles {
@@ -100,8 +109,12 @@ async fn fences_of(db: &PostgresDb, work: &FileDeletionWork) -> Result<Vec<Strin
         .filter(|d| d.id == work.id)
         .flat_map(|d| &d.attempts)
         .flat_map(|(step, attempts)| {
-            let fence = move |a: &String| drain_fence_key(run, step, a);
-            attempts.iter().map(fence)
+            let fence = move |a: &str| drain_fence_key(run, step, a);
+            attempts
+                .iter()
+                .map(String::as_str)
+                .chain([DEBUG_ATTEMPT])
+                .map(fence)
         })
         .collect();
     Ok(fences.into_iter().collect())

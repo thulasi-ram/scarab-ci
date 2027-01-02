@@ -75,7 +75,7 @@ release.yml uses that version's section as the GitHub Release text. See
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
 - **To roll back to 0.37**, scale the servers to zero, back up the database and run `0198_revert.sql`, `0197_revert.sql`, `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
-  `crates/scarab-db-postgres/rollback/`. `0197_revert.sql` stops while files of a Run are still being deleted early, and says what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
+  `crates/scarab-db-postgres/rollback/`. `0198_revert.sql` and `0197_revert.sql` stop while files of a Run are still being deleted early, and say what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An
   Environment's `refuse` does nothing there and holds again after the next upgrade. Where the chart owns the Environment, put the keys back in
@@ -141,13 +141,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Delete one Run's files early.** When a Step printed or stored something that must not stay, an admin of the org deletes the files of that
   ended Run on its page: **⋯ › Delete files…**, with a reason and a passkey. They pick the logs, the artifacts, or the stored outputs with the files
-  uploaded for the Run, the secrets typed for it and the Caches it was the last to save.
+  uploaded for the Run, the secrets typed for it and the Caches with what it saved.
   - From then on nobody can read these files through Scarab, and the page says who deleted them and why. The Run, its results, parameters and
     events stay, and so do backups and old versions in the bucket.
   - The bytes of logs and artifacts go within about 15 minutes, those of stored outputs 2 to 3 days after the Run ended. Until all is deleted
     the Run cannot be rerun.
-  - An output that another Run needs is kept until that Run no longer needs it. The dialog names up to 5 such Runs first.
-  - Upgrade every server before you use it: an older one still shows the files until the bytes are deleted. `retention.runFileDeletion: off`
+  - An output that another Run needs at the request is kept until that Run's own outputs are old enough. The dialog names up to 5 such Runs first. A
+    later Run stores the same files itself.
+  - Upgrade every server and the Data Depot before you use it: an older one still shows the files until the bytes are deleted. `retention.runFileDeletion: off`
     refuses it. Stored outputs are refused where `retention.depotExpiry` is not `on`.
 
   [Delete one Run's files early](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#delete-one-runs-files-early).

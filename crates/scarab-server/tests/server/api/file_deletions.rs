@@ -21,6 +21,9 @@ use scarab_identity::{
     SessionStore, SignInVia,
 };
 use scarab_secrets::SecretScope;
+use scarab_server::depot_expiry::{
+    expire_committed_fences_once, ExpiryPass, ExpiryTtls, RetentionRegistry,
+};
 use scarab_server::retention::sweep_file_deletions;
 use scarab_server::state::run_file_deletions::RunFileDeletions;
 use scarab_server::LogService;
@@ -334,7 +337,8 @@ impl World {
     /// The first delete of each kind began `minutes` longer ago.
     async fn later(&self, minutes: i64) {
         self.run(&format!(
-            "UPDATE run_file_deletion_kinds SET started_at = started_at - {minutes} * 60000
+            "UPDATE run_file_deletion_kinds SET started_at = started_at - {minutes} * 60000,
+                    listed_at = listed_at - {minutes} * 60000
              WHERE finished_at IS NULL"
         ))
         .await;
@@ -366,17 +370,33 @@ impl World {
             self.run(&format!(
                 "INSERT INTO depot_drain_records
                      (fence_key, run, step, attempt, version, posted_at, record)
-                 VALUES ('{fence}', 'r1', '{step}', '{attempt}', 1, 0, '{{}}')"
+                 VALUES ('{fence}', 'r1', '{step}', '{attempt}', 1, 0, '{{}}');
+                 INSERT INTO depot_packs
+                     (pack_key, fence_key, kind, created_at, bytes, committed, dedup_scope)
+                 VALUES ('{pack}', '{fence}', 'body', extract(epoch FROM now()), 4, true, 'org:acme')"
             ))
             .await;
         }
     }
 
-    /// What the expiry pass of the Depot and its reclaimer do once nobody needs the
-    /// outputs.
-    async fn the_depot_deletes(&self) {
-        self.run("DELETE FROM depot_drain_records WHERE run = 'r1'")
-            .await;
+    /// One expiry pass of the Depot, where no output is old enough to go by its age: how
+    /// many it took.
+    async fn the_depot_expires(&self) -> u32 {
+        let kept = RetentionRegistry::flat(ExpiryTtls {
+            pack_ttl_secs: 1000 * 365 * DAY / 1000,
+            workspace_ttl_secs: 1000 * 365 * DAY / 1000,
+        });
+        loop {
+            let pass = expire_committed_fences_once(&self.tdb.pool, &kept, 100).await;
+            match pass.unwrap() {
+                ExpiryPass::Ran { expired } => return expired,
+                ExpiryPass::LockBusy => tokio::task::yield_now().await,
+            }
+        }
+    }
+
+    /// What its reclaimer does with the packs that no row names any more.
+    async fn the_depot_reclaims(&self) {
         for pack in self.bucket.list_objects("packs/").await.unwrap() {
             self.bucket.delete(&pack.key).await.unwrap();
         }
@@ -393,8 +413,7 @@ impl World {
     async fn pass(&self) -> u32 {
         let store: Arc<dyn ObjectStore> = self.bucket.clone();
         let clock: Arc<dyn Clock> = self.h.clock.clone();
-        let kept = RetentionPeriods::flat(OUTPUTS_KEPT);
-        sweep_file_deletions(&self.pg, &store, &clock, "me", &kept)
+        sweep_file_deletions(&self.pg, &store, &clock, "me")
             .await
             .unwrap()
     }
@@ -583,8 +602,9 @@ async fn without_its_event_there_is_no_deletion() {
 
 /// What stands against a deletion is said before a passkey is asked for.
 /// Kills: a deletion of a Run that goes on or is pinned; outputs taken although nothing
-/// here deletes them, which would close the Run for good; a reason that is empty, too long
-/// or has a line break.
+/// here deletes them, which would close the Run for good; a reason that is empty, too long,
+/// has a line break or text that reads backwards; a date for outputs that nothing deletes
+/// any more.
 #[tokio::test]
 async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
     let off = Some("no pass deletes them");
@@ -601,6 +621,7 @@ async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
         json!({ "logs": true, "reason": "  " }),
         json!({ "logs": true, "reason": "x".repeat(201) }),
         json!({ "logs": true, "reason": "two\nlines" }),
+        json!({ "logs": true, "reason": "a \u{202E}nekot" }),
     ] {
         let (st, b) = ask(body.clone()).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {b}");
@@ -619,6 +640,20 @@ async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
     w.assert_nothing_recorded("refused").await;
     let (st, b) = ask(logs_and_artifacts()).await;
     assert!(is_step_up(st, &b), "nothing stands against it: {st} {b}");
+
+    w.run(
+        "INSERT INTO run_file_deletions
+             (id, run_id, org, project, requested_by, requested_at, reason, run_status,
+              run_ended_at, approved_gate, deploy_run, attempts)
+         VALUES ('d', 'r1', 'acme', 'web', 'ada', 0, 'a token', 'succeeded', 0, false, false, '{}');
+         INSERT INTO run_file_deletion_kinds (deletion_id, run_id, kind) VALUES ('d', 'r1', 'outputs')",
+    )
+    .await;
+    let note = w.shown("outputs").await.1["note"].to_string();
+    assert!(
+        note.contains("SCARAB_DEPOT_EXPIRY"),
+        "turned off since: {note}"
+    );
 }
 
 /// The reason is kept for good and everybody who reads the Run sees it, so one with a
@@ -971,13 +1006,21 @@ async fn outputs_are_finished_when_nobody_needs_them_and_a_listing_finds_none() 
     w.pass().await;
     assert!(w.shown("outputs").await.1.get("finished_at").is_none());
 
-    w.run("DELETE FROM depot_drain_records").await;
+    assert_eq!(w.the_depot_expires().await, 1, "its uploaded file alone");
+    w.run("DELETE FROM depot_drain_records WHERE run = 'n'")
+        .await;
+    assert_eq!(w.the_depot_expires().await, 1);
+    w.later(61).await;
     w.pass().await;
     let (_, k) = w.shown("outputs").await;
     assert!(k.get("finished_at").is_none(), "the packs are there: {k}");
     assert_eq!(k["kept"], 0, "{k}");
 
-    w.the_depot_deletes().await;
+    w.the_depot_reclaims().await;
+    w.pass().await;
+    let (_, k) = w.shown("outputs").await;
+    assert!(k.get("finished_at").is_none(), "one listing an hour: {k}");
+    w.later(61).await;
     w.days_later(-3).await;
     w.pass().await;
     let (_, k) = w.shown("outputs").await;
@@ -998,12 +1041,12 @@ async fn outputs_are_finished_when_nobody_needs_them_and_a_listing_finds_none() 
 }
 
 /// With the outputs go the secrets typed for the Run, the file as it was staged for it,
-/// and the Caches it was the last to save. A Cache that a later Run saved again stays,
-/// and so does a staged file the Run never took. Afterwards a Rerun is refused: its file
-/// is gone.
+/// and the Caches with what it saved, also those that a later Run saved again and one
+/// that is saved after the request. A Cache of another Run stays, and so does a staged
+/// file the Run never took. Afterwards a Rerun is refused: its file is gone.
 /// Kills: a secret value left in the row; a staged file that another Run can claim
-/// deleted; a Cache of another Run forgotten, or one of this Run restored later; a Rerun
-/// that starts with the file from the Depot's disk.
+/// deleted; a Cache of another Run forgotten, or one with the content of this Run
+/// restored later; a Rerun that starts with the file from the Depot's disk.
 #[tokio::test]
 async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
     let Some(mut w) = world(true).await else {
@@ -1023,7 +1066,10 @@ async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
          INSERT INTO cache_entries
              (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
          VALUES ('acme/web', 'deps-1', '/d', 'root', 0, 'r1', 'build', 'a1'),
-                ('acme/web', 'deps-2', '/d', 'root', 0, 'r2', 'build', 'a1');",
+                ('acme/web', 'deps-2', '/d', 'root', 0, 'r2', 'build', 'a1'),
+                ('acme/web', 'deps-3', '/d', 'saved', 0, 'r2', 'build', 'a1');
+         UPDATE depot_drain_records SET record = '{\"cache_roots\": {\"/d\": \"saved\"}}'
+         WHERE attempt = 'a1';",
     )
     .await;
     for key in ["uploads/u1", "uploads/u2"] {
@@ -1031,15 +1077,25 @@ async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
     }
     let preview = format!("{PATH}/preview");
     let (_, b) = w.h.cookie("GET", &preview, None, &w.ada).await;
-    assert_eq!(b["caches"], 1, "{b}");
+    assert_eq!(b["caches"], 2, "{b}");
+    assert_eq!(
+        (&b["uploaded_files"], &b["secret_inputs"]),
+        (&json!(1), &json!(1))
+    );
     let (st, b) = w.ask(outputs()).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     let caches = "SELECT count(*) FROM cache_entries";
     assert_eq!(w.count(caches).await, 1, "at once");
     let mine = "SELECT count(*) FROM cache_entries WHERE run_id = 'r1'";
     assert_eq!(w.count(mine).await, 0);
+    w.run(
+        "INSERT INTO cache_entries (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
+         VALUES ('acme/web', 'deps-1', '/d', 'late', 0, 'r1', 'build', 'a1')",
+    )
+    .await;
 
     w.pass().await;
+    assert_eq!(w.count(mine).await, 0, "one saved after the request");
     let sealed = "SELECT count(*) FROM run_secret_inputs WHERE sealed IS NOT NULL";
     assert_eq!(w.count(sealed).await, 0);
     let (_, k) = w.shown("secret_inputs").await;
@@ -1051,8 +1107,10 @@ async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
         (w.keys("uploads/u1").await, w.keys("uploads/u2").await),
         (0, 1)
     );
-    w.the_depot_deletes().await;
     w.days_later(3).await;
+    assert_eq!(w.the_depot_expires().await, 2);
+    w.the_depot_reclaims().await;
+    w.later(61).await;
     assert_eq!(w.pass().await, 1);
 
     let rerun = "/v1/runs/r1/steps/build/rerun";

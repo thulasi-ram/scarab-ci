@@ -1081,7 +1081,7 @@ retention profile `ci` deletes sooner than the server's own period: logs 14d aft
 ### Delete one Run's files early
 
 When a Step printed something that must not stay, an admin of the org can delete the files of that one Run before their
-periods are over. **If a credential was printed, replace it first.** Deleting the log does not make it safe.
+periods are over. **If a credential was printed, replace it first.** Deleting the log does not make it safe: whoever read it still has it.
 
 On the page of a Run that has ended, open the **⋯** menu and pick **Delete files…**. The dialog says what would go, what another Run still
 needs, and until when the Run could not be rerun. Pick what to delete, give a reason and confirm with your passkey:
@@ -1091,28 +1091,32 @@ needs, and until when the Run could not be rerun. Pick what to delete, give a re
 - **Stored outputs and inputs**: the workspaces that the Steps left, the files uploaded for the Run and the secrets typed for it. They go together.
 
 From then on nobody can read or download these files through Scarab. The Run page says so in place of each, and each read through the API answers
-410. A download that began before may finish. The stored bytes go after that:
+410. A download that began before may finish. With the stored outputs deleted, an open debug shell of the Run ends within seconds. The stored bytes go after that:
 
 | Files | When their bytes are deleted |
 |-------|------------------------------|
 | Logs | most of the time within 15 minutes, once the forge tokens of the Run's Steps are revoked |
 | Artifacts | within minutes. An hour after that Scarab looks once more, for a file that a server stored late |
 | Secrets typed for the Run | within minutes |
-| Stored outputs and uploaded files | 2 to 3 days after the Run ended; for a Run that ended before that, within about 3 hours |
+| Stored outputs and uploaded files | 2 to 3 days after the Run ended; for a Run that ended before that, within about 4 hours |
 
 A kind is **deleted** when a listing of the bucket shows that none is left. That is 15 minutes or more after the first delete of a log or an artifact, since a
 cancelled Step has 10 minutes to end and can store a file until then.
 
 **An output that another Run needs is kept.** A later Run does not store a file that an earlier one stored already, so it can need an output of this one. An
-output goes whole or not at all. While another Run needs any file of it, it is kept, and nobody can read it in this Run. It is deleted when
-that Run no longer needs it: when its own outputs have reached the end of their period. The dialog names up to 5 such Runs and about when that is. If
-one of them has not ended or is pinned, nobody can tell, and the dialog says that.
+output goes whole or not at all. While another Run needs any file of it, it is kept, and nobody can read it in this Run. From your request on no new
+Run comes to need it: a later Run with the same file stores the file itself. So the output is deleted when the outputs of the Runs that need it at your request
+have reached the end of their period. The dialog names up to 5 such Runs and about when that is. If one of them has not ended or is pinned, nobody can tell,
+and the dialog says that.
+
+The reverse is possible too: an earlier Run stored a file, and this Run needs it there. Such a file stays in the earlier Run, where it can be read. The
+dialog says when there are any. If one must not stay, delete the outputs of the earlier Run as well.
 
 **Until the deletion is finished, the Run cannot be rerun, retried or pinned.** After it, a Rerun makes the outputs again. A Run with uploaded files or
 typed secrets cannot be rerun after those were deleted: start a new Run.
 
-**Caches.** With the outputs, Scarab forgets the Caches that this Run was the last to save. The next Run that wants one starts without it. A Cache that a later
-Run restored and saved again belongs to that Run and stays, with the files it took over.
+**Caches.** With the outputs, Scarab forgets the Caches with what this Run saved, also where a later Run restored one and saved it again unchanged. The next
+Run that wants one starts without it. A Cache that a later Run changed before it saved it stays, and can hold files of this one.
 
 The Run, its Steps, results, failure messages, parameters and events stay. So does the record of the deletion, with your name and your
 reason, which everybody who can read the Run can see on its page. It also says how the Run had ended, whether somebody had approved a Gate of it, and how many
@@ -1124,7 +1128,7 @@ What is not deleted:
 - Results and parameters. If a secret is in one of these, replace the secret.
 - Objects in a bucket with versioning or an object lock, until the bucket's own rule removes them.
 - Backups of the bucket and the database. After a restore from one, the files are back and the record may not be: repeat the deletion.
-- Copies on the disk of the Data Depot, until it needs the space. Scarab gives them to nobody.
+- Copies on the disk of the Data Depot, until it needs the space. Nobody can read them in this Run.
 - The same bytes stored by another Run, a file that a Run took from this one before, events that were sent to your event address, what the forge or a
   plugin was sent, the log store that collects the output of your Pods, and what somebody downloaded.
 
@@ -1139,7 +1143,11 @@ It is refused with 409 while the Run goes on, while its snapshots are pinned, wh
 `SCARAB_DEPOT_EXPIRY` is not `on`: nothing would delete them. `GET` on the same path lists the deletions of the Run and how far each is, and
 `GET /v1/runs/<run id>/file-deletions/preview` says what the dialog says.
 
-Upgrade every server before you use it. One of an older version still shows the files until their bytes are deleted.
+Upgrade every server and the Data Depot before you use it. A server of an older version still shows the files until their bytes are deleted. Beside a Depot of
+an older version, a new Run can still come to need an output that you deleted, which then stays until that Run's own outputs are old enough.
+
+If you set `SCARAB_DEPOT_EXPIRY` to another word than `on` after a request, nobody can read the outputs and their bytes stay. The Run page says so. They are
+deleted after you set it to `on` again.
 
 `retention.runFileDeletion: off` (`SCARAB_RUN_FILE_DELETION`, default `on`) refuses new requests with 403, for an install that has to
 keep everything. Requests made before go on. The feature also needs passkeys to be on (`SCARAB_STEP_UP`).

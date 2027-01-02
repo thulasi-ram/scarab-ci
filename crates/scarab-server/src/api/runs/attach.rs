@@ -2,6 +2,7 @@
 //! started from its inputs.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -180,7 +181,8 @@ async fn carry<E>(
 /// running `sleep` so the operator can shell in and debug. The
 /// live-attach surface needs a still-running step; this one works after the fact.
 /// Gated behind `Administer`; the debug Pod is TTL-bounded and torn down when
-/// the socket closes, as it does when the person loses access. Disabled (404)
+/// the socket closes, as it does when the person loses access or an admin deletes the
+/// step's stored output. Disabled (404)
 /// unless a debug launcher is wired (k8s only).
 #[utoipa::path(
     get,
@@ -204,7 +206,6 @@ pub(crate) async fn debug_pod_step(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Administer, scope.as_ref()).await?;
-    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
     // After the role check: a request that is no upgrade is refused for its
     // role first, like every other read of a Run.
     let ws = match ws {
@@ -236,6 +237,11 @@ pub(crate) async fn debug_pod_step(
         }
         Err(e) => return Err(ApiError::Db(DbError::Other(e))),
     }
+    let refused = until_refused(st.clone(), caller, Action::Administer, scope);
+    let closed = until_output_closed(st.db.clone(), run, step);
+    let refused = async move {
+        tokio::select! { () = refused => {}, () = closed => {} }
+    };
     Ok(ws
         .protocols([WS_PROTOCOL])
         .on_upgrade(move |mut socket| async move {
@@ -282,6 +288,21 @@ pub(crate) async fn debug_pod_step(
                 }
             }
         }))
+}
+
+/// How often an open shell asks whether its files were deleted.
+const CLOSED_ASKED_EVERY: Duration = Duration::from_secs(10);
+
+/// Ends once an admin has had the stored output of `step` deleted: a debug Pod has a
+/// copy of it. What the database does not answer says nothing, and it is asked again.
+async fn until_output_closed(db: Arc<dyn Db>, run: RunId, step: StepId) {
+    loop {
+        let closed = super::browse::refuse_closed_output(db.as_ref(), &run, &step, None).await;
+        if matches!(closed, Err(ApiError::Gone(_))) {
+            return;
+        }
+        tokio::time::sleep(CLOSED_ASKED_EVERY).await;
+    }
 }
 
 /// What a debug Pod reproduces of a finished step: the step, the image it ran
@@ -386,6 +407,23 @@ mod tests {
             Err(_) => panic!("expected a bad request"),
             Ok((_, image, _, _, _)) => panic!("expected a refusal, got image {image}"),
         }
+    }
+
+    /// A shell opened before the stored output was deleted ends within seconds: its Pod
+    /// has a copy. Kills: a shell that stays open for its hour; one that ends because the
+    /// log was deleted.
+    #[tokio::test(start_paused = true)]
+    async fn a_debug_shell_ends_when_its_output_is_deleted() {
+        let db = Arc::new(InMemoryDb::new());
+        let (run, step) = (RunId("r".into()), StepId("s".into()));
+        db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+        db.delete_run_files(&run, &[scarab_engine::RunFileKind::Logs]);
+        let mut closed = tokio::spawn(until_output_closed(db.clone(), run.clone(), step));
+        let minute = Duration::from_secs(60);
+        assert!(tokio::time::timeout(minute, &mut closed).await.is_err());
+        db.delete_run_files(&run, &[scarab_engine::RunFileKind::Outputs]);
+        let ended = tokio::time::timeout(CLOSED_ASKED_EVERY * 2, closed).await;
+        ended.expect("the shell ends").unwrap();
     }
 
     /// Kills: the cluster's text shown to the person who asked for a shell,

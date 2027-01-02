@@ -13,7 +13,6 @@ use scarab_db_postgres::file_deletions::{
     ArtifactRecheck, FileDeletionBegun, FileDeletionWork, Found,
 };
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::stores::*;
 use scarab_engine::{Clock, RunFileDeletion, RunFileKind, Timestamp};
 use scarab_identity::{security_event_kind as kind, SecurityEvent};
@@ -29,14 +28,12 @@ const SETTLE_MS: i64 = (scarab_executor_k8s::WORKSPACE_TERMINATION_GRACE_SECS + 
 
 /// One pass over the unfinished deletions. Returns how many of them it finished. A
 /// replica without the lease does nothing. What fails for one Run is logged and tried
-/// again at the next pass, and does not hold up the others. `outputs_kept` is how long
-/// each Run keeps its stored outputs.
+/// again at the next pass, and does not hold up the others.
 pub async fn sweep_file_deletions(
     db: &PostgresDb,
     store: &Arc<dyn ObjectStore>,
     clock: &Arc<dyn Clock>,
     owner: &str,
-    outputs_kept: &RetentionPeriods,
 ) -> Result<u32, String> {
     let lease = db
         .lease(RETENTION_LEASE, owner, RETENTION_LEASE_TTL_MS)
@@ -55,7 +52,7 @@ pub async fn sweep_file_deletions(
         let over = match work.kind {
             RunFileKind::Logs | RunFileKind::Artifacts => delete_files(db, store, work, now).await,
             RunFileKind::Outputs | RunFileKind::UploadedFiles => {
-                outputs::look_after(db, store, work, outputs_kept, now).await
+                outputs::look_after(db, store, work, now).await
             }
             RunFileKind::SecretInputs => {
                 let deleted = db.delete_secret_inputs(work, now).await;

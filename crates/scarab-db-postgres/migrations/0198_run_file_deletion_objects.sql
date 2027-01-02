@@ -7,11 +7,14 @@
 -- - `run_file_deletion_rechecks`: a deletion of artifacts that is finished. A
 --   server that hung can store one after the last listing, so the bucket is looked at
 --   once more at `due_at`. `objects` and `bytes` say what was found then.
+-- - `run_file_deletion_kinds.listed_at`: when the bucket was last listed for stored
+--   outputs, which is done at most once an hour.
 --
--- A server from before it writes neither table.
+-- A server from before it writes neither table, nor the column.
 --
--- Locks: the foreign keys take a SHARE ROW EXCLUSIVE lock on `run_file_deletions`,
--- briefly. `rollback/0198_revert.sql` undoes it.
+-- Locks: the foreign keys take a SHARE ROW EXCLUSIVE lock on `run_file_deletions`, and
+-- the column an ACCESS EXCLUSIVE one on `run_file_deletion_kinds`, both briefly.
+-- `rollback/0198_revert.sql` undoes it.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -34,6 +37,8 @@ CREATE TABLE run_file_deletion_rechecks (
 
 CREATE INDEX run_file_deletion_rechecks_due_idx
     ON run_file_deletion_rechecks (due_at) WHERE checked_at IS NULL;
+
+ALTER TABLE run_file_deletion_kinds ADD COLUMN listed_at BIGINT;
 
 COMMENT ON COLUMN run_file_deletion_kinds.digest IS
     'SHA-256 over the lines `<key> <bytes>` of every object found, sorted by key';
