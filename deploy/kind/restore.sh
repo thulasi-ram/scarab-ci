@@ -308,6 +308,17 @@ verified() {
   kc logs -n "$copy" "$pod" --tail=-1 > "$work/verify"
   tail -n 20 "$work/verify" | sed 's/^/    /'
 }
+# status_posts: how many commit statuses the copy could not post, from its log and
+# its counter, and the errors. Its forges are out of reach, and a post that waits
+# for a timeout holds up the scheduler's cycle. It only prints.
+status_posts() {
+  local lines
+  lines="$(kc logs -n "$copy" deploy/"$copy" --tail=-1 | grep -F 'forge set_status failed' || true)"
+  echo "    failed status posts in the copy's log: $(printf '%s' "$lines" | grep -c . || true)"
+  printf '%s' "$lines" | grep -o '"error":"[^"]*"' | sort | uniq -c | sort -rn | head -n 5 | sed 's/^/    /' || true
+  curl -sf -m 10 "$copy_url/metrics" | grep '^scarab_forge_status_failures_total ' | sed 's/^/    /' \
+    || echo "    the copy's counter of failed status posts could not be read"
+}
 reach() { # $1 namespace, $2 deployment, $3 address, $4 port
   # shellcheck disable=SC2016 # bash in the Pod expands them
   kc exec -n "$1" deploy/"$2" -- bash -c \
@@ -356,6 +367,9 @@ export_settings "$copy_url" "$work/settings-after.yaml"
 diff "$work/settings-before.yaml" "$work/settings-after.yaml" || die "\`scarab config export\` is not what it was before the dump"
 proved 14 "\`scarab config export\` gives the same bytes before the dump and after the restore"
 part the_copy_goes_on "$copy_url" scarab_restore scarab-restore-steps
+# Here, as d. starts the server again with an empty log and a counter at 0.
+step "commit statuses the copy could not post while its Runs went on"
+status_posts
 proved 3 "in role converged the Run that waited goes on, and the cancelled one does not"
 proved 4 "a Step that ran at the dump is retried when its Step has a \`retry:\`, and fails when it has none (the times are above)"
 proved 5 "a Gate that waited at the dump can be approved, and its Run ends"
