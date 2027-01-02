@@ -16,36 +16,22 @@
 
 mod support;
 
-use std::io::Read as _;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ApiTokenStore, IdentityStore, OAuthGrant, OAuthStore, Placeholder, PrincipalToken,
     PrincipalTokenKind, ProviderIdentity, RbacStore, Role, RoleChange, RoleChangeOutcome,
-    RoleChanger, Scope, API_TOKEN_PREFIX, OAUTH_ACCESS_TOKEN_PREFIX,
+    RoleChanger, Scope, OAUTH_ACCESS_TOKEN_PREFIX,
 };
+use support::api_tokens::{api_token, now_ms, random_hex, secret};
 use support::forgejo::{env, json_ok, run_ids};
 use support::*;
 
-const HOUR_MS: i64 = 60 * 60 * 1000;
 /// What `trigger_run` may do in the published manifest: granted to both
 /// tokens, so the two calls differ in the installation alone.
 const OPERATIONS: [&str; 3] = ["repo.read", "repo.dispatch", "run.read"];
-
-fn now_ms() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.expect("clock").as_millis() as i64
-}
-
-/// 32 hex characters no one can guess: the tokens work until they expire.
-fn random_hex() -> String {
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .expect("read /dev/urandom");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+const TOKEN_NAME: &str = "e2e: mcp_file_reuse";
 
 /// The person of this case, a member of `org`: the same one every run.
 async fn member(db: &PostgresDb, org: &str) -> String {
@@ -84,28 +70,6 @@ async fn member(db: &PostgresDb, org: &str) -> String {
     person
 }
 
-/// An API token of `person`, as they would mint one for themselves.
-fn token_of(person: &str, org: &str) -> PrincipalToken {
-    let now = now_ms();
-    PrincipalToken {
-        id: format!("e2e-{}", random_hex()),
-        name: "e2e: mcp_file_reuse".into(),
-        owner_subject: person.into(),
-        scope: Scope::Org(org.into()),
-        role: Role::Member,
-        expires_at: now + HOUR_MS,
-        created_by: person.into(),
-        created_at: now,
-        last_used_at: None,
-        use_count: 0,
-        revoked_at: None,
-        kind: PrincipalTokenKind::Issued,
-        operations: None,
-        audience: None,
-        oauth_client: None,
-    }
-}
-
 /// An installation's `mcp` endpoint and a token `person` granted an app for
 /// it.
 struct Endpoint {
@@ -126,7 +90,7 @@ impl Endpoint {
             operations: Some(operations.clone()),
             audience: Some(resource.clone()),
             oauth_client: Some(client.clone()),
-            ..token_of(person, org)
+            ..api_token(person, org, Role::Member, TOKEN_NAME)
         };
         let grant = OAuthGrant {
             id: format!("e2e-{}", random_hex()),
@@ -195,8 +159,8 @@ async fn trigger_run_reuses_a_runs_file_only_where_the_manifest_gives_it_run_rea
         .expect("connect to the release's Postgres");
 
     let person = member(&db, &org).await;
-    let token = token_of(&person, &org);
-    let secret = format!("{API_TOKEN_PREFIX}{}", random_hex());
+    let token = api_token(&person, &org, Role::Member, TOKEN_NAME);
+    let secret = secret();
     ApiTokenStore::put(&db, &token, &token.stored_hash(&secret))
         .await
         .expect("store the API token");

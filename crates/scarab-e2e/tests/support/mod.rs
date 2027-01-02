@@ -8,6 +8,7 @@
 
 #![allow(dead_code)] // each test binary uses a different slice of the harness
 
+pub mod api_tokens;
 pub mod fixture_forge;
 pub mod forgejo;
 

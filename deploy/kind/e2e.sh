@@ -27,10 +27,15 @@
 #   8. the browser cases: Playwright on Chromium against the web UI the release
 #      serves (ui/scarab-web-ui/e2e-live). Runs when there is no filter or the
 #      filter is part of its name, `web-ui`
-#   9. crash_resume, alone, one test at a time in name order: it
+#   9. a backup and a restore (restore.sh): a dump of the e2e database and a copy
+#      of the bucket, started as a second release `scarab-restore` beside this
+#      one. A child process, like pass 7, which removes all of it however it
+#      ends; runs when there is no filter or the filter is part of its name,
+#      `restore`
+#  10. crash_resume, alone, one test at a time in name order: it
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
-#  10. the cases that need a person (signed-in.sh): the release with login
+#  11. the cases that need a person (signed-in.sh): the release with login
 #      turned on through the in-cluster Forgejo, then back on its e2e values.
 #      It rolls the server twice, which would break the other passes'
 #      port-forwards, so it comes after them and after the gate below. A
@@ -92,10 +97,13 @@ trap 'exit 143' TERM
 # digest (deploy/kind/plugins/argocd.env). Set for the whole run, so the pass
 # needs no second helm upgrade, which would roll the Pods under the other
 # passes' port-forwards.
+# Depot expiry only reports: the restore pass dumps the database and then copies
+# the bucket, and no pack may go in between.
 mkdir -p "$here/.state"
 plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
-{"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
+{"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]},
+ "retention": {"depotExpiry": "report"}}
 EOF
 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
@@ -277,7 +285,7 @@ gate() { # $1 the test's name
     --run-ignored all -E "test(=$1)" || pass_failed "depot-authz ($1)" $?
 }
 gate the_counters_before_the_suite
-pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https))'
+pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https) | binary(restore))'
 # --test-threads 1: the cases are one person, who may hold one file slot on
 # the server at a time (the upload endpoint's per-person limit).
 pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
@@ -316,6 +324,13 @@ case web-ui in
   *) echo "==> pass: web-ui skipped (the filter '$filter' is not part of its name)" ;;
 esac
 gate no_read_fell_outside_its_token
+case restore in
+  *"$filter"*)
+    echo "==> pass: restore"
+    clear_finished_pods
+    bash "$here/restore.sh" || pass_failed restore $? ;;
+  *) echo "==> pass: restore skipped (the filter '$filter' is not part of its name)" ;;
+esac
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
 gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
 case signed-in in

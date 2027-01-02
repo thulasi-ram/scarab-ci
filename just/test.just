@@ -68,7 +68,8 @@ ui: _vitest
 # Forgejo onboarding, the forge_token cases over https, the executor's
 # and the plugin runtime's live cluster suites, the Argo CD plugin against a
 # fake Argo CD (deploy/kind/plugin-verify.sh), the browser cases against the
-# web UI the release serves (ui/scarab-web-ui/e2e-live), crash_resume (it
+# web UI the release serves (ui/scarab-web-ui/e2e-live), a backup restored as a
+# second release (deploy/kind/restore.sh), crash_resume (it
 # SIGKILLs the server from the kind node), and last the cases that need a person,
 # with login turned on for the release (deploy/kind/signed-in.sh). See
 # deploy/kind/e2e.sh.
@@ -80,9 +81,9 @@ ui: _vitest
 # workspace token does not cover (`workspace.blobAuthz`), and one read made on
 # purpose must be counted. `just test e2e depot-authz` runs it alone.
 # Usage: `just test e2e` | `just test e2e crash_resume` (a nextest filter,
-# applied to every nextest pass; the Argo CD, browser and signed-in passes run only
-# when the filter is part of their name, `plugin-argocd`, `web-ui` and
-# `signed-in`).
+# applied to every nextest pass; the Argo CD, browser, restore and signed-in passes
+# run only when the filter is part of their name, `plugin-argocd`, `web-ui`,
+# `restore` and `signed-in`).
 [doc('Every live suite against the kind release in e2e mode (CI runs this too)')]
 e2e filter="":
     bash deploy/kind/e2e.sh "{{filter}}"
