@@ -6,7 +6,7 @@ use super::run_status::{claim_status_message, ensure_creation_finished, run_tran
 use super::*;
 use crate::inputs::Recorded;
 use crate::render::ir_step;
-use crate::{guarded_off_steps, skipped_by_condition};
+use crate::{guarded_off_steps, skipped_by_condition, FilesRead, RunFileDeletion, RunFileKind};
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
 /// materialised, the step that `produced` it, and the merkle `root` the store no
@@ -165,11 +165,20 @@ pub async fn plan_rerun(
 /// keeps no Workspace Snapshots) nothing is refused. Reads only. A Step's
 /// automatic retry needs no check: it runs while the Run is not terminal,
 /// and the fences of such a Run never expire.
+///
+/// A file that an admin has had deleted is refused without asking `snapshots`, whose
+/// disk can still have a copy.
 async fn refuse_expired_files(
     db: &dyn Db,
     snapshots: Option<&dyn WorkspaceSnapshots>,
     run: &RunId,
 ) -> Result<(), RerunError> {
+    let closed = |d: &RunFileDeletion| d.closes(RunFileKind::UploadedFiles, FilesRead::OfTheRun);
+    if db.run_file_deletions(run).await?.iter().any(closed) {
+        if let Some(row) = db.run_file_roots(run).await?.into_iter().next() {
+            return Err(RerunError::FileExpired { param: row.param });
+        }
+    }
     let Some(oracle) = snapshots else {
         return Ok(());
     };

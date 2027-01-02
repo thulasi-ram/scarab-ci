@@ -8,18 +8,17 @@ use scarab_engine::stores::*;
 use scarab_engine::{DbError, RunFileKind, RunId, Timestamp};
 use scarab_identity::SecurityEvent;
 
-use crate::common::{fresh_db, wait_until_blocked, wait_until_n_blocked, TestDb};
+use crate::common::{migrated_db, wait_until_blocked, wait_until_n_blocked, TestDb};
 
 const LOCK: &str = "SELECT 1 FROM runs WHERE id = 'src' FOR UPDATE";
 
 /// An ended Run `src` of acme/web, and a Run `new`.
 async fn world() -> Option<(TestDb, PostgresDb)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
-    db.migrate().await.unwrap();
     for id in ["src", "new"] {
         let run = RunId(id.into());
         db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
@@ -131,7 +130,7 @@ async fn a_run_takes_no_file_whose_deletion_was_asked_for_meanwhile() {
         .await
         .unwrap();
     let commit = async {
-        wait_until_blocked(&tdb.pool, "%ORDER BY id FOR SHARE%").await;
+        wait_until_blocked(&tdb.pool, "%ORDER BY id FOR KEY SHARE%").await;
         request.commit().await.unwrap();
     };
     let rows = [row("second")];
@@ -152,18 +151,21 @@ async fn a_rollback_does_not_forget_an_unfinished_deletion() {
     let Some((tdb, db)) = world().await else {
         return;
     };
+    let first = include_str!("../../../rollback/0198_revert.sql");
     let revert = include_str!("../../../rollback/0197_revert.sql");
     assert_eq!(
         ask(&db, "d1", "src", RunFileKind::Logs).await,
         FileDeletionRequested::Accepted
     );
     let mut conn = tdb.pool.acquire().await.unwrap();
-    let stopped = sqlx::raw_sql(revert).execute(&mut *conn).await.unwrap_err();
-    assert!(
-        stopped.to_string().contains("still being deleted"),
-        "{stopped}"
-    );
-    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    for script in [first, revert] {
+        let stopped = sqlx::raw_sql(script).execute(&mut *conn).await.unwrap_err();
+        assert!(
+            stopped.to_string().contains("still being deleted"),
+            "{stopped}"
+        );
+        sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    }
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM run_file_deletions")
         .fetch_one(&mut *conn)
         .await
@@ -174,10 +176,10 @@ async fn a_rollback_does_not_forget_an_unfinished_deletion() {
         .execute(&mut *conn)
         .await
         .unwrap();
-    for _ in 0..2 {
-        sqlx::raw_sql(revert).execute(&mut *conn).await.unwrap();
+    for script in [first, first, revert, revert] {
+        sqlx::raw_sql(script).execute(&mut *conn).await.unwrap();
     }
     drop(conn);
-    db.migrate().await.expect("0197 runs again");
+    db.migrate().await.expect("both run again");
     tdb.cleanup().await;
 }

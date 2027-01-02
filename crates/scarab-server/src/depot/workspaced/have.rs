@@ -204,7 +204,8 @@ pub(super) async fn have(
 /// Who asks what is durable, which decides whose packs count.
 #[derive(Clone, Copy)]
 pub(super) enum DurableFor<'a> {
-    /// The control plane and the Depot's own warm sweep: every committed pack.
+    /// The control plane and the Depot's own warm sweep: every committed pack, also one
+    /// that is closed to borrowers, as no record comes to stand on the answer.
     Anyone,
     /// A drain, about trees `validate_drain_closure` found in the write ledger
     /// of its fence `key`: its own packs, committed or not and whatever the
@@ -276,6 +277,15 @@ const PACK_IN_SCOPE: &str = "(p.fence_key = $2 OR (p.committed AND p.dedup_scope
      ANY((SELECT ARRAY['run:' || $3::text, \
        (SELECT 'org:' || r.tenant_org FROM runs r WHERE r.id = $3)])::text[])))";
 
+/// The packs `p` whose trees any record may stand on: the committed ones, but for those
+/// an admin asked to delete (`CLOSED_TO_BORROWERS` of the early deletion).
+/// [`PACK_IN_SCOPE`] leaves those out by itself, as no Run has that scope.
+///
+/// A drain that was told "stored" before the request and posts its record after it is
+/// refused, and stores the file itself on its next try. One that holds the pack at the
+/// request is a borrower like the earlier ones.
+const OPEN_TO_ALL: &str = "p.committed AND p.dedup_scope IS DISTINCT FROM 'closed'";
+
 /// The statement [`durable_present_of`] runs.
 ///
 /// Not `EXISTS`: Postgres turns that into a join, and then reads every member
@@ -285,7 +295,9 @@ pub(super) fn durable_present_sql(kind: PackMemberKind, asker: DurableFor<'_>) -
     let exact = format!("m.kind = '{}'", kind.as_str());
     let counts = match asker {
         DurableFor::Anyone => format!("{exact} AND p.committed"),
-        DurableFor::Ledgered { .. } => format!("(({exact} AND p.committed) OR p.fence_key = $2)"),
+        DurableFor::Ledgered { .. } => {
+            format!("(({exact} AND {OPEN_TO_ALL}) OR p.fence_key = $2)")
+        }
         DurableFor::Scoped { .. } => format!("{exact} AND {PACK_IN_SCOPE}"),
         DurableFor::Publishing { .. } => {
             format!("(({exact} AND {PACK_IN_SCOPE}) OR p.fence_key = $2)")
@@ -380,7 +392,7 @@ pub(super) enum Claim {
 ///    write, because own packs go only with the own record;
 /// 2. otherwise **one** borrow edge, to one fence whose committed pack holds
 ///    it with the same kind and which the record may stand on (a blob: its own
-///    Run or Org; a tree: any);
+///    Run or Org; a tree: any), unless an admin asked to delete it;
 /// 3. neither: [`Claim::Lost`], and the caller refuses the record.
 ///
 /// So every member stays in at least one pack for as long as the record
@@ -462,7 +474,7 @@ pub(super) async fn claim_closure(
              SELECT p.fence_key FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
              WHERE m.address = w.address AND m.kind = w.kind \
-               AND ((m.kind = 'tree' AND p.committed) OR {PACK_IN_SCOPE}) \
+               AND ((m.kind = 'tree' AND {OPEN_TO_ALL}) OR {PACK_IN_SCOPE}) \
              ORDER BY p.created_at DESC, p.pack_key \
              LIMIT 1 \
              FOR SHARE OF p) o"

@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::RunFileRoot;
+use scarab_engine::ports::{RetentionPeriods, RunFileRoot};
 use scarab_engine::stores::*;
 use scarab_engine::{ArtifactMeta, AttemptId, Clock, DbError, RunId, RunStatus, StepId, Timestamp};
 use scarab_forge::ForgeConnectionStore;
@@ -21,18 +21,25 @@ use scarab_identity::{
     SessionStore, SignInVia,
 };
 use scarab_secrets::SecretScope;
-use scarab_server::api::runs::file_deletions::RunFileDeletions;
+use scarab_server::depot_expiry::{
+    expire_committed_fences_once, ExpiryPass, ExpiryTtls, RetentionRegistry,
+};
 use scarab_server::retention::sweep_file_deletions;
+use scarab_server::state::run_file_deletions::RunFileDeletions;
 use scarab_server::LogService;
 use scarab_storage::{Cas, ObjectStore, StorageError, StoredObject, TreeEntry, TreeTarget};
 use scarab_testkit::{FakeSecrets, InMemoryObjectStore};
 use scarab_webauthn::soft::SoftPasskey;
+use scarab_workspace_client::drain_fence_key;
 
 use crate::common::{fresh_pg, seed_principal, TestDb};
 use crate::runs::uploads::download::MemTier;
 use crate::step_up_harness::*;
 
 const MINUTE: i64 = 60 * 1000;
+const DAY: i64 = 24 * 60 * MINUTE;
+/// How long a Run keeps its stored outputs.
+const OUTPUTS_KEPT: i64 = 14 * DAY;
 const PATH: &str = "/v1/runs/r1/file-deletions";
 /// A secret of acme.
 const SECRET: &str = "hunter2-hunter2-hunter2";
@@ -100,6 +107,13 @@ struct World {
 /// with `a.txt`, the artifact `report`, a shared service `db` with a log, and the
 /// uploaded file `notes`.
 async fn world(enabled: bool) -> Option<World> {
+    world_that_refuses_outputs(enabled, None).await
+}
+
+async fn world_that_refuses_outputs(
+    enabled: bool,
+    outputs_refused: Option<&'static str>,
+) -> Option<World> {
     let Some((tdb, pg)) = fresh_pg().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
@@ -132,7 +146,12 @@ async fn world(enabled: bool) -> Option<World> {
         .with_artifact_store(objects)
         .with_workspace_cas(cas)
         .with_secrets(Arc::new(secrets))
-        .with_run_file_deletions(RunFileDeletions { db: store, enabled })
+        .with_run_file_deletions(RunFileDeletions {
+            db: store,
+            enabled,
+            outputs_refused,
+            outputs_kept: RetentionPeriods::flat(OUTPUTS_KEPT),
+        })
     });
     h.grant("ada", Scope::Org("acme".into()), Role::Admin).await;
     let mut w = World {
@@ -318,20 +337,77 @@ impl World {
     /// The first delete of each kind began `minutes` longer ago.
     async fn later(&self, minutes: i64) {
         self.run(&format!(
-            "UPDATE run_file_deletion_kinds SET started_at = started_at - {minutes} * 60000
+            "UPDATE run_file_deletion_kinds SET started_at = started_at - {minutes} * 60000,
+                    listed_at = listed_at - {minutes} * 60000
              WHERE finished_at IS NULL"
         ))
         .await;
     }
 
-    /// The deletion asks for the outputs, uploaded files and secret inputs too.
-    async fn with_outputs(&self) {
+    /// The Run ended `days` longer ago.
+    async fn days_later(&self, days: i64) {
+        self.run(&format!(
+            "UPDATE runs SET updated_at = updated_at - {days} * {DAY} WHERE id = 'r1'"
+        ))
+        .await;
+    }
+
+    /// What the Depot has of r1: a pack of its output with a record, a pack that a
+    /// failed Attempt `a0` left, and the file it was given.
+    async fn in_the_depot(&self) {
         self.run(
-            "INSERT INTO run_file_deletion_kinds (deletion_id, run_id, kind)
-             SELECT id, run_id, k FROM run_file_deletions,
-                    unnest(ARRAY['outputs', 'uploaded_files', 'secret_inputs']) k",
+            "INSERT INTO attempts (run_id, step_id, attempt_id, started_at)
+             VALUES ('r1', 'build', 'a0', 0)",
         )
         .await;
+        for (step, attempt) in [("build", "a0"), ("build", "a1"), ("param:notes@a.txt", "")] {
+            let fence = drain_fence_key("r1", step, attempt);
+            let pack = format!("packs/{fence}/0-000001.pack");
+            self.bucket.put(&pack, b"pack".to_vec()).await.unwrap();
+            if attempt == "a0" {
+                continue;
+            }
+            self.run(&format!(
+                "INSERT INTO depot_drain_records
+                     (fence_key, run, step, attempt, version, posted_at, record)
+                 VALUES ('{fence}', 'r1', '{step}', '{attempt}', 1, 0, '{{}}');
+                 INSERT INTO depot_packs
+                     (pack_key, fence_key, kind, created_at, bytes, committed, dedup_scope)
+                 VALUES ('{pack}', '{fence}', 'body', extract(epoch FROM now()), 4, true, 'org:acme')"
+            ))
+            .await;
+        }
+    }
+
+    /// One expiry pass of the Depot, where no output is old enough to go by its age: how
+    /// many it took.
+    async fn the_depot_expires(&self) -> u32 {
+        let kept = RetentionRegistry::flat(ExpiryTtls {
+            pack_ttl_secs: 1000 * 365 * DAY / 1000,
+            workspace_ttl_secs: 1000 * 365 * DAY / 1000,
+        });
+        loop {
+            let pass = expire_committed_fences_once(&self.tdb.pool, &kept, 100).await;
+            match pass.unwrap() {
+                ExpiryPass::Ran { expired } => return expired,
+                ExpiryPass::LockBusy => tokio::task::yield_now().await,
+            }
+        }
+    }
+
+    /// What its reclaimer does with the packs that no row names any more.
+    async fn the_depot_reclaims(&self) {
+        for pack in self.bucket.list_objects("packs/").await.unwrap() {
+            self.bucket.delete(&pack.key).await.unwrap();
+        }
+    }
+
+    /// The latest deletion, and its kind `kind`.
+    async fn shown(&self, kind: &str) -> (Value, Value) {
+        let (_, b) = self.h.cookie("GET", PATH, None, &self.ada).await;
+        let kinds = b[0]["kinds"].as_array().unwrap();
+        let k = kinds.iter().find(|k| k["kind"] == kind).unwrap();
+        (b[0].clone(), k.clone())
     }
 
     async fn pass(&self) -> u32 {
@@ -377,13 +453,16 @@ impl World {
     }
 }
 
+fn outputs() -> Value {
+    json!({ "outputs": true, "reason": "a token was stored" })
+}
+
 fn logs_and_artifacts() -> Value {
     json!({ "logs": true, "artifacts": true, "reason": "a token was printed" })
 }
 
 /// The bytes are still in the bucket, which refuses every delete, and nobody reads
-/// them from the answer on. The record says of the kinds no pass deletes that they are
-/// not deleted yet.
+/// them from the answer on.
 /// Kills: a read door that is missing, or that asks whether the bytes are there; a
 /// request that closes only what a pass has deleted.
 #[tokio::test]
@@ -400,20 +479,14 @@ async fn files_asked_to_be_deleted_are_read_by_nobody_while_their_bytes_are_ther
     }
     w.bucket.down.store(true, Ordering::SeqCst);
 
-    let (st, b) = w.ask(logs_and_artifacts()).await;
+    let mut all = logs_and_artifacts();
+    all["outputs"] = json!(true);
+    let (st, b) = w.ask(all).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
-    w.with_outputs().await;
-    let (_, b) = w.h.cookie("GET", PATH, None, &w.ada).await;
-    let b = &b[0];
-    assert!(b.get("finished_at").is_none(), "{b}");
-    for kind in ["outputs", "uploaded_files", "secret_inputs"] {
-        let kinds = b["kinds"].as_array().unwrap();
-        let k = kinds.iter().find(|k| k["kind"] == kind).unwrap();
-        assert_eq!(k["state"], "waiting", "{b}");
-        let note = k["note"].as_str().unwrap();
-        assert!(note.contains("not deleted yet"), "{note}");
-    }
     w.pass().await;
+    let (b, k) = w.shown("outputs").await;
+    assert!(b.get("finished_at").is_none(), "{b}");
+    assert!(k["note"].as_str().unwrap().contains("nobody can read"));
 
     assert_eq!(w.keys("logs/r1/").await, 2, "the bytes are there");
     assert_eq!(w.keys("artifacts/r1/").await, 1, "the bytes are there");
@@ -528,27 +601,27 @@ async fn without_its_event_there_is_no_deletion() {
 }
 
 /// What stands against a deletion is said before a passkey is asked for.
-/// Kills: a deletion of a Run that goes on or is pinned; outputs taken although no pass
-/// deletes them, which would close the Run for good; a reason that is empty, too long or has a line break.
+/// Kills: a deletion of a Run that goes on or is pinned; outputs taken although nothing
+/// here deletes them, which would close the Run for good; a reason that is empty, too long,
+/// has a line break or text that reads backwards; a date for outputs that nothing deletes
+/// any more.
 #[tokio::test]
 async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
-    let Some(w) = world(true).await else {
+    let off = Some("no pass deletes them");
+    let Some(w) = world_that_refuses_outputs(true, off).await else {
         return;
     };
     let ask = |body: Value| w.h.cookie("POST", PATH, Some(body), &w.ada);
 
-    let outputs = json!({ "logs": true, "outputs": true, "reason": "a token" });
-    let (st, b) = ask(outputs).await;
+    let (st, b) = ask(outputs()).await;
     assert_eq!(st, StatusCode::CONFLICT, "{b}");
-    assert!(
-        b.to_string().contains("cannot delete stored outputs"),
-        "{b}"
-    );
+    assert!(b.to_string().contains("no pass deletes them"), "{b}");
     for body in [
         json!({ "reason": "nothing is named" }),
         json!({ "logs": true, "reason": "  " }),
         json!({ "logs": true, "reason": "x".repeat(201) }),
         json!({ "logs": true, "reason": "two\nlines" }),
+        json!({ "logs": true, "reason": "a \u{202E}nekot" }),
     ] {
         let (st, b) = ask(body.clone()).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {b}");
@@ -567,6 +640,20 @@ async fn a_deletion_that_cannot_be_is_refused_without_a_prompt() {
     w.assert_nothing_recorded("refused").await;
     let (st, b) = ask(logs_and_artifacts()).await;
     assert!(is_step_up(st, &b), "nothing stands against it: {st} {b}");
+
+    w.run(
+        "INSERT INTO run_file_deletions
+             (id, run_id, org, project, requested_by, requested_at, reason, run_status,
+              run_ended_at, approved_gate, deploy_run, attempts)
+         VALUES ('d', 'r1', 'acme', 'web', 'ada', 0, 'a token', 'succeeded', 0, false, false, '{}');
+         INSERT INTO run_file_deletion_kinds (deletion_id, run_id, kind) VALUES ('d', 'r1', 'outputs')",
+    )
+    .await;
+    let note = w.shown("outputs").await.1["note"].to_string();
+    assert!(
+        note.contains("SCARAB_DEPOT_EXPIRY"),
+        "turned off since: {note}"
+    );
 }
 
 /// The reason is kept for good and everybody who reads the Run sees it, so one with a
@@ -797,6 +884,29 @@ async fn logs_wait_until_the_tokens_of_every_step_are_revoked() {
     assert_eq!(w.keys("logs/r1/").await, 0);
 }
 
+/// Two servers list the same objects, as one of them lost the lease: each object is
+/// counted once. Kills: counts added up by each pass.
+#[tokio::test]
+async fn an_object_that_two_passes_find_is_counted_once() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    let (st, b) = w
+        .ask(json!({ "artifacts": true, "reason": "a token" }))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    w.bucket.down.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        w.pass().await;
+    }
+    w.bucket.down.store(false, Ordering::SeqCst);
+    w.later(16).await;
+    w.pass().await;
+    assert_eq!(w.pass().await, 1);
+    let (_, k) = w.shown("artifacts").await;
+    assert_eq!((&k["objects"], &k["bytes"]), (&json!(1), &json!(6)), "{k}");
+}
+
 /// Six Runs of acme and one of globex need the one stored output of r1. The Admin sees
 /// that it stays, five Runs of the own org by number, and that there are more. Without
 /// the row that says the edges are whole, nothing is claimed.
@@ -829,8 +939,234 @@ async fn the_preview_names_runs_of_the_org_that_need_an_output() {
     assert!(!b["needed_by"].to_string().contains("n1"), "{b}");
     assert_eq!(b["needed_by_more"], true, "{b}");
 
+    assert!(b["outputs_finished_about"].is_i64(), "{b}");
+    w.run("UPDATE runs SET status = 'running' WHERE id <> 'r1'")
+        .await;
+    let (_, b) = preview().await;
+    assert!(
+        b.get("outputs_finished_about").is_none(),
+        "they go on, so nobody can tell: {b}"
+    );
+
     w.run("DELETE FROM depot_fence_borrows").await;
     let (_, b) = preview().await;
     assert!(b.get("outputs_needed").is_none(), "not known: {b}");
+    assert!(b.get("outputs_finished_about").is_none(), "{b}");
     assert_eq!(b["needed_by_more"], true, "{b}");
+    let (st, b) = w.h.cookie("POST", PATH, Some(outputs()), &w.ada).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    w.assert_nothing_recorded("nobody knows what stays").await;
+}
+
+/// The outputs of r1 wait for the Depot, and one of them for Run `n`: the record says
+/// so, and the person who asks is told before the passkey. They are finished when the
+/// Depot has no row, no token of the Run is good any more, and a listing finds nothing:
+/// not before, whichever of the three is missing. The count says what there was, each
+/// object once, the pack of a failed Attempt with it. Then the Run knows no root.
+/// Kills: finished while the Depot has a row; finished on its rows alone; finished
+/// although a token of the Run is good; the pack without a record forgotten; a Rerun
+/// that reads the root from the Depot's disk.
+#[tokio::test]
+async fn outputs_are_finished_when_nobody_needs_them_and_a_listing_finds_none() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    w.in_the_depot().await;
+    let own = drain_fence_key("r1", "build", "a1");
+    w.run(&format!(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at,
+                           updated_at, tenant_org, tenant_project, run_number)
+         VALUES ('n', 'succeeded', 1, 1, 0, 0, 'acme', 'web', 7);
+         INSERT INTO depot_drain_records
+             (fence_key, run, step, attempt, version, posted_at, record)
+         VALUES ('f-n', 'n', 'build', 'a1', 1, 0, '{{}}');
+         INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at)
+         VALUES ('f-n', '{own}', 'n', 0);"
+    ))
+    .await;
+    let (_, b) = w.h.cookie("POST", PATH, Some(outputs()), &w.ada).await;
+    assert!(
+        b["summary"].to_string().contains("run #7 still needs"),
+        "{b}"
+    );
+    let (st, b) = w.ask(outputs()).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+
+    w.pass().await;
+    let (_, k) = w.shown("outputs").await;
+    assert_eq!((&k["kept"], &k["objects"]), (&json!(1), &json!(2)), "{k}");
+    assert_eq!(
+        k["needed_by"],
+        json!([{ "id": "n", "repository": "web", "number": 7 }]),
+        "{k}"
+    );
+    let (_, k) = w.shown("uploaded_files").await;
+    assert_eq!((&k["kept"], &k["needed_by"]), (&json!(0), &json!([])));
+    w.days_later(3).await;
+    w.pass().await;
+    assert!(w.shown("outputs").await.1.get("finished_at").is_none());
+
+    assert_eq!(w.the_depot_expires().await, 1, "its uploaded file alone");
+    w.run("DELETE FROM depot_drain_records WHERE run = 'n'")
+        .await;
+    assert_eq!(w.the_depot_expires().await, 1);
+    w.later(61).await;
+    w.pass().await;
+    let (_, k) = w.shown("outputs").await;
+    assert!(k.get("finished_at").is_none(), "the packs are there: {k}");
+    assert_eq!(k["kept"], 0, "{k}");
+
+    w.the_depot_reclaims().await;
+    w.pass().await;
+    let (_, k) = w.shown("outputs").await;
+    assert!(k.get("finished_at").is_none(), "one listing an hour: {k}");
+    w.later(61).await;
+    w.days_later(-3).await;
+    w.pass().await;
+    let (_, k) = w.shown("outputs").await;
+    assert!(k.get("finished_at").is_none(), "a token is good: {k}");
+
+    w.days_later(3).await;
+    assert_eq!(w.pass().await, 1);
+    let (_, k) = w.shown("outputs").await;
+    assert_eq!((&k["objects"], &k["bytes"]), (&json!(2), &json!(8)), "{k}");
+    let roots = "SELECT count(*) FROM step_runs
+                 WHERE output_snapshot IS NOT NULL OR output_identity IS NULL";
+    assert_eq!(w.count(roots).await, 0);
+    let working = "SELECT count(*) FROM run_file_deletion_objects";
+    assert_eq!(w.count(working).await, 0);
+    for uri in OUTPUT_READS {
+        assert_eq!(w.get(uri).await, StatusCode::GONE, "{uri}");
+    }
+}
+
+/// With the outputs go the secrets typed for the Run, the file as it was staged for it,
+/// and the Caches with what it saved, also those that a later Run saved again and one
+/// that is saved after the request. A Cache of another Run stays, and so does a staged
+/// file the Run never took. Afterwards a Rerun is refused: its file is gone.
+/// Kills: a secret value left in the row; a staged file that another Run can claim
+/// deleted; a Cache of another Run forgotten, or one with the content of this Run
+/// restored later; one that a Run made anew long after the request forgotten in every
+/// pass; a Rerun that starts with the file from the Depot's disk.
+#[tokio::test]
+async fn with_the_outputs_go_the_secrets_staged_files_and_caches_of_the_run() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    w.in_the_depot().await;
+    w.run(
+        "INSERT INTO run_secret_inputs (run_id, name, shown, sealed, created_at)
+         VALUES ('r1', 'token', '{}', '\\x0102', 0);
+         INSERT INTO uploads (id, org, project, object_key, sha256, size, filename, uploader,
+                              signed_in_via, created_at, expires_at, claimed_by_run)
+         SELECT 'u' || i, 'acme', 'web', 'uploads/u' || i, 'x', 5, 'a.txt', 'ada', 'session',
+                0, 0, 'r1'
+         FROM generate_series(1, 2) i;
+         UPDATE run_file_inputs SET upload_id = 'u1' WHERE run_id = 'r1';
+         UPDATE runs SET project = 'acme/web' WHERE id = 'r1';
+         INSERT INTO cache_entries
+             (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
+         VALUES ('acme/web', 'deps-1', '/d', 'root', 0, 'r1', 'build', 'a1'),
+                ('acme/web', 'deps-2', '/d', 'root', 0, 'r2', 'build', 'a1'),
+                ('acme/web', 'deps-3', '/d', 'saved', 0, 'r2', 'build', 'a1');
+         UPDATE depot_drain_records SET record = '{\"cache_roots\": {\"/d\": \"saved\"}}'
+         WHERE attempt = 'a1';",
+    )
+    .await;
+    for key in ["uploads/u1", "uploads/u2"] {
+        w.bucket.put(key, b"hello".to_vec()).await.unwrap();
+    }
+    let preview = format!("{PATH}/preview");
+    let (_, b) = w.h.cookie("GET", &preview, None, &w.ada).await;
+    assert_eq!(b["caches"], 2, "{b}");
+    assert_eq!(
+        (&b["uploaded_files"], &b["secret_inputs"]),
+        (&json!(1), &json!(1))
+    );
+    let (st, b) = w.ask(outputs()).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    let caches = "SELECT count(*) FROM cache_entries";
+    assert_eq!(w.count(caches).await, 1, "at once");
+    let mine = "SELECT count(*) FROM cache_entries WHERE run_id = 'r1'";
+    assert_eq!(w.count(mine).await, 0);
+    w.run(
+        "INSERT INTO cache_entries (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
+         VALUES ('acme/web', 'deps-1', '/d', 'late', 0, 'r1', 'build', 'a1')",
+    )
+    .await;
+
+    w.pass().await;
+    assert_eq!(w.count(mine).await, 0, "one saved after the request");
+    let again = "INSERT INTO cache_entries
+             (project, key, dir, tree_root, saved_at, run_id, step_id, attempt)
+         VALUES ('acme/web', 'deps-3', '/d', 'saved', 0, 'r2', 'build', 'a1')";
+    w.run(again).await;
+    w.pass().await;
+    assert_eq!(w.count(caches).await, 1, "by a Run that had restored it");
+    w.run(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at,
+                           updated_at, tenant_org, tenant_project, run_number)
+         SELECT 'r2', 'succeeded', 1, 1, requested_at + 3600001, 0, 'acme', 'web', 2
+         FROM run_file_deletions",
+    )
+    .await;
+    w.run(again).await;
+    w.pass().await;
+    assert_eq!(w.count(caches).await, 2, "by a Run that made it anew");
+    let sealed = "SELECT count(*) FROM run_secret_inputs WHERE sealed IS NOT NULL";
+    assert_eq!(w.count(sealed).await, 0);
+    let (_, k) = w.shown("secret_inputs").await;
+    assert_eq!(
+        (&k["state"], &k["objects"]),
+        (&json!("finished"), &json!(1))
+    );
+    assert_eq!(
+        (w.keys("uploads/u1").await, w.keys("uploads/u2").await),
+        (0, 1)
+    );
+    w.days_later(3).await;
+    assert_eq!(w.the_depot_expires().await, 2);
+    w.the_depot_reclaims().await;
+    w.later(61).await;
+    assert_eq!(w.pass().await, 1);
+
+    let rerun = "/v1/runs/r1/steps/build/rerun";
+    let (st, b) = w.h.cookie("POST", rerun, None, &w.ada).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "file_expired", "{b}");
+}
+
+/// A server that hung stores an artifact of a covered Attempt after the deletion was
+/// finished, and the Run has gone on since. The look an hour later deletes that one and
+/// no other, once.
+/// Kills: no second look; one that deletes by the Run, so the artifact of the later
+/// Attempt goes too.
+#[tokio::test]
+async fn an_artifact_stored_after_the_end_is_deleted_an_hour_later() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    let (st, b) = w
+        .ask(json!({ "artifacts": true, "reason": "a token" }))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    w.pass().await;
+    w.later(16).await;
+    assert_eq!(w.pass().await, 1);
+
+    let of = |a: &str| scarab_executor_k8s::artifact_prefix("r1", "build", a);
+    let (late, again) = (format!("{}late", of("a1")), format!("{}again", of("a2")));
+    for key in [&late, &again] {
+        w.bucket.put(key, b"file".to_vec()).await.unwrap();
+    }
+    w.pass().await;
+    assert_eq!(w.keys(&late).await, 1, "not before the hour is over");
+    w.run("UPDATE run_file_deletion_rechecks SET due_at = due_at - 3600000")
+        .await;
+    w.pass().await;
+    assert_eq!((w.keys(&late).await, w.keys(&again).await), (0, 1));
+    assert_eq!(w.shown("artifacts").await.0["late_artifacts"], 1);
+    w.bucket.put(&late, b"file".to_vec()).await.unwrap();
+    w.pass().await;
+    assert_eq!(w.keys(&late).await, 1, "one look");
 }

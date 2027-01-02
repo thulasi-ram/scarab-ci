@@ -83,7 +83,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
   [When nobody checks who left](https://thulasi-ram.github.io/scarab-ci/usage/access-reviews/#when-nobody-checks-who-left).
 - **To roll back to 0.37**, scale the servers to zero, back up the database and run each script from `0199_revert.sql` down to `0189_revert.sql`, the highest number first, in
-  `crates/scarab-db-postgres/rollback/`. `0197_revert.sql` stops while files of a Run are still being deleted early, and says what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
+  `crates/scarab-db-postgres/rollback/`. `0198_revert.sql` and `0197_revert.sql` stop while files of a Run are still being deleted early, and say what to do. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An
   Environment's `refuse` does nothing there and holds again after the next upgrade. Where the chart owns the Environment, put the keys back in
@@ -147,11 +147,18 @@ release.yml uses that version's section as the GitHub Release text. See
   that an image came from our release workflow. Earlier releases have none of this.
   [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
-- **Delete one Run's files early.** An admin of the org can close the logs and artifacts of an ended Run at once, in a browser with a
-  passkey and a reason, for a log that shows what it must not. From then on nobody can read them through Scarab, and their bytes go after,
-  most of the time within 15 minutes. The Run, its events and the record of who did it and why stay. Until the deletion is finished the Run
-  cannot be rerun. Upgrade every server first: an older one still shows the files until the bytes are deleted.
-  `retention.runFileDeletion: off` refuses it.
+- **Delete one Run's files early.** When a Step printed or stored something that must not stay, an admin of the org deletes the files of that
+  ended Run on its page: **⋯ › Delete files…**, with a reason and a passkey. They pick the logs, the artifacts, or the stored outputs with the files
+  uploaded for the Run, the secrets typed for it and the Caches with what it saved.
+  - From then on nobody can read these files through Scarab, and the page says who deleted them and why. The Run, its results, parameters and
+    events stay, and so do backups and old versions in the bucket.
+  - The bytes of logs and artifacts go within about 15 minutes, those of stored outputs 2 to 3 days after the Run ended. Until all is deleted
+    the Run cannot be rerun.
+  - An output that another Run needs at the request is kept until that Run's own outputs are old enough. The dialog names up to 5 such Runs first. A
+    later Run stores the same files itself.
+  - Upgrade every server and the Data Depot before you use it: an older one still shows the files until the bytes are deleted. `retention.runFileDeletion: off`
+    refuses it. Stored outputs are refused where `retention.depotExpiry` is not `on`.
+
   [Delete one Run's files early](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#delete-one-runs-files-early).
 
 ### Enhancement
@@ -195,7 +202,7 @@ release.yml uses that version's section as the GitHub Release text. See
   [Metrics](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#the-server).
 - **A Rerun of a Run whose logs were deleted keeps its own log.** After the retention period deleted a Run's logs, a Rerun or Retry of that Run
   stored none: its log stayed empty. Now only the logs of the earlier attempts stay deleted. While servers of both versions run, a Run whose logs
-  the older one deletes stores no new log until a new server has taken it over, which is a few minutes.
+  the older one deletes stores no new log until a new server has taken it over, which is about half an hour.
 
 ### Tests
 

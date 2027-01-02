@@ -98,7 +98,10 @@ import { StepWithheld } from "./Withheld";
 import { type FilmstripTry } from "../attempts";
 import Pill from "./Pill";
 import ConditionReads from "./ConditionReads";
+import type { FileDeletion } from "../api/runs";
+import { deletionOf, type DeletedKind } from "../file-deletions";
 import { LogError, LogLoading, LogMarkerRow, LogSkeleton } from "./LogStates";
+import { FilesDeleted } from "./RunFileDeletions";
 
 export type PaneTab = "error" | "logs" | "results" | "workspace" | "source" | "gate";
 
@@ -217,6 +220,8 @@ function PrivilegedPlacement(props: { step: StepStatus }) {
 
 export default function StepPane(props: {
   runId: string;
+  /** The run's files that an admin has had deleted. */
+  deletions: FileDeletion[];
   step: StepStatus | null;
   /** The try the step's allowed mark is about in the version in view
    * (run-page `allowedTryOf`); its header says "Failed (allowed)", or names the
@@ -562,11 +567,18 @@ export default function StepPane(props: {
   // index) keeps each container's tail in its own buffer/stream.
   const logKey = (step: string, attempt: string, c: number | null) =>
     `${step} ${attempt} ${c ?? "main"}`;
+  // The deletion that covers files of the try in view, if an admin has had them
+  // deleted: the pane says so and asks the server for none of them.
+  const deletedHere = (kind: DeletedKind): FileDeletion | null => {
+    const s = stepId();
+    const a = scoped();
+    return s && a ? deletionOf(props.deletions, kind, { step: s, attempt: a.id }) : null;
+  };
   // The log in view, if the Logs tab shows one.
   const viewedKey = (): string | null => {
     const s = stepId();
     const a = scoped();
-    if (!s || !a || notRun() || (tab() !== "logs" && tab() !== "error")) return null;
+    if (!s || !a || notRun() || deletedHere("logs") || (tab() !== "logs" && tab() !== "error")) return null;
     return logKey(s, a.id, container());
   };
   const [streamGen, setStreamGen] = createSignal(0);
@@ -679,7 +691,7 @@ export default function StepPane(props: {
   const logBuffer = (): LogBuffer | undefined => {
     const s = stepId();
     const a = scoped();
-    return s && a ? buffers()[logKey(s, a.id, container())] : undefined;
+    return s && a && !deletedHere("logs") ? buffers()[logKey(s, a.id, container())] : undefined;
   };
   // With no lines: loading (the server has not answered yet), could not be
   // read, still waiting (try running), or nothing was captured.
@@ -727,7 +739,7 @@ export default function StepPane(props: {
   const rawUrl = () => {
     const s = stepId();
     const a = scoped();
-    return s && a ? stepLogsRawUrl(props.runId, s, a.id, container()) : null;
+    return s && a && !deletedHere("logs") ? stepLogsRawUrl(props.runId, s, a.id, container()) : null;
   };
 
   // --- Results / Logs / Workspace: fetches scoped to the SELECTED try
@@ -753,7 +765,7 @@ export default function StepPane(props: {
   );
   const wsArg = sameKey(() => {
     const base = evidenceArg();
-    return base ? { ...base, path: wsPath() } : null;
+    return base && !deletedHere("outputs") ? { ...base, path: wsPath() } : null;
   });
   // Swallow browse failures into an unavailable listing — an uncaught reject
   // here would re-throw while rendering and tear down the whole pane (tabs and
@@ -766,7 +778,7 @@ export default function StepPane(props: {
 
   const fileArg = sameKey(() => {
     const base = evidenceArg();
-    return base && openFile() ? { ...base, path: openFile()! } : null;
+    return base && openFile() && !deletedHere("outputs") ? { ...base, path: openFile()! } : null;
   });
   const [fileBody] = createResource(fileArg, async (a) => {
     // Like the listing above, never let a failed read re-throw during render —
@@ -1061,7 +1073,18 @@ export default function StepPane(props: {
                   </div>
                   <Show
                     when={errorTail().length > 0}
-                    fallback={<p class="ep-tail-empty">{logState() === "loading" ? "loading the log…" : "No log output was captured for this try."}</p>}
+                    fallback={
+                      <Show
+                        when={deletedHere("logs")}
+                        fallback={
+                          <p class="ep-tail-empty">
+                            {logState() === "loading" ? "loading the log…" : "No log output was captured for this try."}
+                          </p>
+                        }
+                      >
+                        {(d) => <FilesDeleted deletion={d()} kind="logs" />}
+                      </Show>
+                    }
                   >
                     <div class="ep-lines">
                       <For each={errorTail()}>
@@ -1181,6 +1204,9 @@ export default function StepPane(props: {
                             </div>
                           }
                         >
+                          <Match when={deletedHere("logs")}>
+                            {(d) => <FilesDeleted deletion={d()} kind="logs" />}
+                          </Match>
                           <Match when={logState() === "loading"}>
                             <LogLoading />
                           </Match>
@@ -1326,6 +1352,10 @@ export default function StepPane(props: {
                   when={!notRun()}
                   fallback={<p class="empty">this step didn't run in this version</p>}
                 >
+                <Show
+                  when={!deletedHere("outputs")}
+                  fallback={<FilesDeleted deletion={deletedHere("outputs")!} kind="outputs" />}
+                >
                 <div class="ws-crumbs mono">
                   <button class="crumb" onClick={() => navTo("")}>
                     {scoped() ? label(s().id, scoped()!.id) : s().id}
@@ -1467,6 +1497,7 @@ export default function StepPane(props: {
                       </For>
                     </ul>
                   </Show>
+                </Show>
                 </Show>
                 </Show>
               </div>

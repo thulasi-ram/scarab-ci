@@ -1,5 +1,6 @@
 //! Committed-fence retention expiry (git-bug 6499fb1).
 
+mod early;
 mod modes;
 mod snapshots;
 

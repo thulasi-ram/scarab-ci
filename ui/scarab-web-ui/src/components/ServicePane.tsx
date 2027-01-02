@@ -21,7 +21,10 @@ import {
   type LogFollower,
 } from "../log-stream";
 import { logBodyState } from "../logs";
+import type { FileDeletion } from "../api/runs";
+import { deletionOf } from "../file-deletions";
 import { LogError, LogLoading, LogMarkerRow } from "./LogStates";
+import { FilesDeleted } from "./RunFileDeletions";
 
 // Cap rendered log lines so a chatty service can't blow up the DOM (windowing).
 const MAX_LINES = 1500;
@@ -32,7 +35,19 @@ const LIVE_STATUSES = new Set(["starting", "ready", "running"]);
 // output instead of saying none was captured.
 const NOT_DONE_STATUSES = new Set([...LIVE_STATUSES, "pending", "probing"]);
 
-export default function ServicePane(props: { runId: string; service: DagService }) {
+export default function ServicePane(props: {
+  runId: string;
+  service: DagService;
+  /** The latest version of the run that started it; null when none did. */
+  version: number | null;
+  /** The run's files that an admin has had deleted. */
+  deletions: FileDeletion[];
+}) {
+  // Keyed on whether, not on which: a new read of the same deletion reads no log again.
+  const deleted = createMemo(() =>
+    props.version == null ? null : deletionOf(props.deletions, "logs", { version: props.version }),
+  );
+  const isDeleted = createMemo(() => !!deleted());
   const [buffer, setBuffer] = createSignal(emptyLogBuffer());
   // The service whose log the user asked to read in full (Load full log).
   const [fullFor, setFullFor] = createSignal<string | null>(null);
@@ -64,6 +79,7 @@ export default function ServicePane(props: { runId: string; service: DagService 
     setLoaded(false);
     setEnded(false);
     setError(null);
+    if (isDeleted()) return;
     const runId = props.runId;
     follower = followLog({
       open: (q, h) => streamServiceLogs(runId, n, { ...q, ...h }),
@@ -118,9 +134,11 @@ export default function ServicePane(props: { runId: string; service: DagService 
         </Show>
         <span class="grow1" />
         <span class="svc-readout-hint">Live logs</span>
-        <a class="lgtog" href={rawUrl()} download="" title="The whole log of this service, as a text file">
-          Download
-        </a>
+        <Show when={!isDeleted()}>
+          <a class="lgtog" href={rawUrl()} download="" title="The whole log of this service, as a text file">
+            Download
+          </a>
+        </Show>
       </div>
 
       {/* Best-effort live log tail. */}
@@ -158,6 +176,7 @@ export default function ServicePane(props: { runId: string; service: DagService 
                   </div>
                 }
               >
+                <Match when={deleted()}>{(d) => <FilesDeleted deletion={d()} kind="logs" />}</Match>
                 <Match when={logState() === "loading"}>
                   <LogLoading />
                 </Match>

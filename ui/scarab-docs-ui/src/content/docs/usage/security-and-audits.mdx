@@ -217,7 +217,7 @@ Then do these once, and keep what comes out: an access review, a list of reposit
 |---|---|
 | Runs, their Steps, events, approvals and Policy decisions | for good |
 | Security events | for good |
-| Who deleted a Run's files early, and why | for good |
+| Who deleted a Run's files early, when and why, and how many objects and bytes | for good |
 | People: name, handle, linked accounts. A handle can be an email address | for good |
 | Sign-in records, with the client address if you turned that on | 400 days (`retention.signInDays`) |
 | Sessions, as a hash | until they end |
@@ -240,7 +240,8 @@ Then do these once, and keep what comes out: an access review, a list of reposit
 | The server's own log, on the Pod's stdout | as long as your cluster or log store keeps it |
 
 \* After the Run ended. A pipeline can name one of your [retention profiles](/scarab-ci/get-started/deploy-helm/#retention-profiles) with other periods. Anyone with Writer can pin a Run, which
-keeps its step outputs and typed secrets for as long as it is pinned.
+keeps its step outputs and typed secrets for as long as it is pinned. An admin of the org can have the files of one Run deleted
+before these periods are over. An output that another Run needs is kept then, and nobody can read it in the Run it was deleted from.
 
 Scarab opens connections to what you configure: the database, the bucket, the login provider, the forge, libraries, plugins and the event address. It sends us nothing.
 
@@ -250,7 +251,7 @@ Scarab opens connections to what you configure: the database, the bucket, the lo
 - It makes no backups. [Backup and restore](/scarab-ci/get-started/backup-and-restore/) says what to back up, and how to restore it. We test a dump, a copy of the
   bucket and the checks after a restore, and not the steps with an Ingress or a passkey. {/* TO PROVE: 1 to 8, 14 */} We have not tested it with the backup tools of a cloud.
 - It does not delete a Run. An admin can [delete one Run's files early](/scarab-ci/get-started/deploy-helm/#delete-one-runs-files-early); if a Step
-  printed a password, replace the password first.
+  printed a password, replace the password first. Results, parameters, backups and old versions in the bucket are not deleted with them.
 - It cannot erase one person's data.
 - It records who opened a debug shell in a Step's Pod, and not what they typed.
 - It does not see what people do with `kubectl`, `psql` or in the bucket.

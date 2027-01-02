@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AttemptId, RunId, StepId, Timestamp};
+use crate::{AttemptId, RunId, RunStatus, StepId, Timestamp};
 
 /// A kind of file that a Run leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -49,7 +49,7 @@ pub enum FileDeletionState {
     /// Nobody can read the files. None is deleted yet.
     Waiting,
     Deleting,
-    /// A listing of the store showed that none is left.
+    /// A listing of the store showed that none is left; of secret inputs, no row.
     Finished,
 }
 
@@ -74,6 +74,8 @@ impl FileDeletionState {
 pub struct FileDeletionProgress {
     pub kind: RunFileKind,
     pub state: FileDeletionState,
+    /// What the passes found in the bucket, each object once. All of it is gone when
+    /// the kind is finished.
     pub objects: u64,
     pub bytes: u64,
     pub finished_at: Option<Timestamp>,
@@ -92,12 +94,21 @@ pub struct RunFileDeletion {
     pub requested_by: String,
     pub requested_at: Timestamp,
     pub reason: String,
+    /// How the Run had ended then, and when.
+    pub run_status: RunStatus,
+    pub run_ended_at: Timestamp,
+    /// Somebody had approved a Gate of it.
+    pub approved_gate: bool,
+    pub deploy_run: bool,
     /// The Attempts the Run had then, by Step.
     pub attempts: BTreeMap<String, BTreeSet<String>>,
     /// The highest Take of its shared services then.
     pub last_take: Option<i64>,
     /// When all kinds were.
     pub finished_at: Option<Timestamp>,
+    /// Artifacts of these Attempts that were stored after the deletion was finished,
+    /// and deleted by the look an hour later.
+    pub late_objects: u64,
     /// Those that were asked for, in the order of [`RunFileKind::ALL`].
     pub kinds: Vec<FileDeletionProgress>,
 }
@@ -155,8 +166,13 @@ mod tests {
             requested_at: Timestamp(1),
             reason: "a token was printed".into(),
             attempts: BTreeMap::from([("build".into(), BTreeSet::from(["a1".into()]))]),
+            run_status: RunStatus::Succeeded,
+            run_ended_at: Timestamp(0),
+            approved_gate: false,
+            deploy_run: false,
             last_take: Some(1),
             finished_at: None,
+            late_objects: 0,
             kinds: vec![FileDeletionProgress {
                 kind: RunFileKind::Logs,
                 state: FileDeletionState::Waiting,

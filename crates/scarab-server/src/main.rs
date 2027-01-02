@@ -1159,10 +1159,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Cloud identities (ADR-0090): their admin API.
         .with_cloud_identities(pg.clone())
         .with_repository_settings(pg.clone())
-        .with_run_file_deletions(scarab_server::api::runs::file_deletions::RunFileDeletions {
-            db: pg.clone(),
-            enabled: config.run_file_deletion,
-        })
+        .with_run_file_deletions(
+            scarab_server::state::run_file_deletions::RunFileDeletions::of(&config, pg.clone())?,
+        )
         // Open step credential exchanges (ADR-0090), which the broker's sign
         // and passthrough routes read.
         .with_step_credential_exchanges(pg.clone())

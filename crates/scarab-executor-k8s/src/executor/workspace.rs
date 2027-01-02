@@ -775,6 +775,12 @@ fn artifact_key(run: &str, pod: &str, rel: &str) -> String {
     format!("artifacts/{run}/{attempt}/{rel}")
 }
 
+/// Where every file is stored that `attempt` of `step` published, and no other
+/// Attempt's.
+pub fn artifact_prefix(run: &str, step: &str, attempt: &str) -> String {
+    artifact_key(run, &pod_name_for(run, step, attempt), "")
+}
+
 /// A pragmatic content type from the artifact's extension.
 fn content_type_of(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or_default() {

@@ -83,6 +83,12 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
         "run_file_deletion_kinds",
         RunRows::Stay("it refuses a delete, as run_file_deletions does"),
     ),
+    // By `deletion_id`. They go when the deletion is finished.
+    ("run_file_deletion_objects", RunRows::Before),
+    (
+        "run_file_deletion_rechecks",
+        RunRows::Stay("the last line of the record of a deletion"),
+    ),
     (
         "cache_entries",
         RunRows::Stay("a cache outlives the Run that saved it, whose id is only shown"),

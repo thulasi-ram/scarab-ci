@@ -44,6 +44,8 @@ pub const RUN_TABLES: &[&str] = &[
     "org_security_events",
     "run_file_deletions",
     "run_file_deletion_kinds",
+    "run_file_deletion_objects",
+    "run_file_deletion_rechecks",
     "cache_entries",
     "event_relay_refused",
 ];
