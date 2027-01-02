@@ -2289,11 +2289,11 @@ machine, see <a href="/scarab-ci/beta/get-started/local-development/">Local Deve
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_DRIVER_STALL_CUTOFF_SECS</code></td>
-<td>Seconds a pass of the scheduler loop may go without progress before it is stopped, with a warning naming the part it was in, and the next pass starts (default 60; chart value <code dir="auto">scarab.driverStallCutoffSecs</code>). Launching a Step, or saving its workspace and artifacts when it ends, runs beside the loop; one that takes longer than this is stopped and tried again. From 30 to 3600.</td>
+<td>Seconds a pass of the scheduler loop may go without progress before it is stopped, with a warning naming the part it was in, and the next pass starts (default 60; chart value <code dir="auto">scarab.driverStallCutoffSecs</code>). Launching a Step, or saving its workspace and artifacts when it ends, runs beside the loop; one that takes longer than this is stopped and tried again. Commit statuses are also posted beside the loop, so a forge that does not answer delays no Run; a pass that posts them has the same limit and the same warning. From 30 to 3600.</td>
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_DRIVER_STALLED_AFTER_SECS</code></td>
-<td>Seconds the scheduler loop may go without progress before <code dir="auto">/livez</code> answers 503 and Kubernetes restarts the Pod (default 90, or the cutoff plus 30 when that is more; chart value <code dir="auto">scarab.driverStalledAfterSecs</code>). At least the cutoff plus 30, at most 3600.</td>
+<td>Seconds the scheduler loop, or the task that posts commit statuses, may go without progress before <code dir="auto">/livez</code> answers 503 and Kubernetes restarts the Pod (default 90, or the cutoff plus 30 when that is more; chart value <code dir="auto">scarab.driverStalledAfterSecs</code>). At least the cutoff plus 30, at most 3600.</td>
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_LOG_AUTOMATA_BUDGET_MIB</code></td>

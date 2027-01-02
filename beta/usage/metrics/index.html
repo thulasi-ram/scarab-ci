@@ -1736,13 +1736,25 @@ where a metric is missing on the others.</li>
 <td><code dir="auto">scarab_forge_status_failures_total</code></td>
 <td>counter</td>
 <td></td>
-<td>commit statuses the forge refused. Each is tried again</td>
+<td>commit statuses the forge refused or did not answer. Each is tried again, 10 times in all</td>
 </tr>
 <tr>
 <td><code dir="auto">scarab_forge_status_dead_lettered_total</code></td>
 <td>counter</td>
 <td></td>
 <td>commit statuses given up after the last try. The commit never gets them</td>
+</tr>
+<tr>
+<td><code dir="auto">scarab_forge_status_oldest_seconds</code></td>
+<td>gauge</td>
+<td></td>
+<td>seconds since the oldest commit status not posted yet was written, 0 when none waits. Every server gives the same number. While a forge does not answer, one status per connection is tried at a time and the others wait, so this rises at once and the count of those given up can come more than an hour later</td>
+</tr>
+<tr>
+<td><code dir="auto">scarab_driver_cut_off_total</code></td>
+<td>counter</td>
+<td><code dir="auto">loop</code></td>
+<td>passes stopped because they made no progress for <a href="/scarab-ci/beta/usage/environment-variables/"><code dir="auto">SCARAB_DRIVER_STALL_CUTOFF_SECS</code></a>: of the scheduler (<code dir="auto">scheduler</code>), or of the task that posts commit statuses (<code dir="auto">statuses</code>). The server’s log names the part. Missing on a server that does not schedule</td>
 </tr>
 <tr>
 <td><code dir="auto">scarab_event_relay_leader</code></td>
