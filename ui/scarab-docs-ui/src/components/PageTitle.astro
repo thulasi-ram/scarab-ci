@@ -50,6 +50,20 @@ const article = chapter(entry.id);
   body:has(.article-hero) .sl-markdown-content :is(p, li, td, th) :is(a, strong, em) {
     font-size: inherit;
   }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) {
+    margin-block: 2.5rem;
+  }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) img {
+    width: 100%;
+    margin: 0;
+    border: 1px solid var(--border);
+  }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) figcaption {
+    font-size: 0.875rem;
+    line-height: 1.5;
+    margin-top: 0.75rem;
+    color: var(--muted-foreground);
+  }
   @media (min-width: 1024px) {
     body:has(.article-hero) [data-slot='docs'] {
       padding-inline: 1.5rem;

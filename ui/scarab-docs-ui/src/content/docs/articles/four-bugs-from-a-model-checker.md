@@ -16,6 +16,13 @@ approves it, so the run waits. That is easy until you add the rest of a CI. Step
 by a condition. Some share a database container that has a deadline to start. And at any moment a person can press
 Approve, Reject, Rerun or Retry.
 
+<figure>
+
+![A Scarab run of a pull request: a shared postgres service, four steps, a second version from a rerun, and a gate with Reject and Approve buttons](../../../assets/chronicle-run.jpg)
+
+<figcaption>Most of it in one run, with demo data: a pull request, a shared database, a rerun (v2) and a person deciding.</figcaption>
+</figure>
+
 Each rule is short. The bugs were in the order things happened.
 
 ## What a model checker does
