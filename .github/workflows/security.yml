@@ -60,31 +60,31 @@ jobs:
       # One upload per tool: code scanning keeps one set of alerts per category.
       - name: Upload opengrep to code scanning
         if: ${{ !cancelled() && hashFiles('target/sec/sarif/opengrep.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: target/sec/sarif/opengrep.sarif
           category: opengrep
       - name: Upload betterleaks to code scanning
         if: ${{ !cancelled() && hashFiles('target/sec/sarif/betterleaks.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: target/sec/sarif/betterleaks.sarif
           category: betterleaks
       - name: Upload cargo-deny to code scanning
         if: ${{ !cancelled() && hashFiles('target/sec/sarif/cargo-deny.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: target/sec/sarif/cargo-deny.sarif
           category: cargo-deny
       - name: Upload trivy to code scanning
         if: ${{ !cancelled() && hashFiles('target/sec/sarif/trivy.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: target/sec/sarif/trivy.sarif
           category: trivy
       - name: Upload zizmor to code scanning
         if: ${{ !cancelled() && hashFiles('target/sec/sarif/zizmor.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: target/sec/sarif/zizmor.sarif
           category: zizmor
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # No build: CodeQL reads the Rust and TypeScript sources directly.
@@ -130,7 +130,7 @@ jobs:
               - crates/scarab-chaos
               - crates/scarab-e2e
               - "ui/**/e2e/**"
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
           output: target/codeql
