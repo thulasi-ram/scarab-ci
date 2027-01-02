@@ -255,6 +255,41 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* metrics.port, or nothing while /metrics is on the API's port. Another port
+     of the Pod, or no port, fails the render: the server would not start. */}}
+{{- define "scarab.metricsPort" -}}
+{{- $value := (.Values.metrics | default dict).port -}}
+{{- if not (or (kindIs "invalid" $value) (eq (toString $value) "")) -}}
+{{- $port := ternary (toString (int64 $value)) (toString $value) (kindIs "float64" $value) -}}
+{{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" $port) (le (atoi $port) 65535)) -}}
+{{- fail (printf "metrics.port is %q: it takes a port from 1 to 65535, or empty to leave /metrics on the API's port" (toString $value)) -}}
+{{- end -}}
+{{- if eq $port "8080" -}}
+{{- fail "metrics.port is 8080, the port of the API. Pick another one, or leave it empty to keep /metrics there" -}}
+{{- end -}}
+{{- if and .Values.plugins.enabled (eq (atoi $port) (int .Values.plugins.brokerPort)) -}}
+{{- fail (printf "metrics.port is %s, the port of the broker (plugins.brokerPort). Pick another one" $port) -}}
+{{- end -}}
+{{- $port -}}
+{{- end -}}
+{{- end -}}
+
+{{/* SCARAB_ACCESS_LOG: scarab.accessLog, with an unquoted `off` (a boolean in
+     YAML) turned back into the word; empty when it is not set. The server
+     refuses to start with another word. */}}
+{{- define "scarab.accessLog" -}}
+{{- $mode := .Values.scarab.accessLog -}}
+{{- if kindIs "bool" $mode -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $mode) -}}
+{{- if not (has (toString $mode) (list "" "sensitive" "off")) -}}
+{{- fail (printf "scarab.accessLog is %q: it takes sensitive or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
 {{/* SCARAB_RUN_EXPIRY: retention.runExpiry as written, with an unquoted `on` or
      `off` read as in scarab.depotExpiry. `on` and any other word fail the
      render: the server would refuse to start with them. */}}

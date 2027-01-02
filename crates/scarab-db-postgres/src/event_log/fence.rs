@@ -19,6 +19,7 @@
 //! Each log has its own mark, so a slow write to one does not hold another.
 
 use std::future::{ready, Future};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use scarab_engine::DbError;
 use sqlx::{PgPool, Row};
@@ -57,7 +58,23 @@ impl EventLog {
             EventLog::SignIns => "sign_ins",
         }
     }
+
+    /// How many rows this process could not write while what they record was
+    /// done. Whoever logs such an error counts it ([`count_lost`](Self::count_lost)).
+    /// A change that is refused when its row cannot be written loses none, and a
+    /// process killed between the two counts nothing. It is counted before the
+    /// transaction commits: a commit that then fails is counted too.
+    pub fn lost(self) -> u64 {
+        LOST[self as usize].load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_lost(self) {
+        LOST[self as usize].fetch_add(1, Ordering::Relaxed);
+    }
 }
+
+/// [`EventLog::lost`], by log.
+static LOST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// One row of a log, by its number and its time. After a failover that lost
 /// the last commits, Postgres hands their numbers out again: `seq` alone would

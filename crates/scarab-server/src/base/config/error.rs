@@ -235,6 +235,15 @@ pub enum ConfigError {
     )]
     InvalidRunExpiry(String),
 
+    #[error(
+        "SCARAB_ACCESS_LOG={0:?} is not a mode of the access log: want `sensitive` (a line for \
+         each read of a log, a file or a security record) or `off`."
+    )]
+    InvalidAccessLog(String),
+
+    #[error("SCARAB_METRICS_ADDR cannot be used: {0}")]
+    InvalidMetricsAddr(String),
+
     /// Where events are sent, or the key that signs them, is wrong. The text
     /// names the setting and never its value.
     #[error("the event webhook cannot be used: {0}")]

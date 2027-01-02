@@ -332,6 +332,18 @@ pub enum StepUpMachineUse {
     NotByToken,
 }
 
+/// Whether the server writes down who read what an operation shows
+/// (`SCARAB_ACCESS_LOG`). Each read operation says which, so a new one cannot
+/// be forgotten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// What was written by people or their code and is not meant for everybody,
+    /// or who did what: one line for each read.
+    Sensitive,
+    /// No line, and why.
+    Ordinary(&'static str),
+}
+
 /// One governed operation.
 #[derive(Debug)]
 pub struct Op {
@@ -342,6 +354,8 @@ pub struct Op {
     pub class: Class,
     /// Who keeps the record of the change.
     pub recorded: Recorded,
+    /// Whether reading it writes a line in the access log.
+    pub access: Access,
     /// The ADR-0073 §3 item (or the reason it is not one).
     pub adr: &'static str,
     /// The lowest role that can ever pass the handler's own authorization.

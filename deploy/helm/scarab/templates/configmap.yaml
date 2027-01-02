@@ -13,6 +13,12 @@ data:
   SCARAB_ROLE: {{ .Values.scarab.role | quote }}
   SCARAB_EXECUTOR: {{ .Values.scarab.executor | quote }}
   SCARAB_ADDR: {{ .Values.scarab.addr | quote }}
+  {{- with include "scarab.metricsPort" . }}
+  SCARAB_METRICS_ADDR: {{ printf "0.0.0.0:%s" . | quote }}
+  {{- end }}
+  {{- with include "scarab.accessLog" . }}
+  SCARAB_ACCESS_LOG: {{ . | quote }}
+  {{- end }}
   SCARAB_NAMESPACE: {{ include "scarab.execNamespace" . | quote }}
   {{- with .Values.scarab.s3.bucket }}
   SCARAB_S3_BUCKET: {{ . | quote }}

@@ -166,6 +166,10 @@ scarab:
   createNamespace: true
   # Address scarab-server binds inside the container.
   addr: "0.0.0.0:8080"
+  # Write a line to the server's log for each read of a log, an artifact, a
+  # workspace file, a file input, the security events and a few more
+  # (SCARAB_ACCESS_LOG): `sensitive` or `off`. Empty uses the server's default.
+  accessLog: ""
   # Extra plain (non-secret) env vars, e.g. RUST_LOG. The server gets all of
   # them; the Data Depot gets its own settings, RUST_*, MALLOC_*,
   # GLIBC_TUNABLES, AWS_*, PG*, SSL_CERT_*, TZ and the proxy variables.
@@ -1445,11 +1449,53 @@ events:
     # the server's default, now.
     startFrom: ""
 
-# Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus
-# Operator CRDs are installed.
+# A port of its own for the server's /metrics (SCARAB_METRICS_ADDR), which asks
+# for no credential. Empty: it is on the API's port, 8080, for whoever can open
+# the web UI. Set, for example to 9090: the API's port answers 404 for it, and
+# the ClusterIP Service `<fullname>-metrics` has it.
+metrics:
+  port: ""
+
+# Prometheus scraping (ADR-0053): render a ServiceMonitor for the server and one
+# for the Data Depot when the Prometheus Operator CRDs are installed.
 serviceMonitor:
   enabled: false
   interval: 30s
+
+# Alerts for the Prometheus Operator, as one PrometheusRule. Off by default.
+# What each one says is in the docs under Metrics and alerts.
+prometheusRule:
+  enabled: false
+  # Labels of the PrometheusRule, for a Prometheus that selects rules by label,
+  # such as `release: kube-prometheus-stack`.
+  labels: {}
+  # Which series are this install's, as a PromQL label matcher. Empty: the
+  # targets of the chart's ServiceMonitor, which must then be enabled. Set it
+  # when releases with roles of their own are in several namespaces, to what
+  # matches them all.
+  selector: ""
+  # schedulerStalled is in the rule only for a role that runs the scheduler:
+  # converged, scheduler or executor. So are the three about events, and only
+  # when events.webhook.url or secrets.existingSecret is set.
+  rules:
+    notReady:
+      enabled: true
+    schedulerStalled:
+      enabled: true
+    auditRecordLost:
+      enabled: true
+    outboxDeep:
+      enabled: true
+      # Messages that wait to be handled, above which the alert fires.
+      above: 1000
+    forgeStatusDeadLettered:
+      enabled: true
+    eventRelayBehind:
+      enabled: true
+    eventRelayStopped:
+      enabled: true
+    eventRefused:
+      enabled: true
 
 # The OAuth authorization server for plugin endpoints (SCARAB_OAUTH_SERVER):
 # an app such as claude.ai signs a user in, asks for consent (a passkey

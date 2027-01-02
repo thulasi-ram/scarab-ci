@@ -88,9 +88,19 @@ pub(crate) async fn about(
 /// runs by status and outbox backlog, read live from the durable store on
 /// each scrape (pull-model, always consistent, no in-process drift) — plus the
 /// process-lifetime counters from [`crate::metrics`] for failures the store
-/// cannot distinguish after the fact.
+/// cannot distinguish after the fact. 404 while it has a port of its own: a
+/// route that stays registered, since the web UI answers 200 for a path with
+/// none.
 #[utoipa::path(get, path = "/metrics", summary = "Prometheus gauges", responses((status = 200, description = "Prometheus text exposition")))]
 pub(crate) async fn metrics(State(st): State<AppState>) -> Result<Response, ApiError> {
+    if st.metrics_elsewhere {
+        return Err(ApiError::NotFound);
+    }
+    exposition(&st).await
+}
+
+/// What `/metrics` answers, on whichever port it is.
+pub(crate) async fn exposition(st: &AppState) -> Result<Response, ApiError> {
     let mut out = String::new();
     out.push_str(
         "# HELP scarab_runs Current run count by status.
@@ -113,6 +123,17 @@ pub(crate) async fn metrics(State(st): State<AppState>) -> Result<Response, ApiE
 ",
         st.db.outbox_depth().await?
     ));
+    // Only on the replica that holds the lease, so that no series at all also
+    // says something: no replica schedules.
+    if let Some(idle) = st.driver_health.as_ref().and_then(|d| d.leader_idle()) {
+        out.push_str(&format!(
+            "# HELP scarab_scheduler_last_pass_age_seconds Seconds since the scheduler loop last made progress. Only on the replica that holds the scheduler lease.
+# TYPE scarab_scheduler_last_pass_age_seconds gauge
+scarab_scheduler_last_pass_age_seconds {}
+",
+            idle.as_secs()
+        ));
+    }
     // Process-lifetime counters for failures that leave no distinguishing state
     // in the store — a rejected commit-status post looks like an untried one
     // (ba921db). See `crate::metrics`.

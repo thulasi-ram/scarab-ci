@@ -16,6 +16,8 @@ use scarab_plugin::{
     DelegatedCallJournalEntry, DelegatedCallSpend, HandleRefusal, JournaledCall, PluginInstallation,
 };
 
+use crate::auth::access_log;
+use crate::auth::caller::token_label;
 use crate::auth::preset::{delegating, operation_not_granted, DelegatedCall};
 use crate::base::error::ApiError;
 use crate::plugin::api::{
@@ -62,6 +64,7 @@ async fn refuse_journaled(
 ) -> Response {
     let now = st.clock.now().await.0;
     if let Err(e) = call.finish(refusal.status().as_u16(), now).await {
+        crate::base::metrics::record_plugin_journal_lost(1);
         let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: a refusal was not journaled");
     }
@@ -149,6 +152,10 @@ pub(crate) async fn authenticate_delegated_call(
     {
         return unauthorized("the handle's token was not granted for this installation's endpoint");
     }
+    access_log::note_principal(&token.owner_subject, || {
+        token_label(&token, Some(&installation.id))
+    });
+    access_log::note_scope(&scarab_identity::Scope::Org(installation.org.clone()));
     let matched = req.extensions().get::<MatchedPath>().map(|m| m.as_str());
     let Some(op) = crate::step_up::guard::route_entry(table, req.method(), matched).map(|e| e.op)
     else {
@@ -244,6 +251,7 @@ pub(crate) async fn authenticate_delegated_call(
     let resp = delegating(delegated, next.run(req)).await;
     let done = st.clock.now().await.0;
     if let Err(e) = call.finish(resp.status().as_u16(), done).await {
+        crate::base::metrics::record_plugin_journal_lost(1);
         let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: the call's result was not journaled");
     }

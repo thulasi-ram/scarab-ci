@@ -592,6 +592,8 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         org_settings: Default::default(),
         chart_version: String::new(),
         plugins: crate::base::config::PluginsConfig::off(),
+        metrics_addr: None,
+        access_log: Default::default(),
         step_up: crate::base::config::StepUpMode::Off,
         sign_in_reads: Default::default(),
         credential_limits: Default::default(),

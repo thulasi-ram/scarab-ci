@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_identity::{Role, Scope};
-use scarab_server::step_up::Class;
+use scarab_server::step_up::{ops::Access, Class};
 use scarab_server::{route_table, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
 
@@ -1271,6 +1271,46 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
         "NG", "NO",
     ),
 ];
+
+/// The routes whose reads are in the access log, as a literal.
+const SENSITIVE_READS: [&str; 18] = [
+    "/v1/access-review",
+    "/v1/orgs/{org}/plugins/{name}/broker-journal",
+    "/v1/orgs/{org}/repository-differences",
+    "/v1/orgs/{org}/security/events",
+    "/v1/orgs/{org}/security/leak-checks",
+    "/v1/orgs/{org}/security/summary",
+    "/v1/runs/{id}/artifacts",
+    "/v1/runs/{id}/artifacts/{*name}",
+    "/v1/runs/{id}/logs",
+    "/v1/runs/{id}/params/{name}/file",
+    "/v1/runs/{id}/services/{service}/logs",
+    "/v1/runs/{id}/services/{service}/logs/raw",
+    "/v1/runs/{id}/steps/{step}/logs",
+    "/v1/runs/{id}/steps/{step}/logs/raw",
+    "/v1/runs/{id}/steps/{step}/workspace",
+    "/v1/runs/{id}/steps/{step}/workspace/file",
+    "/v1/security/events",
+    "/v1/sign-ins",
+];
+
+/// Which reads the access log has. Kills: a route of a log or a file moved to an
+/// operation that is not in it, or an operation taken out of it, unseen.
+#[test]
+fn the_sensitive_reads_are_exactly_the_reviewed_ones() {
+    let mut actual: Vec<_> = route_table()
+        .iter()
+        .filter(|r| r.op.access == Access::Sensitive)
+        .map(|r| (r.method.as_str(), r.path))
+        .collect();
+    actual.sort();
+    assert_eq!(actual, SENSITIVE_READS.map(|path| ("GET", path)));
+    for r in route_table() {
+        if let Access::Ordinary(why) = r.op.access {
+            assert!(!why.is_empty(), "{} says no reason", r.op.id);
+        }
+    }
+}
 
 #[test]
 fn the_route_table_is_exactly_the_reviewed_classification() {

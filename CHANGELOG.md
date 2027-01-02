@@ -81,6 +81,22 @@ release.yml uses that version's section as the GitHub Release text. See
   page under Members. It covers orgs added later. Where an Environment names approvers, the role makes nobody one of them; where it names none, anyone who may
   write approves, this Admin included.
   [A role on all orgs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-role-on-all-orgs).
+- **Every metric has a page, and the chart can install alerts.** The docs list each metric of the server and the Data Depot with its type and labels.
+  `prometheusRule.enabled: true` installs five alerts for the Prometheus Operator, and three more when events are sent to a
+  webhook. Among them: no server schedules, and a record was lost. It is off by default. Three new counters say how many security events, sign-in records and plugin calls were
+  not recorded although the change was made, and `scarab_scheduler_last_pass_age_seconds` says whether the scheduler moves.
+  [Metrics and alerts](https://thulasi-ram.github.io/scarab-ci/usage/metrics/).
+- **`/metrics` can have a port of its own.** It asks for no credential and is on the API's port, so whoever can open the web UI can read it.
+  `metrics.port: 9090` moves it to a Service that is only reachable in the cluster, and the ServiceMonitor follows. It is off until you set
+  it. The docs also say how to block the path at ingress-nginx, Traefik, an AWS load balancer and a Gateway.
+  If you have `serviceMonitor.enabled`, the upgrade adds the Data Depot to what Prometheus reads. If a NetworkPolicy of yours limits who
+  reaches the Depot, let Prometheus in on its port 8080, or those targets are down. An older server image ignores `metrics.port`.
+  [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
+- **The server can write down who read a log or a file.** With `scarab.accessLog: sensitive` (`SCARAB_ACCESS_LOG`) it writes one line to its
+  own log for each read of a log, a workspace, an artifact, a file input, the security events and a few more: who, through which token or
+  plugin, what, and whether it was refused. No query string or content is in it, and an email address only as
+  a hash. It is off until you set it, and an older server image ignores it.
+  [The access log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-access-log).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.

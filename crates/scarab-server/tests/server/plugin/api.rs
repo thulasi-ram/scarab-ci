@@ -289,6 +289,56 @@ async fn install(app: &axum::Router, name: &str, source: &str, image: &str) {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// A plugin that reads a log for its caller leaves one line in the access log,
+/// with the person, and the token and the plugin they came through. So does a
+/// read that another org's Run refuses.
+/// Kills: the plugins' listener without the access log; a plugin's read that
+/// looks like the person's own; two lines, as two places know the route.
+#[tokio::test]
+async fn a_read_through_a_plugin_names_the_installation() {
+    let Some(mut w) = world().await else {
+        return;
+    };
+    w.broker = broker::router(
+        w.st.clone()
+            .with_access_log(scarab_server::config::AccessLog::Sensitive),
+    );
+    let run = seed_run(&w, "acme").await;
+    let elsewhere = seed_run(&w, "globex").await;
+    w.fetcher
+        .serve(&source('2'), &endpoint_manifest(&["step.logs.read"]));
+    upgrade(&w, '2', &image('b')).await;
+    let mcp = w.installation("mcp").await;
+    let token = oauth_token(
+        "t-amy",
+        Scope::Org("acme".into()),
+        &audience(&mcp, "mcp"),
+        None,
+    );
+    put_token(&w.pg, &token).await;
+    let (handle, _) = mint(&w, &mcp, &token, &["mcp/cancel_run"]).await;
+
+    let (lines, _guard) = crate::auth::records::access_log::Lines::catch();
+    for (run, repo) in [(&run, "acme/web"), (&elsewhere, "globex/web")] {
+        let uri = format!("/v1/runs/{}/steps/b/logs/raw", run.0);
+        let (status, body) = call(&w, "GET", &uri, &handle).await;
+        let wrote = lines.take();
+        assert_eq!(wrote.len(), 1, "{status} {body}: {wrote:?}");
+        let line = &wrote[0];
+        assert_eq!(line["op"], "step.logs.read", "{line}");
+        assert_eq!(line["status"], status.as_u16(), "{line}");
+        assert_eq!(line["principal"], "amy", "{line}");
+        assert_eq!(
+            line["caller"],
+            format!("api_token:t-amy via plugin_installation:{}", mcp.id),
+            "{line}"
+        );
+        assert_eq!(line["run"], run.0.as_str(), "{line}");
+        assert_eq!(line["repo"], repo, "{line}");
+    }
+    w.cleanup().await;
+}
+
 /// Upgrade `mcp` to the manifest at commit `c`, on `image`.
 async fn upgrade(w: &World, c: char, image: &str) {
     let (status, fetched) = admin(

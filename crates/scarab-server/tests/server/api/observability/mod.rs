@@ -2,6 +2,8 @@
 //! outbox gauges in Prometheus text form, /readyz reflects dependency health,
 //! and every response carries a correlating x-request-id.
 
+mod metrics_reference;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -10,6 +12,7 @@ use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{RunId, RunStatus};
+use scarab_server::serve::metrics_listener::metrics_router;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
 
@@ -115,6 +118,39 @@ async fn readyz_is_ok_and_every_response_carries_a_request_id() {
             .and_then(|v| v.to_str().ok()),
         Some("corr-123")
     );
+}
+
+/// With `SCARAB_METRICS_ADDR` the metrics are on that port and nowhere else.
+/// Kills: both ports open; the API on the port that asks for no credential; the
+/// web UI's 200 in place of the 404.
+#[tokio::test]
+async fn metrics_leave_the_api_port_when_they_have_one() {
+    let store = Arc::new(InMemoryObjectStore::new());
+    let db = Arc::new(InMemoryDb::new());
+    let logs = Arc::new(LogService::new(store, db.clone()));
+    let state = AppState::new(db, Arc::new(FakeClock::new(1_000)), logs).with_metrics_elsewhere();
+    let (api, own) = (router(state.clone()), metrics_router(state));
+    let answer = |app: &axum::Router, method: &str, uri: &str| {
+        let req = Request::builder().method(method).uri(uri);
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+
+    let moved = answer(&api, "GET", "/metrics").await.unwrap();
+    assert_eq!(moved.status(), StatusCode::NOT_FOUND);
+    assert!(!text(moved).await.contains("scarab_"));
+
+    let read = answer(&own, "GET", "/metrics").await.unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    assert!(text(read).await.contains("scarab_outbox_depth 0"));
+    for (method, uri) in [
+        ("GET", "/v1/auth/me"),
+        ("GET", "/readyz"),
+        ("GET", "/"),
+        ("POST", "/metrics"),
+    ] {
+        let other = answer(&own, method, uri).await.unwrap();
+        assert_eq!(other.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+    }
 }
 
 /// Anyone who can reach the port reads `/readyz`. Kills: a store's error,

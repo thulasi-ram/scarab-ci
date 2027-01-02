@@ -14,6 +14,7 @@ use scarab_identity::{
 
 use super::refuse_removed;
 use crate::event_log::cursors::{sign_in_from_row, SIGN_IN_COLUMNS};
+use crate::event_log::EventLog;
 use crate::{identity_err, PostgresDb};
 
 /// How long an append or a sweep may wait for a lock on the log. Each one
@@ -51,8 +52,8 @@ pub(super) async fn append(
 }
 
 /// Append `row` under a savepoint, the last statement before the commit. One
-/// that fails, or waits on a lock for longer than two seconds, is logged, and
-/// the rest of `tx` still commits.
+/// that fails, or waits on a lock for longer than two seconds, is logged and
+/// counted, and the rest of `tx` still commits.
 async fn append_or_log(
     tx: &mut Transaction<'_, Postgres>,
     row: &SignInRecord,
@@ -61,6 +62,9 @@ async fn append_or_log(
     match insert(&mut savepoint, row).await {
         Ok(()) => savepoint.commit().await,
         Err(e) => {
+            // When this fails too, `tx` is gone: no session started or ended.
+            savepoint.rollback().await?;
+            EventLog::SignIns.count_lost();
             tracing::error!(
                 error = %e,
                 kind = %row.kind,
@@ -69,7 +73,7 @@ async fn append_or_log(
                 at = row.at,
                 "the sign-in log did not take a row; the session itself is not affected"
             );
-            savepoint.rollback().await
+            Ok(())
         }
     }
 }

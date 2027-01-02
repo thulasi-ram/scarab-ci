@@ -102,6 +102,7 @@ use scarab_plugin::{
     ReadRequestRefusal, DEFAULT_CONNECTION,
 };
 
+use crate::base::metrics::record_plugin_journal_lost;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
 use scarab_engine::Clock;
@@ -472,9 +473,14 @@ impl BrokerProxy {
     }
 
     /// A slot in the journal queue, held until the request's row is sent
-    /// through it — so that row cannot be dropped. `None` = full.
+    /// through it — so that row cannot be dropped. `None` = full: the request is
+    /// refused without a row, which is counted here.
     fn reserve_journal(&self) -> Option<mpsc::OwnedPermit<BrokerJournalEntry>> {
-        self.journal.clone()?.try_reserve_owned().ok()
+        let slot = self.journal.clone()?.try_reserve_owned().ok();
+        if slot.is_none() {
+            record_plugin_journal_lost(1);
+        }
+        slot
     }
 
     /// Journal a refusal — while the queue is under half full. Past that,
@@ -487,6 +493,7 @@ impl BrokerProxy {
         if tx.capacity() > tx.max_capacity() / 2 && tx.try_send(entry).is_ok() {
             return;
         }
+        record_plugin_journal_lost(1);
         let unjournaled = self.refusals_unjournaled.fetch_add(1, Ordering::Relaxed) + 1;
         // Logged at 1, 2, 4, 8, …: a flood is visible without flooding the log.
         if unjournaled.is_power_of_two() {
@@ -504,13 +511,16 @@ impl BrokerProxy {
         let Some(tx) = &self.journal else {
             return;
         };
-        match tx.try_send(entry) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Closed(_)) => tracing::info!(
+        let Err(unsent) = tx.try_send(entry) else {
+            return;
+        };
+        record_plugin_journal_lost(1);
+        match unsent {
+            mpsc::error::TrySendError::Closed(_) => tracing::info!(
                 "broker: the journal was closed for shutdown; an open stream's end row was not \
                  written"
             ),
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            mpsc::error::TrySendError::Full(_) => {
                 tracing::error!("broker: journal queue full; an end row was dropped")
             }
         }

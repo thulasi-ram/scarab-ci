@@ -827,6 +827,65 @@ with `limit`; pass `next_before` as `before` for the next page.
 Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
 [Sending events](/scarab-ci/usage/sending-events/) can pass them on before that.
 
+### The access log
+
+Scarab records changes in Postgres. It does not record who read something. With the access log on, the server writes one line to its own log,
+on stdout, for each read of the following:
+
+- a log of a Run, a Step or a service, streamed or downloaded;
+- the file list of a Step's workspace, and a file in it;
+- the artifact list of a Run, and an artifact;
+- a file given to a Run as an input;
+- the security events, the sign-in records, an org's leak check limits, and the calls of a plugin;
+- [who has access](/scarab-ci/usage/access-reviews/), and what repositories set differently from their org.
+
+```yaml
+scarab:
+  accessLog: sensitive
+```
+
+It is off unless you set this. Outside Helm the setting is `SCARAB_ACCESS_LOG`, and `off` turns it off. A server image from before this
+setting ignores it and writes no line, so if you pin `image.tag`, raise it with the chart. At its start a server that knows the setting logs
+`access log:` and what it is set to.
+
+A line looks like this, on one line:
+
+```json
+{"timestamp":"2027-01-02T10:15:04.120Z","level":"INFO","target":"scarab_access",
+ "fields":{"message":"sensitive read","op":"run.artifacts.read","route":"/v1/runs/{id}/artifacts/{*name}",
+  "method":"GET","status":200,"org":"acme","repo":"acme/shop","run":"6f1c…","step":"build","attempt":"a1",
+  "object":"dist/report.html","principal":"github:alice","caller":"api_token:41d0…","resumed":false,
+  "request_id":"b7e2…"}}
+```
+
+- To find the lines, filter on `target` = `scarab_access`. `RUST_LOG` does not turn them off.
+- `principal` is the person or service account, by id, and `caller` how they came in: a browser session, a token by its id, or a
+  token `via plugin_installation:<id>`, where a plugin read it for them.
+- `object` is the name of the artifact, file or service. Whoever wrote the pipeline chose it, and a name can say something by itself.
+- A field that does not apply, or that Scarab had not looked up when it refused the read, is left out.
+- A refused read has a line too, with its `status`. A request without a valid credential has none, since anybody could fill the log
+  with them. `scarab_access_refused_unauthenticated_total` [counts those](/scarab-ci/usage/metrics/#the-server). So is a read with the
+  open session of a person whose access was [removed](/scarab-ci/usage/access-reviews/#remove-a-person): it gets a 401, is counted, and has
+  no line.
+- A stream has one line, when it is opened. When a browser opens it again after a break there is another, with `resumed: true` if the
+  client said where to go on. That is only what the client says, and a line with `resumed: true` is a read like any other.
+- No query string, no content and no token is in a line.
+- An email address is not in a line in clear. Where an id or a name has one in it, the line has `<address:…>` with the first 12 hex digits
+  of its SHA-256. To find a person's lines, compute it from their id: `printf %s 'oidc:amy@example.com' | shasum -a 256 | cut -c1-12`.
+  Whoever has the list of your members can do the same for each, so this hides an address only from somebody who reads the log in passing.
+  Ids without an address, such as `github:alice`, are in clear.
+
+What it does not tell you:
+
+- A line says that Scarab gave access. It does not say how much of the log or the file arrived.
+- Opening a Run page leaves a line, because the page opens a log.
+- A Step's [results](/scarab-ci/usage/pipeline-syntax/#results--interpolation) are part of the Run, so reading one leaves no line. The same goes for
+  Runs, repositories, role lists, settings and the names of secrets.
+- Reads that do not go through the server are not in it: `psql`, the bucket, `kubectl logs`, and the files a step Pod fetches from the Data
+  Depot.
+- Kubernetes keeps little of a Pod's log. To keep the record, ship the server's stdout to a log store, and decide there how long it stays
+  and who can read it.
+
 ### When expired sessions and tokens are deleted
 
 One replica deletes them in the retention pass, which runs every 5 minutes. If its clock and that of Postgres

@@ -10,6 +10,7 @@ use scarab_identity::{
     WhenUnrecorded,
 };
 
+use super::EventLog;
 use crate::{identity_err, PostgresDb};
 
 /// Append one OrgSecurityEventLog row, on a pool or inside a transaction.
@@ -60,7 +61,7 @@ async fn append_within_lock_timeout(
 /// once the change is made. A change that must work without its event (a kill,
 /// a revoke) appends it under a savepoint, so an append that fails, or that
 /// waits on a lock for longer than two seconds, undoes only itself: it is
-/// logged, and the change commits.
+/// logged and counted, and the change commits.
 pub(crate) async fn record_change(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     record: Option<&ChangeRecord>,
@@ -79,12 +80,16 @@ pub(crate) async fn record_change(
     match append_within_lock_timeout(&mut savepoint, event).await {
         Ok(_) => savepoint.commit().await,
         Err(e) => {
+            // When this fails too, the connection is gone and the change with
+            // it: nothing was done that has no event.
+            savepoint.rollback().await?;
+            EventLog::Security.count_lost();
             tracing::error!(
                 error = %e,
                 event = %event.for_server_log(),
                 "a change is made and the security event log did not take its event"
             );
-            savepoint.rollback().await
+            Ok(())
         }
     }
 }

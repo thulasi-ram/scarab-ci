@@ -328,9 +328,10 @@ impl StepUpService {
 }
 
 /// Append `event` to `log`, best-effort: what it records is done already, so
-/// a failure is logged, with who did what, and refuses nothing.
+/// a failure is logged, with who did what, and counted, and refuses nothing.
 pub(crate) async fn append_best_effort(log: &dyn OrgSecurityEventLog, event: &SecurityEvent) {
     if let Err(e) = log.append(event).await {
+        crate::base::metrics::record_security_event_lost();
         tracing::error!(
             error = %e,
             event = %event.for_server_log(),

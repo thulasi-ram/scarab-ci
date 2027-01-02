@@ -1,0 +1,142 @@
+{{- $config := .Values.prometheusRule | default dict -}}
+{{- if $config.enabled -}}
+{{- /*
+  Alerts for the Prometheus Operator. Every metric named here is in the server's
+  /metrics: a test compares this file with the server's source.
+
+  Counters are read with increase(): they start at 0 with each Pod. `up` is 0 for
+  a server that is not ready because its database does not answer, since /metrics
+  asks the database too, so ScarabNotReady needs nothing but the ServiceMonitor.
+  The scheduler's metric is only on the server that holds the lease; `min`, since
+  a server that hangs goes on saying that it holds it after another took over. It
+  asks for the lease more often than every 30 seconds. A cycle that hangs is cut
+  off after 60 and starts again, and a loop that still hangs after 90 is restarted
+  by the liveness probe, so the age is never high for long: the alert counts how
+  much of the last 30 minutes it was above 30, one sample each 30 seconds.
+
+  Releases with roles of their own share one lease for the scheduler and one for
+  the events: in any release but one, its own servers never have it. So for a
+  role other than converged those two are looked for in the whole namespace.
+
+  The chart cannot see whether an existing Secret sets the webhook's address. The
+  event alerts render then too: with no webhook their metrics are missing, and
+  they never fire.
+*/ -}}
+{{- $fullname := include "scarab.fullname" . -}}
+{{- $selector := $config.selector -}}
+{{- if not $selector -}}
+{{- if not .Values.serviceMonitor.enabled -}}
+{{- fail "prometheusRule.enabled needs serviceMonitor.enabled, whose targets the alerts look at. If Prometheus reads the metrics in another way, set prometheusRule.selector to the labels of this install's series, such as job=\"scarab\"" -}}
+{{- end -}}
+{{- $selector = printf "job=%q, namespace=%q" $fullname .Release.Namespace -}}
+{{- end -}}
+{{- $leases := $selector -}}
+{{- if and (ne .Values.scarab.role "converged") (not $config.selector) -}}
+{{- $leases = printf "namespace=%q" .Release.Namespace -}}
+{{- end -}}
+{{- /* A rule is on unless it says otherwise, also with the values of an older
+      chart, which name none. */ -}}
+{{- $rules := $config.rules | default dict -}}
+{{- $on := dict -}}
+{{- range $name := list "notReady" "schedulerStalled" "auditRecordLost" "outboxDeep" "forgeStatusDeadLettered" "eventRelayBehind" "eventRelayStopped" "eventRefused" -}}
+{{- $_ := set $on $name (ne (toString (get (get $rules $name | default dict) "enabled")) "false") -}}
+{{- end -}}
+{{- /* The roles that run the scheduler, and with it the relay of the events. */ -}}
+{{- $schedules := has .Values.scarab.role (list "converged" "scheduler" "executor") -}}
+{{- $sends := or .Values.secrets.existingSecret ((.Values.events | default dict).webhook | default dict).url -}}
+{{- $sends = and $sends $schedules -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+    {{- with $config.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $fullname }}
+      rules:
+        {{- if $on.notReady }}
+        - alert: ScarabNotReady
+          expr: sum(up{ {{- $selector -}} }) < 1 or absent(up{ {{- $selector -}} })
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: No Scarab server answers
+            description: Prometheus got no metrics from any Scarab server for 5 minutes. No Run starts, and the forge's webhooks are not taken. Look at the server's Pods and at /readyz, which names what a server cannot reach.
+        {{- end }}
+        {{- if and $schedules $on.schedulerStalled }}
+        - alert: ScarabSchedulerStalled
+          expr: >-
+            count_over_time((min(scarab_scheduler_last_pass_age_seconds{ {{- $leases -}} }) > 30)[30m:30s]) > 10
+            or absent(scarab_scheduler_last_pass_age_seconds{ {{- $leases -}} })
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Scarab's scheduler stands still
+            description: For 5 minutes no server held the scheduler lease, or the scheduler stood still for more than 5 of the last 30 minutes, also when it was restarted in between. Runs wait. The server's log names the part it was in.
+        {{- end }}
+        {{- if $on.auditRecordLost }}
+        - alert: ScarabAuditRecordLost
+          expr: >-
+            sum(increase(scarab_security_events_lost_total{ {{- $selector -}} }[15m])) > 0
+            or sum(increase(scarab_sign_in_records_lost_total{ {{- $selector -}} }[15m])) > 0
+            or sum(increase(scarab_plugin_journal_lost_total{ {{- $selector -}} }[15m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: Scarab did something that its audit log does not have
+            description: A change or a sign-in was made, or a plugin's call was made or refused, and its record could not be written. The server's log has a line that says "did not take", "was not journaled", "entries lost" or "journal queue". Keep it, there is no other record.
+        {{- end }}
+        {{- if $on.outboxDeep }}
+        - alert: ScarabOutboxDeep
+          expr: max(scarab_outbox_depth{ {{- $selector -}} }) > {{ int64 ((get $rules "outboxDeep" | default dict).above | default 1000) }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Work piles up in Scarab
+            description: More messages than prometheusRule.rules.outboxDeep.above wait to be handled, for 15 minutes. Steps start late, or the forge does not take commit statuses.
+        {{- end }}
+        {{- if $on.forgeStatusDeadLettered }}
+        - alert: ScarabForgeStatusDeadLettered
+          expr: sum(increase(scarab_forge_status_dead_lettered_total{ {{- $selector -}} }[30m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: A commit status never reached the forge
+            description: The forge refused a commit status until the server gave up, so a commit or pull request shows an old state. The server's log has the forge's answer. A missing permission is a common cause.
+        {{- end }}
+        {{- if and $sends $on.eventRelayBehind }}
+        - alert: ScarabEventRelayBehind
+          expr: max(scarab_event_relay_behind_seconds{ {{- $selector -}} }) > 600
+          labels:
+            severity: warning
+          annotations:
+            summary: Scarab's events reach the receiver late
+            description: Events are more than 10 minutes late. The server's log says whether the receiver refuses them or an open transaction holds them back. None is lost while it lasts.
+        {{- end }}
+        {{- if and $sends $on.eventRelayStopped }}
+        - alert: ScarabEventRelayStopped
+          expr: sum(scarab_event_relay_leader{ {{- $leases -}} }) < 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: No Scarab server sends events
+            description: For 5 minutes no server sends events to the webhook. They wait in the database.
+        {{- end }}
+        {{- if and $sends $on.eventRefused }}
+        - alert: ScarabEventRefused
+          expr: sum(increase(scarab_event_relay_stand_ins_total{ {{- $selector -}} }[1h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: The receiver of Scarab's events refuses one for what it holds
+            description: The receiver got a stand-in without the event's names. Look its id up in event_relay_refused; the docs under Sending events say how.
+        {{- end }}
+{{- end }}

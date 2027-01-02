@@ -24,6 +24,7 @@ metadata:
   name: {{ include "scarab.fullname" $ }}-workspace-{{ $ordinal }}
   labels:
     {{- include "scarab.workspaceLabels" $ | nindent 4 }}
+    scarab.io/depot-replica: {{ $ordinal | quote }}
 spec:
   type: ClusterIP
   selector:

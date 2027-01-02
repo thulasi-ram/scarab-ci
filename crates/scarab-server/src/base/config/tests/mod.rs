@@ -1,8 +1,10 @@
+mod access_log;
 mod client_address;
 mod connections;
 mod event_webhook;
 mod keys;
 mod login;
+mod metrics_listener;
 mod plugins;
 
 use base64::Engine;

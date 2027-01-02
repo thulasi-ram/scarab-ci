@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use crate::common::{fresh_db, TestDb};
+use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     session_id_hash, EndSessions, LoginKind, Principal, Session, SessionStore, SignInFilter,
@@ -129,7 +130,7 @@ async fn a_session_leaves_a_row_when_it_starts_and_when_it_ends() {
 
 /// While another session holds the log, and once the table is gone, people
 /// still sign in and out. Kills: the row in the session's own statement, and
-/// an append or a sweep with no lock timeout.
+/// an append or a sweep with no lock timeout; a lost row that is not counted.
 #[tokio::test]
 async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     let Some((tdb, db)) = world().await else {
@@ -138,6 +139,7 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     let old = session("sid-old", "amy", 1_000);
     db.put(&old, None).await.unwrap();
     let written = all(&db).await;
+    let lost = EventLog::SignIns.lost();
 
     let mut holder = tdb.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE sign_ins IN ACCESS EXCLUSIVE MODE")
@@ -165,6 +167,8 @@ async fn a_log_that_cannot_be_written_stops_neither_a_sign_in_nor_a_sign_out() {
     assert_eq!(db.get("sid-new").await.unwrap(), Some(new));
     assert_eq!(db.get("sid-old").await.unwrap(), None);
     assert_eq!(all(&db).await, written);
+    // The refused one and the sweep answer with their error: whoever asked counts.
+    assert_eq!(EventLog::SignIns.lost(), lost + 2);
 
     sqlx::query("DROP TABLE sign_ins")
         .execute(&tdb.pool)

@@ -110,6 +110,18 @@
 #      render. So does retention.depotExpiry=on beside this Job or that of 16.
 #      The Job's name and its Pod's label have at most 63 characters. The
 #      server's Pod template does not change.
+#  18. prometheusRule. Off by default. On, every alert looks at the targets of
+#      the chart's ServiceMonitor or at prometheusRule.selector, and without
+#      either the render fails. The alerts about events need a webhook's
+#      address, or an existing Secret that can hold one. A rule can be turned
+#      off, and with the values of an older chart each is on.
+#  19. metrics.port. Without it: no setting, no port and no Service of its
+#      own, also with the values of an older chart. With it the server listens
+#      there, one ClusterIP Service has the port and the main one does not, the
+#      ServiceMonitor reads it under the same job name, and the NetworkPolicy
+#      that plugins bring lets it in. Another port of the Pod fails the render.
+#      With a ServiceMonitor the Depot has one too, which reads each of its
+#      replicas once.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -983,4 +995,81 @@ for got in "$(name "$out")" "$(yq -N '.spec.template.metadata.labels["app.kubern
   [[ ${#got} -le 63 && $got == *-depot-repair-records* ]] || fail "a name of the Job that repairs the records is $got"
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot and the repair of its records render as expected"
+# 18. The alerts.
+[ -z "$(yq 'select(.kind == "PrometheusRule")' <<<"$plain")" ] || fail "a PrometheusRule renders by default"
+refuses "prometheusRule without a ServiceMonitor" "prometheusRule.selector" --set prometheusRule.enabled=true
+alerts() { # <helm args...>: the name of each alert and its expression, one a line
+  helm template t "$chart" --set secrets.workspaceTokenSecret=x --set prometheusRule.enabled=true "$@" --show-only templates/prometheusrule.yaml |
+    yq '.spec.groups[].rules[] | .alert + " " + .expr'
+}
+monitored=(--set serviceMonitor.enabled=true)
+got=$(alerts "${monitored[@]}" | cut -d' ' -f1 | xargs)
+want="ScarabNotReady ScarabSchedulerStalled ScarabAuditRecordLost ScarabOutboxDeep ScarabForgeStatusDeadLettered"
+[ "$got" = "$want" ] || fail "the alerts without a webhook are: $got"
+webhook=(--set events.webhook.url=https://e.example --set secrets.eventsWebhookSecret=whsec_x)
+got=$(alerts "${monitored[@]}" "${webhook[@]}" | cut -d' ' -f1 | xargs)
+[ "$got" = "$want ScarabEventRelayBehind ScarabEventRelayStopped ScarabEventRefused" ] || fail "the alerts with a webhook are: $got"
+[ "$(alerts "${monitored[@]}" --set prometheusRule.rules=null --set secrets.existingSecret=s | wc -l | tr -d ' ')" = 8 ] \
+  || fail "the values of an older chart, or an existing Secret, leave alerts out"
+got=$(alerts "${monitored[@]}" "${webhook[@]}" --set prometheusRule.rules.outboxDeep.above=2000000 --set prometheusRule.rules.notReady.enabled=false)
+grep -q '^ScarabNotReady' <<<"$got" && fail "prometheusRule.rules.notReady.enabled=false leaves the alert in"
+grep -qF '> 2000000' <<<"$got" || fail "prometheusRule.rules.outboxDeep.above does not reach the alert: $got"
+# Each series in braces, and none without this install's labels.
+[ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="t-scarab", namespace="default"}' ] || fail "an alert looks at other series: $got"
+grep -qE '(scarab_[a-z_]+|up)([^a-z_{]|$)' <<<"$got" && fail "an alert has a series without labels: $got"
+got=$(alerts --set-string 'prometheusRule.selector=job="mine"')
+[ "$(grep -o '{[^}]*}' <<<"$got" | sort -u)" = '{job="mine"}' ] || fail "prometheusRule.selector does not reach the alerts: $got"
+# A release for one role. Only three roles schedule and send events, and any of
+# their releases may hold the lease: it is looked for in the namespace.
+for role in api webhook; do
+  got=$(alerts "${monitored[@]}" "${webhook[@]}" --set scarab.role=$role)
+  grep -qE 'scheduler|event_relay' <<<"$got" && fail "scarab.role=$role renders an alert about what it does not run: $got"
+done
+for role in scheduler executor; do
+  got=$(alerts "${monitored[@]}" "${webhook[@]}" --set scarab.role=$role)
+  grep -qF 'absent(scarab_scheduler_last_pass_age_seconds{namespace="default"})' <<<"$got" || fail "scarab.role=$role looks for the scheduler lease in its own release only: $got"
+  grep -qF 'sum(scarab_event_relay_leader{namespace="default"})' <<<"$got" || fail "scarab.role=$role looks for who sends events in its own release only: $got"
+  grep -qF 'up{job="t-scarab", namespace="default"}' <<<"$got" || fail "scarab.role=$role: ScarabNotReady looks at other releases: $got"
+done
+
+# 19. The port of /metrics.
+pick() { yq "select(.kind == \"$1\" and .metadata.name == \"$2\")" <<<"$out" | yq "$3" -o=json -I=0; }
+for unset in '""' null; do
+  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set-json "metrics.port=$unset")
+  grep -qE 'SCARAB_METRICS_ADDR|t-scarab-metrics|name: metrics' <<<"$out" && fail "metrics.port=$unset renders a port for /metrics"
+  [ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0].port')" = '"http"' ] || fail "the ServiceMonitor does not read the API's port with metrics.port=$unset"
+done
+helm template t "$chart" --set metrics=null >/dev/null || fail "the values of an older chart, without metrics, do not render"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set serviceMonitor.enabled=true --set plugins.enabled=true --set service.type=LoadBalancer --set workspace.replicaCount=2 -f <(echo 'metrics: {port: 9090}'))
+[ "$(pick ConfigMap t-scarab .data.SCARAB_METRICS_ADDR)" = '"0.0.0.0:9090"' ] || fail "metrics.port does not reach SCARAB_METRICS_ADDR"
+[ "$(pick Deployment t-scarab '[.spec.template.spec.containers[0].ports[] | select(.name == "metrics") | .containerPort]')" = "[9090]" ] || fail "the server's Pod has no port named metrics"
+[ "$(pick Service t-scarab '[.spec.ports[].name]')" = '["http"]' ] || fail "the main Service, which can be a load balancer, has the port of /metrics"
+[ "$(pick Service t-scarab-metrics '[.spec.type, .spec.ports[0].port, .spec.ports[0].name]')" = '["ClusterIP",9090,"metrics"]' ] || fail "the Service of /metrics is $(pick Service t-scarab-metrics .spec)"
+[ "$(pick ServiceMonitor t-scarab '.spec.endpoints[0] | [.port, .relabelings[0].targetLabel, .relabelings[0].replacement]')" = '["metrics","job","t-scarab"]' ] \
+  || fail "the ServiceMonitor does not follow metrics.port: $(pick ServiceMonitor t-scarab .spec)"
+[ "$(pick NetworkPolicy t-scarab-broker-ingress '[.spec.ingress[] | select(has("from") | not) | .ports[].port]')" = '["http","metrics"]' ] \
+  || fail "the NetworkPolicy of the broker drops what Prometheus asks the server"
+# What the Depot's ServiceMonitor selects: its Service, and none of the replicas'.
+[ "$(pick ServiceMonitor t-scarab-workspace '[.spec.endpoints[0].port, .spec.selector.matchExpressions[0].operator]')" = '["http","DoesNotExist"]' ] || fail "no ServiceMonitor reads the Data Depot"
+key=$(pick ServiceMonitor t-scarab-workspace '.spec.selector.matchExpressions[0].key')
+got=$(yq -N "select(.kind == \"Service\" and .metadata.labels[\"app.kubernetes.io/name\"] == \"scarab-workspace\" and (.metadata.labels | has($key) | not)) | .metadata.name" <<<"$out" | xargs)
+[ "$got" = t-scarab-workspace ] || fail "the Depot's ServiceMonitor selects the Services: $got"
+refuses "metrics.port on the API's port" "the port of the API" --set metrics.port=8080
+refuses "metrics.port on the broker's port" "plugins.brokerPort" --set metrics.port=8090 --set plugins.enabled=true
+for wrong in 0 70000 9090/tcp; do
+  refuses "metrics.port=$wrong" "from 1 to 65535" --set "metrics.port=$wrong"
+done
+
+# 20. The access log. An unquoted `off` is a boolean in YAML.
+for unset in '""' null; do
+  helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.accessLog=$unset" | grep -q SCARAB_ACCESS_LOG && fail "scarab.accessLog=$unset renders SCARAB_ACCESS_LOG"
+done
+for mode in sensitive off '"off"'; do
+  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x -f <(echo "scarab: {accessLog: $mode}"))
+  [ "$(pick ConfigMap t-scarab .data.SCARAB_ACCESS_LOG)" = "\"${mode//\"/}\"" ] || fail "scarab.accessLog: $mode does not reach SCARAB_ACCESS_LOG"
+done
+for wrong in all true; do
+  refuses "scarab.accessLog=$wrong" "it takes sensitive or off" --set "scarab.accessLog=$wrong"
+done
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot, the repair of its records, the alerts, the port of /metrics and the access log render as expected"

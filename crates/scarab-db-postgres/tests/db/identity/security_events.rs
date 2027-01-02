@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use crate::common::fresh_db;
+use scarab_db_postgres::event_log::EventLog;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     api_token_hash, security_event_kind as kind, ApiToken, ApiTokenStore, Binding, BindingOrigin,
@@ -878,7 +879,8 @@ async fn a_change_and_its_event_are_written_once() {
 /// A log that takes no event: a change that takes something away is made all
 /// the same, and one that gives something back is not, its row left as it
 /// was. Kills: the savepoint gone, so that a failed append undoes a revoke or
-/// a kill; a loosening made without its event.
+/// a kill; a loosening made without its event; an event lost and not counted, or
+/// one counted although its change was refused.
 #[tokio::test]
 async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening() {
     let Some((tdb, db, bob)) = world().await else {
@@ -901,6 +903,7 @@ async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening(
         sqlx::query(statement).execute(&tdb.pool).await.unwrap();
     }
 
+    let lost = EventLog::Security.lost();
     for op in REFUSED_WITHOUT_EVENT {
         let record = ChangeRecord::required(change_of(op, op));
         let refused = run(&db, &bob, op, Some(&record)).await.expect_err(op);
@@ -908,12 +911,45 @@ async fn a_log_that_refuses_an_event_keeps_a_tightening_and_refuses_a_loosening(
         // There is still something to change, so nothing was.
         assert!(run(&db, &bob, op, None).await.expect(op), "{op}");
     }
-    for op in KEPT_WITHOUT_EVENT.into_iter().chain(["group.delete"]) {
+    assert_eq!(
+        EventLog::Security.lost(),
+        lost,
+        "a refused change loses none"
+    );
+    for (n, op) in (1..).zip(KEPT_WITHOUT_EVENT.into_iter().chain(["group.delete"])) {
         let record = ChangeRecord::best_effort(change_of(op, op));
         assert!(run(&db, &bob, op, Some(&record)).await.expect(op), "{op}");
+        assert_eq!(EventLog::Security.lost(), lost + n, "{op}");
         assert!(!run(&db, &bob, op, None).await.expect(op), "{op} is made");
         assert!(events_of(&db, op).await.is_empty(), "{op}");
     }
+    tdb.cleanup().await;
+}
+
+/// The connection dies at the append, as in a failover: the revoke answers with
+/// an error, nothing is revoked, and no event is counted as lost.
+/// Kills: the count, and the log's "a change is made", before the rollback to
+/// the savepoint is known to have worked.
+#[tokio::test]
+async fn a_change_that_dies_with_its_connection_counts_no_lost_event() {
+    let Some((tdb, db, bob)) = world().await else {
+        return;
+    };
+    for statement in [
+        "CREATE FUNCTION test_die_at_event() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$",
+        "CREATE TRIGGER test_die_at_event BEFORE INSERT ON org_security_events
+         FOR EACH ROW EXECUTE FUNCTION test_die_at_event()",
+    ] {
+        sqlx::query(statement).execute(&tdb.pool).await.unwrap();
+    }
+    let lost = EventLog::Security.lost();
+    let record = ChangeRecord::best_effort(change_of("token.revoke", "revoke"));
+    let died = run(&db, &bob, "token.revoke", Some(&record)).await;
+    assert!(died.is_err(), "{died:?}");
+    assert_eq!(EventLog::Security.lost(), lost, "nothing was revoked");
+    // It was not: this one revokes it.
+    assert!(run(&db, &bob, "token.revoke", None).await.unwrap());
     tdb.cleanup().await;
 }
 

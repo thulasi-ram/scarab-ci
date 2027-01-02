@@ -3,10 +3,12 @@
 //! request's canonical form, which its digest is taken over. The middleware
 //! itself is `api::step_up::guard`.
 
+use axum::extract::Request;
 use axum::http::Method;
 use serde_json::Value;
 
-use super::ops::{self, Op};
+use super::ops::{self, Access, Op};
+use crate::auth::access_log::{RequestId, SensitiveRead};
 use crate::base::error::ApiError;
 
 /// A route's body check, run by the guard before a crown jewel asks for a
@@ -73,6 +75,22 @@ pub(crate) fn path_params(pattern: &str, path: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// What the access log says of `req` on the route `entry`, if reading it is
+/// sensitive ([`Access`]).
+pub(crate) fn sensitive_read(entry: &RouteEntry, req: &Request) -> Option<SensitiveRead> {
+    if entry.op.access != Access::Sensitive {
+        return None;
+    }
+    Some(SensitiveRead {
+        op: entry.op.id,
+        route: entry.path,
+        method: req.method().clone(),
+        params: path_params(entry.path, req.uri().path()),
+        resumed: req.headers().contains_key("last-event-id"),
+        request_id: req.extensions().get::<RequestId>().map(|id| id.0.clone()),
+    })
 }
 
 /// The query's pairs, decoded and sorted (so the order a client wrote them

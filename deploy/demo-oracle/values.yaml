@@ -201,7 +201,8 @@ service:
   port: 80
 
 # Off: no Prometheus Operator on this box, so the CRD does not exist and the
-# render would fail. /metrics is still served — port-forward it if you want it.
+# render would fail. /metrics is still served on the API's port, since
+# metrics.port is not set. Port-forward it if you want it.
 serviceMonitor:
   enabled: false
 

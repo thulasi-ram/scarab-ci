@@ -21,6 +21,7 @@ use crate::base::config::SignInReads;
 use crate::base::error::ApiError;
 use crate::base::oauth::OAuthAuthenticator;
 
+pub mod access_log;
 pub(crate) mod caller;
 pub(crate) mod login;
 pub(crate) mod preset;
@@ -165,21 +166,25 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     // The task-local is set only by that middleware.
     if let Some(call) = preset::delegated_call() {
         let caller = preset::delegated_caller(st, &call).await?;
+        access_log::note_caller(&caller);
         caller.admit_route_operation()?;
         return Ok(caller);
     }
     if let Some(credential) = preset::replayed_credential() {
         let caller = preset::replay_caller(st, &credential).await?;
+        access_log::note_caller(&caller);
         caller.admit_route_operation()?;
         return Ok(caller);
     }
     let Some(sessions) = st.sessions.as_ref() else {
-        return Ok(Caller::dev_insecure_owner(Principal {
+        let caller = Caller::dev_insecure_owner(Principal {
             subject: "anonymous".into(),
             handle: String::new(),
             display_name: None,
             roles: vec![scarab_identity::Role::Owner],
-        }));
+        });
+        access_log::note_caller(&caller);
+        return Ok(caller);
     };
     let (sid, via) = session_id(headers).ok_or(ApiError::Unauthorized)?;
     // Route on the prefix rather than probing both stores (ADR-0049
@@ -187,6 +192,7 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     // being taken for a session id.
     if let Some(held_by) = TokenHolder::of(&sid) {
         let caller = authenticate_api_token(st, &sid, held_by, via).await?;
+        access_log::note_caller(&caller);
         caller.admit_route_operation()?;
         return Ok(caller);
     }
@@ -198,6 +204,10 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     if !session.is_valid(st.clock.now().await.0) {
         return Err(ApiError::Unauthorized);
     }
+    // Before the CSRF check, which refuses a read that only an admin may do.
+    access_log::note_principal(&session.principal.subject, || {
+        caller::session_label(via).to_string()
+    });
     // CSRF (ADR-0049): a cookie-authenticated MUTATION must double-submit the
     // session's token in `x-csrf-token` — a cross-site form can make the
     // browser send the cookie, but it can never read the token. Bearer
@@ -295,6 +305,9 @@ pub(crate) async fn authorize_caller<S: AuthState + ?Sized>(
     action: Action,
     scope: Option<&scarab_identity::Scope>,
 ) -> Result<(), ApiError> {
+    if let Some(scope) = scope {
+        access_log::note_scope(scope);
+    }
     if caller.may_globally(action) {
         return Ok(());
     }
