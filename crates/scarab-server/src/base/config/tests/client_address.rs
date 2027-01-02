@@ -238,7 +238,8 @@ fn client_ip_header_is_unset_by_default_and_refuses_an_invalid_name() {
 }
 
 /// Kills: an address written down by an install that asked for none; a switch
-/// that is taken for off without a word; a notice that would be a script or a
+/// that is taken for off without a word; no warning where a proxy's address may be
+/// kept for everybody's, or one on every start; a notice that would be a script or a
 /// page anybody on the way can change; the value, which can hold a password, in
 /// the message.
 #[test]
@@ -256,8 +257,22 @@ fn an_address_is_recorded_only_when_asked_and_a_notice_is_https() {
     assert_eq!(recorded(&[]), None);
     assert_eq!(recorded(&[(KEEP, "false")]), None);
     assert_eq!(recorded(&[(KEEP, "true")]).as_deref(), Some(PEER));
-    let err = read(&[(KEEP, "full")]).unwrap_err();
-    assert_eq!(err, ConfigError::InvalidAuditClientAddress("full".into()));
+    for bad in ["full", "1", "on"] {
+        let err = read(&[(KEEP, bad)]).unwrap_err();
+        assert_eq!(err, ConfigError::InvalidAuditClientAddress(bad.into()));
+    }
+    const HEADER: [(&str, &str); 2] = [
+        ("SCARAB_CLIENT_IP_HEADER", "X-Real-IP"),
+        ("SCARAB_TRUSTED_PROXIES", "192.0.2.16/28"),
+    ];
+    for (vars, warns) in [
+        (vec![], false),
+        (vec![(KEEP, "true")], true),
+        (vec![(KEEP, "true"), HEADER[0], HEADER[1]], false),
+    ] {
+        let c = read(&vars).unwrap();
+        assert_eq!(c.client_addresses.warning().is_some(), warns, "{vars:?}");
+    }
 
     const NOTICE: &str = "SCARAB_PRIVACY_NOTICE_URL";
     assert_eq!(read(&[(NOTICE, " ")]).unwrap().privacy_notice_url, None);

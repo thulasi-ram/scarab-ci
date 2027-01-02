@@ -1202,6 +1202,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Which header the proxy writes the client's address into
     // (SCARAB_CLIENT_IP_HEADER), read from SCARAB_TRUSTED_PROXIES peers only;
     // unset, per-client limits count the peer IP.
+    if let Some(why) = config.client_addresses.warning() {
+        tracing::warn!("{why}");
+    }
     state = state
         .with_client_addresses(config.client_addresses.clone())
         .with_privacy_notice(config.privacy_notice_url.clone());

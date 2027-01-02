@@ -122,15 +122,9 @@ impl ClientAddresses {
         trusted_proxies: Option<String>,
         recorded: Option<String>,
     ) -> Result<Self, ConfigError> {
-        let recorded = match recorded
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "" | "0" | "false" | "no" | "off" => false,
-            "1" | "true" | "yes" | "on" => true,
+        let recorded = match recorded.as_deref().unwrap_or_default().trim() {
+            "" | "false" => false,
+            "true" => true,
             other => return Err(ConfigError::InvalidAuditClientAddress(other.to_string())),
         };
         let trusted_proxies = trusted_proxies
@@ -187,6 +181,16 @@ impl ClientAddresses {
         }
         let address = self.address(headers, extensions)?;
         Some(address.to_canonical().to_string())
+    }
+
+    /// What to log at start when addresses are recorded and may be those of a
+    /// proxy: the chart can only see its own Ingress.
+    pub fn warning(&self) -> Option<&'static str> {
+        (self.recorded && self.header.is_none()).then_some(
+            "SCARAB_AUDIT_CLIENT_ADDRESS is on and SCARAB_CLIENT_IP_HEADER is not set: the \
+             address of each connection is recorded. Behind an ingress, a gateway or another \
+             proxy that is the proxy's address, the same for everybody",
+        )
     }
 
     fn address(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {

@@ -1078,7 +1078,7 @@ done
 out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
 grep -qE 'SCARAB_AUDIT_CLIENT_ADDRESS|SCARAB_PRIVACY_NOTICE_URL' <<<"$out" && fail "the client address is kept, or a privacy notice shown, by default"
 helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit=null >/dev/null || fail "the values of an older chart, without scarab.audit, do not render"
-out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit.clientAddress=true --set ingress.enabled=true --set scarab.clientIpHeader=X-Real-IP --set 'scarab.trustedProxies={10.42.0.0/16}' --set scarab.privacyNoticeUrl=https://acme.example/privacy)
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set scarab.audit.clientAddress=true --set ingress.enabled=true --set scarab.clientIpHeader=X-Real-IP --set 'scarab.trustedProxies={192.0.2.16/28}' --set scarab.privacyNoticeUrl=https://acme.example/privacy)
 [ "$(pick ConfigMap t-scarab '[.data.SCARAB_AUDIT_CLIENT_ADDRESS, .data.SCARAB_PRIVACY_NOTICE_URL]')" = '["true","https://acme.example/privacy"]' ] || fail "scarab.audit.clientAddress or scarab.privacyNoticeUrl does not reach the server"
 refuses "the ingress's address recorded for every client" "Set scarab.clientIpHeader" --set scarab.audit.clientAddress=true --set ingress.enabled=true
 refuses "scarab.audit.clientAddress=full" "it takes true or false" --set scarab.audit.clientAddress=full
