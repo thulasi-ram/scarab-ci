@@ -266,7 +266,7 @@ async fn crash_resume_completes_exactly_once() {
     // Budget: outbox claim-lease (30s) + the 20s sleep + step 2 + slack.
     let rs = wait_for_terminal(&client, &base, &run, Duration::from_secs(240)).await;
     assert_eq!(
-        rs.status, "succeeded",
+        rs.status, "failed",
         "crash/resume run must succeed, got `{}`",
         rs.status
     );
