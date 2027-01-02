@@ -122,8 +122,7 @@ impl InMemoryState {
         // claimed messages and lapsed re-claims alternate, each in id order,
         // and a class with fewer rows leaves its slots to the other.
         let eligible = |e: &crate::db::OutboxEntry| {
-            !e.dispatched
-                && !e.dead_lettered
+            e.pending()
                 && e.claimed_until.is_none_or(|until| now >= until)
                 && kind.is_none_or(|k| e.msg.kind == k)
         };
@@ -144,7 +143,7 @@ impl InMemoryState {
             }
             let kind_ok = kind.is_none_or(|k| entry.msg.kind == k);
             let claim_free = entry.claimed_until.is_none_or(|until| now >= until);
-            if !entry.dispatched && !entry.dead_lettered && claim_free && kind_ok {
+            if entry.pending() && claim_free && kind_ok {
                 entry.claimed_until =
                     Some(now + std::time::Duration::from_millis(visibility_ms.max(0) as u64));
                 entry.claimed_by = Some(owner.to_string());
@@ -165,7 +164,7 @@ impl InMemoryState {
         let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) else {
             return Ok(false);
         };
-        if e.dispatched || e.dead_lettered || e.claimed_by.as_deref() != Some(owner) {
+        if !e.pending() || e.claimed_by.as_deref() != Some(owner) {
             return Ok(false);
         }
         e.claimed_until = Some(
@@ -179,8 +178,7 @@ impl InMemoryState {
         let now = std::time::Instant::now();
         let mut changed = 0;
         for e in self.outbox.iter_mut() {
-            if !e.dispatched
-                && !e.dead_lettered
+            if e.pending()
                 && e.msg.kind == kind
                 && e.claimed_by.as_deref() == Some(owner)
                 && e.delivery_attempts == 0
@@ -205,7 +203,7 @@ impl InMemoryState {
         Ok(self
             .outbox
             .iter()
-            .any(|e| e.msg.idempotency_key == idempotency_key && !e.dispatched && !e.dead_lettered))
+            .any(|e| e.msg.idempotency_key == idempotency_key && e.pending()))
     }
 
     fn record_outbox_failure(&mut self, id: OutboxId) -> Result<u32, DbError> {
@@ -240,11 +238,17 @@ impl InMemoryState {
     }
 
     fn outbox_depth(&self) -> Result<u64, DbError> {
-        Ok(self
-            .outbox
-            .iter()
-            .filter(|e| !e.dispatched && !e.dead_lettered)
-            .count() as u64)
+        Ok(self.outbox.iter().filter(|e| e.pending()).count() as u64)
+    }
+
+    /// When the oldest pending message of one of `kinds` was written. The
+    /// outbox is in id order.
+    fn oldest_pending_outbox(&self, kinds: &[&str]) -> Option<Timestamp> {
+        let of = |kind: &&str| {
+            let mut pending = self.outbox.iter().filter(|e| e.pending());
+            pending.find(|e| e.msg.kind == **kind).map(|e| e.msg.at)
+        };
+        kinds.iter().filter_map(of).min_by_key(|at| at.0)
     }
 }
 
@@ -343,14 +347,6 @@ impl JournalStore for InMemoryDb {
     }
 
     async fn oldest_pending_outbox(&self, kinds: &[&str]) -> Result<Option<Timestamp>, DbError> {
-        let state = self.state();
-        // The outbox is in id order.
-        let first = |kind: &&str| {
-            let pending = |e: &&crate::db::OutboxEntry| {
-                e.msg.kind == **kind && !e.dispatched && !e.dead_lettered
-            };
-            state.outbox.iter().find(pending).map(|e| e.msg.at)
-        };
-        Ok(kinds.iter().filter_map(first).min_by_key(|at| at.0))
+        Ok(self.state().oldest_pending_outbox(kinds))
     }
 }
