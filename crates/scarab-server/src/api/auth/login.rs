@@ -276,7 +276,7 @@ pub(crate) async fn oauth_login_redirect(
 /// `GET /v1/auth/callback?code&state` (ADR-0049): finish the browser OAuth
 /// flow — verify the `state` echo against the cookie, exchange the code for a
 /// [`Principal`], mint the PG session + CSRF token, and land on `/`.
-#[utoipa::path(get, path = "/v1/auth/callback", summary = "Finish the browser OAuth flow", responses((status = 302, description = "session + CSRF cookies set; redirect to the login's `next`, else /. A person whose access was removed gets no session and is sent to `/?sign_in=access_removed`"), (status = 401, description = "state mismatch or bad code")))]
+#[utoipa::path(get, path = "/v1/auth/callback", params(("code" = Option<String>, Query, description = "what the login provider gave"), ("state" = Option<String>, Query, description = "what the login was started with")), summary = "Finish the browser OAuth flow", responses((status = 302, description = "session + CSRF cookies set; redirect to the login's `next`, else /. A person whose access was removed gets no session and is sent to `/?sign_in=access_removed`"), (status = 401, description = "state mismatch or bad code"), (status = 404, description = "login not configured")))]
 pub(crate) async fn oauth_callback(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -446,7 +446,7 @@ pub(crate) async fn sign_in_page(State(st): State<AppState>) -> Json<SignInPageD
 /// `POST /v1/auth/logout` (ADR-0049): revoke the presented session server-side
 /// and expire the browser cookies. Exempt from the CSRF guard by design — the
 /// worst a forged logout achieves is logging the victim out.
-#[utoipa::path(post, path = "/v1/auth/logout", summary = "Revoke the session", responses((status = 204, description = "session revoked; cookies expired")))]
+#[utoipa::path(post, path = "/v1/auth/logout", summary = "Revoke the session", responses((status = 204, description = "session revoked; cookies expired"), (status = 404, description = "login not configured")))]
 pub(crate) async fn logout(
     State(st): State<AppState>,
     headers: HeaderMap,

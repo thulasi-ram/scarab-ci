@@ -91,7 +91,7 @@ pub(crate) async fn about(
 /// cannot distinguish after the fact. 404 while it has a port of its own: a
 /// route that stays registered, since the web UI answers 200 for a path with
 /// none.
-#[utoipa::path(get, path = "/metrics", summary = "Prometheus gauges", responses((status = 200, description = "Prometheus text exposition")))]
+#[utoipa::path(get, path = "/metrics", summary = "Prometheus gauges", responses((status = 200, description = "Prometheus text exposition"), (status = 404, description = "the metrics have a port of their own")))]
 pub(crate) async fn metrics(State(st): State<AppState>) -> Result<Response, ApiError> {
     if st.metrics_elsewhere {
         return Err(ApiError::NotFound);

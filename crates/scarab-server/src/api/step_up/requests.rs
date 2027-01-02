@@ -101,7 +101,6 @@ pub struct StepUpRequestResultDto {
     pub result_status: Option<i32>,
     /// The operation's response body (JSON, or a string), returned once
     /// and never stored — a minted token's plaintext shows only here.
-    #[schema(value_type = Object)]
     pub result_body: serde_json::Value,
 }
 

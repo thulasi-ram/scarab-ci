@@ -410,7 +410,6 @@ pub(crate) fn content_disposition(filename: &str) -> String {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StepResultDto {
     pub name: String,
-    #[schema(value_type = Object)]
     pub value: serde_json::Value,
     pub type_name: String,
 }

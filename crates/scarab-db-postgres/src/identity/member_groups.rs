@@ -326,6 +326,18 @@ impl MemberGroupStore for PostgresDb {
         if after > MAX_GROUP_MEMBERS as i64 {
             return Err(MemberGroupError::TooManyMembers);
         }
+        // With no login the server has no list of people to look in first.
+        let unknown: Option<String> = sqlx::query_scalar(
+            "SELECT p FROM unnest($1::text[]) p
+              WHERE NOT EXISTS (SELECT 1 FROM principals WHERE id = p) LIMIT 1",
+        )
+        .bind(principals)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        if let Some(unknown) = unknown {
+            return Err(MemberGroupError::UnknownPerson(unknown));
+        }
         sqlx::query(
             "INSERT INTO org_group_members (group_id, principal_id, added_by, added_at)
              SELECT $1, p, $3, $4 FROM (SELECT DISTINCT unnest($2::text[]) AS p) people

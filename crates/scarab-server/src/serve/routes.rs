@@ -80,6 +80,7 @@ impl Routes {
             op,
             body_check: None,
             query_check: None,
+            raw_body: false,
         });
         self.last = Some(self.table.len() - 1);
         self
@@ -102,6 +103,14 @@ impl Routes {
     fn strict_query<Q: serde::de::DeserializeOwned>(mut self) -> Self {
         if let Some(i) = self.last {
             self.table[i].query_check = Some(check_query::<Q>);
+        }
+        self
+    }
+
+    /// The route just added takes a body as it is ([`RouteEntry::raw_body`]).
+    fn raw_body(mut self) -> Self {
+        if let Some(i) = self.last {
+            self.table[i].raw_body = true;
         }
         self
     }
@@ -863,6 +872,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::STEP_RESULTS,
             ingest_step_results,
         )
+        .raw_body()
         .get(
             "/v1/runs/{id}/steps/{step}/consumed",
             &ops::RUN_READ,
@@ -952,6 +962,8 @@ fn route_list(routes: Routes) -> Routes {
             &ops::SECRET_MATCH,
             crate::api::secrets::secret_match::org_secret_match,
         )
+        // It compares the text and stores none of it.
+        .raw_body()
         .put(
             "/v1/orgs/{org}/environments/{env}",
             &ops::ENVIRONMENT_PUT,
@@ -1270,6 +1282,7 @@ fn route_list(routes: Routes) -> Routes {
             crate::api::plugin::endpoint::plugin_endpoint,
             crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
         )
+        .raw_body()
         // ADR-0102: the same endpoint at the address an org admin gave it.
         .post_limited(
             "/v1/plugins/{org}/{label}",
@@ -1277,6 +1290,7 @@ fn route_list(routes: Routes) -> Routes {
             crate::api::plugin::endpoint::addressed_plugin_endpoint,
             crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
         )
+        .raw_body()
         .get(
             "/v1/orgs/{org}/plugin-addresses",
             &ops::SETTINGS_READ,
@@ -1541,14 +1555,18 @@ fn route_list(routes: Routes) -> Routes {
         // it authorized the caller: a plain `post`, since `DefaultBodyLimit`
         // does not apply to a raw `Body`.
         .post("/v1/repos/{org}/{repo}/uploads", &ops::REPO_UPLOAD, upload)
+        .raw_body()
         .strict_query::<UploadQuery>()
         .post("/webhooks/github", &ops::WEBHOOK_GITHUB, github_webhook)
+        .raw_body()
         .post("/webhooks/forgejo", &ops::WEBHOOK_FORGEJO, forgejo_webhook)
+        .raw_body()
         .post(
             "/webhooks/forgejo/{connection}",
             &ops::WEBHOOK_FORGEJO_CONNECTION,
             forgejo_connection_webhook,
         )
+        .raw_body()
 }
 
 // The strict bodies of crown jewels whose handlers refuse nothing more

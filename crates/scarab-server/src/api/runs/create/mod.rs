@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
 
-use crate::api::runs::results::refuse_nul_reason;
 use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::logged_words;
@@ -148,7 +147,7 @@ pub struct StepDto {
     /// this step's Pod, reachable at `localhost:<port>`, with an optional
     /// readiness probe gating the step's main container start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schema(value_type = Object)]
+    #[schema(value_type = Vec<Object>)]
     pub services: Vec<scarab_pipeline::ServiceSpec>,
     /// Shared-service opt-in: names of pipeline-level shared services
     /// this step reaches over the network (DNS `<name>:<port>` + readiness gate).
@@ -364,7 +363,6 @@ pub(crate) async fn create_run(
     // §6). Global roles only: an inline Run names no org or Project.
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, None).await?;
     // No `run.create` Policy is consulted (ADR-0075): an inline Run names no org or Project.
-    refuse_nul_reason(req.reason.as_deref())?;
     let scope = KeyScope {
         route: "POST /v1/runs",
         project: None,
@@ -772,7 +770,6 @@ pub(crate) async fn dispatch(
         name: repo.clone(),
     };
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, Some(&scope)).await?;
-    refuse_nul_reason(req.reason.as_deref())?;
     refuse_malformed_sha(req.sha.as_deref())?;
     let scope = KeyScope {
         route: "POST /v1/repos/{org}/{repo}/dispatch",

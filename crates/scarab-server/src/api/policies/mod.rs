@@ -361,8 +361,7 @@ pub const MAX_REASON_BYTES: usize = 2_000;
 /// is compiled again at every Run admission it applies to.
 pub const MAX_POLICIES_PER_SCOPE: usize = 256;
 
-/// A change's `reason`, refused over [`MAX_REASON_BYTES`] or holding a NUL
-/// character, which Postgres cannot store in `text`.
+/// A change's `reason`, refused over [`MAX_REASON_BYTES`].
 fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
     let reason = reason.unwrap_or_default();
     if reason.len() > MAX_REASON_BYTES {
@@ -370,11 +369,6 @@ fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
             "`reason` is at most {MAX_REASON_BYTES} bytes; this one is {}",
             reason.len()
         )));
-    }
-    if reason.contains('\0') {
-        return Err(ApiError::BadRequest(
-            "`reason` may not hold the NUL character (`\\u0000`)".into(),
-        ));
     }
     Ok(reason)
 }

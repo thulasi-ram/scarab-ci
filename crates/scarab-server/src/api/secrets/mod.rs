@@ -606,7 +606,7 @@ pub(crate) async fn delete_environment(
 /// Names + status only, never values — the same `Administer` capability as
 /// listing secrets. This is the read model behind the Project Secrets editor,
 /// which writes through the scoped `/v1/secrets` endpoints.
-#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/secrets/matrix", summary = "The secret coverage matrix - names + status, never values", responses((status = 200, body = SecretMatrix)))]
+#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/secrets/matrix", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "The secret coverage matrix - names + status, never values", responses((status = 200, body = SecretMatrix)))]
 pub(crate) async fn secret_matrix(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -919,6 +919,10 @@ pub(crate) async fn org_secret_matrix(
     put,
     path = "/v1/repos/{org}/{repo}/secrets/matrix/silenced",
     summary = "Mark a coverage cell intentionally unset (advisory)",
+    params(
+        ("org" = String, Path, description = "repo owner"),
+        ("repo" = String, Path, description = "repo name")
+    ),
     request_body = SilenceCellRequest,
     responses(
         (status = 204, description = "marked (idempotent)"),
@@ -957,6 +961,8 @@ pub(crate) async fn silence_secret_cell(
     path = "/v1/repos/{org}/{repo}/secrets/matrix/silenced",
     summary = "Drop an intentionally-unset marker (advisory)",
     params(
+        ("org" = String, Path, description = "repo owner"),
+        ("repo" = String, Path, description = "repo name"),
         ("key" = String, Query, description = "secret key"),
         ("environment" = Option<String>, Query, description = "environment column; omitted = the repo default")
     ),
