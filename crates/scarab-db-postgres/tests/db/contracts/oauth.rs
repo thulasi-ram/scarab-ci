@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{fresh_db, revert_down_to};
+use crate::common::{migrated_db, revert_down_to};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ApiTokenStore, LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost,
@@ -40,7 +40,7 @@ macro_rules! contract_test {
 
             #[tokio::test]
             async fn postgres() {
-                let Some(tdb) = fresh_db().await else {
+                let Some(tdb) = migrated_db().await else {
                     eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                     return;
                 };
@@ -622,7 +622,7 @@ contract_test!(listing, a_principal_s_grants_are_listed_newest_first);
 /// before 0113 cannot tell their audience apart) and drops the four tables.
 #[tokio::test]
 async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

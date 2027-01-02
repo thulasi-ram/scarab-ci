@@ -48,19 +48,7 @@ impl TestPg {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dbname = format!("scarab_wsc_test_{}_{}", std::process::id(), n);
 
-        let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
-            .execute(&admin)
-            .await
-            .expect("drop stale test db");
-        sqlx::query(&format!("CREATE DATABASE {dbname}"))
-            .execute(&admin)
-            .await
-            .expect("create test db");
-        admin.close().await;
-
-        let url = swap_db(&admin_url, &dbname);
-        let pool = PgPool::connect(&url).await.expect("connect test db");
+        let pool = scarab_testkit::postgres::create_migrated(&admin_url, &dbname).await;
         scarab_db_postgres::PostgresDb::with_pool(pool.clone())
             .migrate()
             .await
@@ -113,19 +101,4 @@ impl Drop for TestPg {
             let _ = cleanup.join();
         }
     }
-}
-
-/// Replace the database path in a connection URL, preserving query params.
-fn swap_db(url: &str, dbname: &str) -> String {
-    let (base, query) = match url.split_once('?') {
-        Some((b, q)) => (b, Some(q)),
-        None => (url, None),
-    };
-    let slash = base.rfind('/').expect("url has a path");
-    let mut out = format!("{}/{}", &base[..slash], dbname);
-    if let Some(q) = query {
-        out.push('?');
-        out.push_str(q);
-    }
-    out
 }

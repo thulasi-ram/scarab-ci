@@ -3,7 +3,7 @@
 //! Postgres adapter (a throwaway database per test, skipping cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset — see `common`).
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +26,7 @@ macro_rules! contract_test {
 
             #[tokio::test]
             async fn postgres() {
-                let Some(tdb) = fresh_db().await else {
+                let Some(tdb) = migrated_db().await else {
                     eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                     return;
                 };
@@ -492,7 +492,7 @@ async fn moves(store: &dyn LibraryStore) {
 /// and a forge-credentials trust is still a row there.
 #[tokio::test]
 async fn a_source_without_forge_trust_is_absent_from_the_table_old_servers_read() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1293,7 +1293,7 @@ async fn identity_choices(store: &dyn LibraryStore) {
 /// advisory lock the store takes.
 #[tokio::test]
 async fn a_trust_grant_waits_for_an_install_holding_the_sources_trust_lock() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1352,7 +1352,7 @@ async fn hold_trust_lock(
 /// would be installed unacknowledged.
 #[tokio::test]
 async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1423,7 +1423,7 @@ async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
 /// the version just installed would not have it.
 #[tokio::test]
 async fn an_install_gives_to_the_repository_a_fetch_is_recording() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1463,7 +1463,7 @@ async fn an_install_gives_to_the_repository_a_fetch_is_recording() {
 /// stored with none and the version just given it does not have it.
 #[tokio::test]
 async fn a_grant_given_by_hand_gets_the_id_a_fetch_is_recording() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -1505,7 +1505,7 @@ async fn a_grant_given_by_hand_gets_the_id_a_fetch_is_recording() {
 /// grants the install gave.
 #[tokio::test]
 async fn a_fetch_records_no_id_on_a_version_an_install_in_flight_installs() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

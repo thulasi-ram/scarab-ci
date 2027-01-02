@@ -19,7 +19,7 @@ use scarab_project::{
 use scarab_server::{trigger_run_from_event, AdmissionPorts};
 use scarab_testkit::{FakeClock, FakeForge};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 
 const PIPELINE: &str = "on: { push: {} }\nenvironment: prod\n\
     concurrency: { group: deploy, policy: replace-waiting }\n\
@@ -105,7 +105,7 @@ async fn trigger(pg: &PostgresDb, forge: &FakeForge, clock: &FakeClock) -> RunId
 
 #[tokio::test]
 async fn a_governed_deploy_run_is_replaceable_until_its_environment_refuses() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = PostgresDb::with_pool(tdb.pool.clone());

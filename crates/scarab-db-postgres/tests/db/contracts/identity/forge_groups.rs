@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     FailedRead, ForgeGroup, ForgeGroupMember, ForgeGroupStore, ForgeLogin, IdentityStore,
@@ -54,7 +54,7 @@ async fn in_memory() {
 
 #[tokio::test]
 async fn postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

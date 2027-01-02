@@ -4,7 +4,7 @@
 //! the Postgres adapter (skipping when `SCARAB_TEST_DATABASE_URL` is unset;
 //! CI sets it). A merge is Postgres-only: the in-memory store refuses one.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     IdentityStore, OrgVisit, Placeholder, ProviderIdentity, ORG_VISIT_RETENTION_MS,
@@ -23,7 +23,7 @@ macro_rules! contract_test {
 
             #[tokio::test]
             async fn postgres() {
-                let Some(tdb) = fresh_db().await else {
+                let Some(tdb) = migrated_db().await else {
                     eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                     return;
                 };
@@ -156,7 +156,7 @@ contract_test!(
 #[tokio::test]
 async fn a_merge_moves_the_visits_and_hides_the_merged_principal() {
     use scarab_identity::{FoldedPasskey, LinkOutcome};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

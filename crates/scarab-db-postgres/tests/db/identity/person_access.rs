@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common::{fresh_db, wait_until_blocked, TestDb};
+use crate::common::{migrated_db, wait_until_blocked, TestDb};
 use scarab_db_postgres::{
     AccessChange, AccessEnded, AccessRemoval, EndEveryonesAccess, EveryonesAccessEnded,
     OrgAccessEnded, PostgresDb,
@@ -78,7 +78,7 @@ const EVERYTHING: &str = "
         ('bot', 'viewer', 'ada', 0);";
 
 async fn world() -> Option<(TestDb, Arc<PostgresDb>)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

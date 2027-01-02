@@ -3411,6 +3411,7 @@ name = "scarab-testkit"
 version = "0.37.0"
 dependencies = [
  "async-trait",
+ "scarab-db-postgres",
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",
@@ -3420,6 +3421,7 @@ dependencies = [
  "scarab-secrets",
  "scarab-storage",
  "serde_json",
+ "sqlx",
  "tokio",
  "uuid",
 ]
@@ -3455,6 +3457,7 @@ dependencies = [
  "scarab-server",
  "scarab-storage",
  "scarab-storage-s3",
+ "scarab-testkit",
  "serde",
  "serde_json",
  "sha2 0.10.9",

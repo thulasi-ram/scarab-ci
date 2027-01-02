@@ -25,7 +25,7 @@ use axum::response::{IntoResponse, Response};
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::{fresh_db, migrated_db};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_forge::{ForgeConnectionStore, ForgePort, RepoRef};
 use scarab_server::forge::router::RegistryForge;
@@ -294,7 +294,7 @@ fn installation_request(delivery: &str, id: u64, login: &str, repos: &[&str]) ->
 /// name gets one.
 #[tokio::test]
 async fn an_installation_does_not_join_an_org_that_has_no_connection() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

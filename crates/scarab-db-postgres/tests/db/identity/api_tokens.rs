@@ -6,7 +6,7 @@
 //! org-wide and newest-first, revocation is idempotent-but-honest, and `touch`
 //! is monotonic. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     api_token_hash, ApiToken, ApiTokenStore, KeyedToken, MintKey, Role, Scope, UsedMintKey,
@@ -34,7 +34,7 @@ fn token(id: &str, scope: Scope, created_at: i64) -> ApiToken {
 
 #[tokio::test]
 async fn api_token_lifecycle_put_lookup_list_touch_revoke() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -162,7 +162,7 @@ async fn api_token_lifecycle_put_lookup_list_touch_revoke() {
 /// token by row id — live or not, so the caller can tell "revoked" apart.
 #[tokio::test]
 async fn a_token_is_found_by_its_row_id_revoked_or_not() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -198,7 +198,7 @@ async fn a_token_is_found_by_its_row_id_revoked_or_not() {
 /// back as unlimited), and an unknown kind defaulted to `issued`.
 #[tokio::test]
 async fn a_token_s_kind_and_operation_list_round_trip_and_an_unknown_kind_is_no_token() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -267,7 +267,7 @@ async fn a_token_s_kind_and_operation_list_round_trip_and_an_unknown_kind_is_no_
 /// matches a row under the hash its restrictions do not call for.
 #[tokio::test]
 async fn a_listed_token_is_invisible_to_a_plain_hash_lookup() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -349,7 +349,7 @@ async fn a_listed_token_is_invisible_to_a_plain_hash_lookup() {
 /// replaced value that still authenticates.
 #[tokio::test]
 async fn one_token_holds_a_mint_key_and_only_an_unused_value_is_replaced() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -400,7 +400,7 @@ async fn one_token_holds_a_mint_key_and_only_an_unused_value_is_replaced() {
 /// lookup before it.
 #[tokio::test]
 async fn requests_at_once_with_one_mint_key_write_one_token() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -430,7 +430,7 @@ async fn requests_at_once_with_one_mint_key_write_one_token() {
 /// while its token is there.
 #[tokio::test]
 async fn only_tokens_that_ended_by_the_cutoff_go_and_their_mint_keys_stay_used() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -129,6 +129,17 @@ class PrGateTest(unittest.TestCase):
         later = suite("e2e", {}, conclusion="STARTUP_FAILURE", at="2027-01-02T11:00:00Z")
         self.assert_gate([*REST, e2e(), later], 1, "without starting a job: e2e")
 
+    def test_a_run_a_newer_one_replaced(self):
+        # A PR opened with ci:full starts two runs; the second cancels the first,
+        # whose final job then fails.
+        replaced = e2e("FAILURE", a="CANCELLED", b="CANCELLED", c="CANCELLED")
+        self.assert_gate([*REST, replaced], 1, "not green: e2e/e2e-a")
+        later = "2027-01-02T10:00:09Z"
+        running = suite("e2e", dict.fromkeys(PARTS), status="IN_PROGRESS", at=later)
+        self.assert_gate([*REST, replaced, running], 8, "still running: e2e/e2e-a", labels=["ci:full"])
+        done = suite("e2e", dict.fromkeys((*PARTS, "e2e"), "SUCCESS"), at=later)
+        self.assert_gate([*REST, replaced, done], 0, labels=["ci:full"])
+
     def test_a_whole_run_that_failed(self):
         whole = suite("e2e", {**{j: "SKIPPED" for j in (*PARTS, "e2e")}, "e2e-whole": "FAILURE"})
         for given in ([whole, e2e()], [e2e(), whole]):

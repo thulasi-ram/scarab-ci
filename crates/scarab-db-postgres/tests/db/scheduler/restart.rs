@@ -3,7 +3,7 @@
 //! transitive descendants only — siblings and ancestors keep their single
 //! attempt. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -84,7 +84,7 @@ fn attempts_of(steps: &[scarab_engine::StepRun], id: &str) -> usize {
 /// re-run; A (ancestor) and C (sibling) do not.
 #[tokio::test]
 async fn rerunning_a_middle_step_reruns_only_it_and_descendants() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -188,7 +188,7 @@ async fn rerunning_a_middle_step_reruns_only_it_and_descendants() {
 /// storage half is pinned in `scarab-storage-s3/tests/hashing.rs`.
 #[tokio::test]
 async fn rerun_skips_unchanged_descendant_then_cascades_when_output_changes() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -330,7 +330,7 @@ async fn rerun_skips_unchanged_descendant_then_cascades_when_output_changes() {
 /// skipped. Then the identity changes and D must cascade.
 #[tokio::test]
 async fn a_rerun_whose_root_churns_but_whose_content_does_not_still_skips() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -412,7 +412,7 @@ async fn a_rerun_whose_root_churns_but_whose_content_does_not_still_skips() {
 /// (it consumes only B, which is unchanged).
 #[tokio::test]
 async fn explicit_inputs_scope_rerun_invalidation() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -488,7 +488,7 @@ async fn explicit_inputs_scope_rerun_invalidation() {
 /// Rerunning an unknown step is an error, not a silent no-op.
 #[tokio::test]
 async fn rerunning_unknown_step_errors() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -522,7 +522,7 @@ async fn rerunning_unknown_step_errors() {
 /// (`live` fails, and a green Run is red).
 #[tokio::test]
 async fn a_rerun_makes_an_expired_output_again_only_for_a_step_that_takes_it() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

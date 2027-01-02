@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::Db;
 use scarab_identity::{IdentityStore, ProviderIdentity, RbacStore, Role, Scope};
@@ -74,7 +74,7 @@ fn github(external_id: &str, handle: &str) -> ProviderIdentity {
 
 #[tokio::test]
 async fn grants_and_approvers_must_name_an_existing_principal() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

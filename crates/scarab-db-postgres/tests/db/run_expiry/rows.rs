@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::run_expiry::RUN_TABLES;
 use scarab_db_postgres::PostgresDb;
 
@@ -179,7 +179,7 @@ const NOT_A_RUN: &[(&str, &str)] = &[("org_environments", "replace_waiting_runs"
 /// renamed.
 #[tokio::test]
 async fn every_table_says_how_its_rows_are_tied_to_a_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

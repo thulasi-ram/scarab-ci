@@ -24,7 +24,7 @@
 //!   scheduler policy; the Db-side semantic is the monotonic failure counter
 //!   plus "dead-lettered is never claimed again", which is what is asserted.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
@@ -35,7 +35,7 @@ use scarab_engine::{
 use scarab_testkit::InMemoryDb;
 
 /// Run one contract against both stores: the fake always, postgres when a
-/// test server is configured (the `fresh_db()` skip pattern).
+/// test server is configured (the `migrated_db()` skip pattern).
 macro_rules! contract_test {
     ($name:ident, $contract:ident) => {
         mod $name {
@@ -49,7 +49,7 @@ macro_rules! contract_test {
 
             #[tokio::test]
             async fn postgres() {
-                let Some(tdb) = fresh_db().await else {
+                let Some(tdb) = migrated_db().await else {
                     eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                     return;
                 };
@@ -480,7 +480,7 @@ contract_test!(check_lane, a_step_reads_its_check_lane_from_its_spec);
 /// failure, never an allowed one.
 #[tokio::test]
 async fn a_failure_written_by_an_older_server_is_not_an_allowed_failure() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

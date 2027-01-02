@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{fresh_db, wait_until_blocked};
+use crate::common::{migrated_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
@@ -82,7 +82,7 @@ macro_rules! both {
 
         #[tokio::test]
         async fn $pg() {
-            let Some(tdb) = fresh_db().await else {
+            let Some(tdb) = migrated_db().await else {
                 eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
                 return;
             };
@@ -848,7 +848,7 @@ fn allow_record(id: &str, run: &str) -> scarab_policy::store::DecisionRecord {
 #[tokio::test]
 async fn a_start_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
     use scarab_policy::store::{PolicyStore, PolicyStoreError, RunCreationClaim, RunCreationRow};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -904,7 +904,7 @@ async fn a_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
     use scarab_policy::store::{
         PolicyStore, PolicyStoreError, RunCreationClaim, RunCreationDelivery, RunCreationRow,
     };
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -990,7 +990,7 @@ async fn a_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
 /// exempt from the head rule.
 #[tokio::test]
 async fn two_first_tries_of_one_delivery_give_one_first_try() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

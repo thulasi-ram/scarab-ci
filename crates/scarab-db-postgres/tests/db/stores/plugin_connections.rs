@@ -10,12 +10,12 @@
 //! holds named connections (ADR 0097): `multiple`, the 32 cap and an
 //! upgrade that drops `multiple` are checked under the installation's lock,
 //! which the race tests hold. Every test gets its
-//! own database (`fresh_db`). Skips cleanly when `SCARAB_TEST_DATABASE_URL`
+//! own database (`migrated_db`). Skips cleanly when `SCARAB_TEST_DATABASE_URL`
 //! is unset.
 
 use std::collections::BTreeMap;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, ConnectionSlot,
@@ -25,7 +25,7 @@ use scarab_plugin::{
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };

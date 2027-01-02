@@ -9,6 +9,9 @@
 //! `FakeClock` is functional (virtual time must actually advance). The `Db`
 //! and `Executor` fakes carry the scaffolding a test configures, while the
 //! port method bodies remain stubs for this skeleton.
+//!
+//! The feature `postgres` adds the module `postgres`: real databases for the tests that
+//! want one, and with it `sqlx` and the Postgres adapter.
 
 mod governance;
 pub use governance::{
@@ -38,6 +41,8 @@ mod forge;
 mod identity;
 mod object_store;
 mod pg_cut;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 mod rbac;
 mod secrets;
 

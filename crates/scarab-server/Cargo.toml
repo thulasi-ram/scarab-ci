@@ -114,7 +114,7 @@ proptest = { workspace = true }
 # CREDENTIAL_MAX_AGE without waiting a minute.
 tokio = { workspace = true, features = ["test-util"] }
 # Fakes for the tests.
-scarab-testkit = { workspace = true }
+scarab-testkit = { workspace = true, features = ["postgres"] }
 # The certificate identity test reads the subject of the leaf core signed
 # (ADR-0090), as scarab-cloud-identity's own tests do.
 x509-parser = { workspace = true }

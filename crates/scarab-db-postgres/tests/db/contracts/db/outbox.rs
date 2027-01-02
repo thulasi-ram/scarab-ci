@@ -380,7 +380,7 @@ async fn the_pending_statements_read_the_pending_index() {
         CLAIM_OF_KIND, COUNT_PENDING, OLDEST_PENDING, RUN_HAS_PENDING,
     };
     const INDEX: &str = "outbox_pending_kind_idx";
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

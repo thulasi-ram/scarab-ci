@@ -4,7 +4,7 @@
 //! cases skip without `SCARAB_TEST_DATABASE_URL`; CI sets
 //! `SCARAB_TEST_REQUIRE_PG=1`, which makes a skip fail.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{ForkRunApproval, ForkRunApprovalStore};
 use scarab_testkit::InMemoryForkRunApproval;
@@ -92,7 +92,7 @@ async fn contract(store: &dyn ForkRunApprovalStore, which: &str) {
 async fn the_in_memory_and_postgres_stores_keep_one_contract() {
     contract(&InMemoryForkRunApproval::new(), "in-memory").await;
 
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
@@ -108,7 +108,7 @@ async fn the_in_memory_and_postgres_stores_keep_one_contract() {
 /// migrator refuses to start); a CHECK that lets a name no server reads in.
 #[tokio::test]
 async fn the_0114_revert_runs_twice_and_the_migrator_upgrades_again() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pool = tdb.pool.clone();

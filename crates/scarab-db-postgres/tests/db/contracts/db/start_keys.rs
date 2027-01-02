@@ -134,7 +134,7 @@ async fn left_by_an_older_server_in_memory() {
 
 #[tokio::test]
 async fn left_by_an_older_server_postgres() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

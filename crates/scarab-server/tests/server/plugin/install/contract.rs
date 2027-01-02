@@ -25,7 +25,7 @@ use scarab_plugin::PluginStore;
 use scarab_server::test_support::{manifest_sha256, StaticFetcher};
 use scarab_webauthn::soft::SoftPasskey;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use crate::step_up_harness::*;
 
 /// The plugin pages' request bodies, with what each is built from.
@@ -131,7 +131,9 @@ async fn the_plugin_pages_requests_do_what_the_fixture_says() {
         fetcher.serve(m["source"].as_str().unwrap(), &file);
     }
 
-    let Some(tdb) = fresh_db().await else { return };
+    let Some(tdb) = migrated_db().await else {
+        return;
+    };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     let (plugins, f) = (pg.clone(), fetcher.clone());

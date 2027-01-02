@@ -31,7 +31,7 @@ const SOURCE: &str =
     "github.com/acme/plugins//argocd-multi/manifest.json@1111111111111111111111111111111111111111";
 
 // ---------------------------------------------------------------------------
-// A throwaway Postgres database (as the server tests' `fresh_db`)
+// A throwaway Postgres database (as the server tests' `migrated_db`)
 // ---------------------------------------------------------------------------
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -57,7 +57,7 @@ impl TestDb {
     }
 }
 
-async fn fresh_db() -> Option<TestDb> {
+async fn migrated_db() -> Option<TestDb> {
     let Ok(admin_url) = std::env::var("SCARAB_TEST_DATABASE_URL") else {
         if std::env::var("SCARAB_TEST_REQUIRE_PG").is_ok_and(|v| v == "1") {
             panic!("PG-backed test skipped but SCARAB_TEST_REQUIRE_PG=1");
@@ -69,36 +69,12 @@ async fn fresh_db() -> Option<TestDb> {
     };
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dbname = format!("scarab_cli_test_{}_{}", std::process::id(), n);
-    let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .expect("drop stale test db");
-    sqlx::query(&format!("CREATE DATABASE {dbname}"))
-        .execute(&admin)
-        .await
-        .expect("create test db");
-    admin.close().await;
-    let url = swap_db(&admin_url, &dbname);
-    let pool = PgPool::connect(&url).await.expect("connect test db");
+    let pool = scarab_testkit::postgres::create_migrated(&admin_url, &dbname).await;
     Some(TestDb {
         pool,
         admin_url,
         dbname,
     })
-}
-
-/// `url` with its database name replaced by `db`, query string kept.
-fn swap_db(url: &str, db: &str) -> String {
-    let (base, query) = match url.split_once('?') {
-        Some((b, q)) => (b, Some(q)),
-        None => (url, None),
-    };
-    let head = base.rsplit_once('/').map_or(base, |(h, _)| h);
-    match query {
-        Some(q) => format!("{head}/{db}?{q}"),
-        None => format!("{head}/{db}"),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +253,7 @@ steps:
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_a_server_names_resolved_connections_and_denies_an_unknown_one() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));

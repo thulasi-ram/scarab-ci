@@ -344,7 +344,7 @@ const DASHBOARD: &str = "/v1/orgs/acme/plugins/argocd-prod/links/dashboard";
 
 async fn enforced() -> Option<Enforced> {
     use crate::step_up_harness::*;
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.install(&linked_installation()).await.unwrap();

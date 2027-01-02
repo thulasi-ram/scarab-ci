@@ -5,7 +5,7 @@
 //! admin may delete, after a step-up, and the security log records what
 //! went.
 //!
-//! The Environment store is a *real* Postgres (`fresh_db`; skipped without
+//! The Environment store is a *real* Postgres (`migrated_db`; skipped without
 //! `SCARAB_TEST_DATABASE_URL`). The secret store is the in-memory
 //! `FakeSecrets`.
 
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use serde_json::json;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{Role, Scope};
 use scarab_project::{
@@ -49,7 +49,7 @@ struct Fixture {
 /// a grant for `api`, two secrets of `web` and one of `api` in it; and a
 /// `staging` secret and a Project-wide secret a delete of `prod` must keep.
 async fn fixture() -> Option<Fixture> {
-    let tdb = fresh_db().await?;
+    let tdb = migrated_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.put_org_environment(&OrgEnvironment {

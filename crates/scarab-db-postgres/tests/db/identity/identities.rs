@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{is_principal_id, IdentityStore, Placeholder, ProviderIdentity};
 
@@ -29,7 +29,7 @@ fn ident(external_id: &str, handle: &str) -> ProviderIdentity {
 
 #[tokio::test]
 async fn sign_in_pins_by_external_id_and_never_reuses_an_id() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -106,7 +106,7 @@ async fn sign_in_pins_by_external_id_and_never_reuses_an_id() {
 
 #[tokio::test]
 async fn racing_first_sign_ins_of_one_identity_converge_on_one_principal() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -139,7 +139,7 @@ async fn racing_first_sign_ins_of_one_identity_converge_on_one_principal() {
 /// never touches the contact details a sign-in recorded.
 #[tokio::test]
 async fn pin_mints_unclaimed_and_sign_in_claims_it() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -230,7 +230,7 @@ async fn link_merges_a_claimed_single_identity_principal_with_its_tokens() {
         ApiToken, ApiTokenStore, FoldedPasskey, IdentityError, LinkOutcome, Principal, Scope,
         Session, SessionStore,
     };
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -355,7 +355,7 @@ async fn link_merges_a_claimed_single_identity_principal_with_its_tokens() {
 #[tokio::test]
 async fn a_merge_of_a_principal_with_passkeys_needs_one_of_its_passkeys() {
     use scarab_identity::{FoldedPasskey, LinkOutcome};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -448,7 +448,7 @@ async fn a_merge_of_a_principal_with_passkeys_needs_one_of_its_passkeys() {
 #[tokio::test]
 async fn a_passkey_enrolled_during_a_merge_stops_it() {
     use scarab_identity::{FoldedPasskey, LinkOutcome};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -506,7 +506,7 @@ async fn a_passkey_enrolled_during_a_merge_stops_it() {
 /// a bounded walk, never a hang on the request that typed the subject.
 #[tokio::test]
 async fn resolve_principal_follows_merges_and_refuses_a_merge_cycle() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -554,7 +554,7 @@ async fn resolve_principal_follows_merges_and_refuses_a_merge_cycle() {
 #[tokio::test]
 async fn forge_org_memberships_follow_a_merge() {
     use scarab_identity::{FoldedPasskey, LinkOutcome};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -610,7 +610,7 @@ async fn forge_org_memberships_follow_a_merge() {
 /// listing that ignores the org.
 #[tokio::test]
 async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -695,7 +695,7 @@ async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
 /// a delete without the provider; a listing that mints Principals.
 #[tokio::test]
 async fn an_org_listing_replaces_that_orgs_rows_for_its_provider() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -758,7 +758,7 @@ async fn an_org_listing_replaces_that_orgs_rows_for_its_provider() {
 /// takes the listing's time.
 #[tokio::test]
 async fn an_org_listing_never_moves_seen_at_back() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -808,7 +808,7 @@ async fn a_merge_that_would_leave_an_org_without_an_owner_is_refused() {
         Binding, BindingOrigin, FoldedPasskey, IdentityError, LinkOutcome, RbacStore, Role, Scope,
     };
     use scarab_testkit::SeedRoles;
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -863,7 +863,7 @@ async fn a_merge_that_would_leave_an_org_without_an_owner_is_refused() {
 #[tokio::test]
 async fn a_merge_keeps_the_higher_role_on_all_orgs() {
     use scarab_identity::{AllOrgsRole, FoldedPasskey, LinkOutcome, RbacStore, Role};
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -917,7 +917,7 @@ async fn a_merge_keeps_the_higher_role_on_all_orgs() {
 #[tokio::test]
 async fn linked_accounts_are_one_person_from_any_of_them() {
     use scarab_identity::FoldedPasskey;
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

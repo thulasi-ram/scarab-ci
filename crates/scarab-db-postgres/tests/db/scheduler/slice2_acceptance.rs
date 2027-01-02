@@ -15,7 +15,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -135,7 +135,7 @@ fn attempts_of(steps: &[scarab_engine::StepRun], id: &str) -> usize {
 /// D only, leaving B.
 #[tokio::test]
 async fn diamond_compiles_admits_concurrently_and_rerun_cascades() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -209,7 +209,7 @@ async fn diamond_compiles_admits_concurrently_and_rerun_cascades() {
 /// (fakes) using a real local CAS + Postgres-recorded output snapshots.
 #[tokio::test]
 async fn diamond_workspace_flows_to_d_which_sees_both() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

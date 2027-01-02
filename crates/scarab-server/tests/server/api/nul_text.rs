@@ -26,7 +26,7 @@ use crate::step_up_harness::harness;
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
 async fn pg() -> Option<(crate::common::TestDb, Arc<PostgresDb>)> {
-    let tdb = crate::common::fresh_db().await?;
+    let tdb = crate::common::migrated_db().await?;
     let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     db.migrate().await.unwrap();
     Some((tdb, db))

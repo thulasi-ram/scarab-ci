@@ -21,8 +21,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
 use crate::common::governance::seed_project_overlay;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -154,7 +154,7 @@ async fn create_environment_for_web(app: &axum::Router, name: &str) {
 /// case (git-bug a144fb1).
 #[tokio::test]
 async fn eligibility_patterns_are_trimmed_star_free_and_case_blind() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -217,7 +217,7 @@ async fn eligibility_patterns_are_trimmed_star_free_and_case_blind() {
 /// what governs the Project.
 #[tokio::test]
 async fn environment_management_crud_over_repo_scoped_routes() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -367,7 +367,7 @@ async fn environment_management_crud_over_repo_scoped_routes() {
 /// `EnvironmentProject { acme, web, prod }`.
 #[tokio::test]
 async fn put_environment_stamps_canonical_scope_and_subject_when_body_omits_them() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -441,7 +441,7 @@ async fn put_environment_stamps_canonical_scope_and_subject_when_body_omits_them
 /// enforces) hold it when either layer sets it.
 #[tokio::test]
 async fn require_reason_persists_and_defaults_off_through_the_api() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -590,7 +590,7 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
 
 #[tokio::test]
 async fn deploy_gate_releases_only_when_admitted() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -684,7 +684,7 @@ async fn deploy_gate_releases_only_when_admitted() {
 /// key defined only at one env's scope is `set` there and `unset` elsewhere.
 #[tokio::test]
 async fn secret_matrix_reports_effective_status() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -774,7 +774,7 @@ async fn a_rerun_rechecks_allowed_refs_without_approvers() {
     use scarab_server::{trigger_run_from_event, AdmissionPorts, SecretInjectingExecutor};
     use scarab_testkit::FakeForge;
 
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

@@ -20,6 +20,10 @@ default: rust _vitest
 # name (`-E 'test(~<filter>)'`), or cargo test's name filter without nextest.
 # `SCARAB_NO_FAIL_FAST=1 just test rust` runs every test past a failure, to
 # list all failures at once.
+# Most PG-backed tests get a copy of one migrated database
+# (crates/scarab-testkit/src/postgres.rs). `SCARAB_TEST_NO_TEMPLATE=1 just test
+# rust <filter>` runs the migrations for each test instead, to ask whether a
+# failure comes from the copy.
 # On macOS the suites run under `caffeinate -i`: an idle sleep in the middle of
 # a run froze every Playwright worker for 15 minutes (git-bug 6a94897).
 [doc('The Rust workspace suite (compose Postgres + MinIO); optional nextest filter')]

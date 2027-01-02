@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -125,7 +125,7 @@ async fn summary(db: &dyn Db, run: &RunId) -> RunSummary {
 /// approval, and C takes the slot and waits at its own gate.
 #[tokio::test]
 async fn a_newer_run_replaces_a_run_waiting_for_approval() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -152,7 +152,7 @@ async fn a_newer_run_replaces_a_run_waiting_for_approval() {
 /// replaced while queued, A is not touched, and C waits for A.
 #[tokio::test]
 async fn a_queued_run_is_replaced_and_an_approved_run_is_not() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -190,7 +190,7 @@ async fn a_queued_run_is_replaced_and_an_approved_run_is_not() {
 /// newer Run asks for.
 #[tokio::test]
 async fn an_older_run_that_did_not_opt_in_is_never_replaced() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -255,7 +255,7 @@ async fn an_approval_that_commits_first_wins() {
 /// gate: A is approved, so past its commit point, and C waits for it.
 #[tokio::test]
 async fn an_approval_met_under_a_wait_timer_protects_the_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -295,7 +295,7 @@ async fn an_approval_met_under_a_wait_timer_protects_the_run() {
 /// C, still queued behind H, does not cancel it again.
 #[tokio::test]
 async fn a_rerun_of_a_replaced_run_is_not_replaced_again() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -333,7 +333,7 @@ async fn a_rerun_of_a_replaced_run_is_not_replaced_again() {
 /// after one that arrived after it, and still counts as the older.
 #[tokio::test]
 async fn the_run_that_arrived_later_is_the_newer() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
@@ -356,7 +356,7 @@ async fn the_run_that_arrived_later_is_the_newer() {
 /// request's CI pipeline naming the deploy group replaces nothing of it.
 #[tokio::test]
 async fn a_ci_run_never_replaces_a_deploy_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };

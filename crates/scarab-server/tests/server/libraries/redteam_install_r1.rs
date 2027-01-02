@@ -1068,7 +1068,7 @@ async fn yank_refuses_a_debug_pod_of_a_yanked_library_step() {
 /// `replaces` exists to stop.
 #[tokio::test]
 async fn race_a_second_first_install_does_not_overwrite_the_first() {
-    let Some(tdb) = crate::common::fresh_db().await else {
+    let Some(tdb) = crate::common::migrated_db().await else {
         return;
     };
     let pg = Arc::new(scarab_db_postgres::PostgresDb::with_pool(tdb.pool.clone()));

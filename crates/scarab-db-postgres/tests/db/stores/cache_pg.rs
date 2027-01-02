@@ -4,7 +4,7 @@
 //! the Run's cache scope columns. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{AttemptId, CacheScope, RunId, StepId, Timestamp};
@@ -14,7 +14,9 @@ use scarab_engine::{AttemptId, CacheScope, RunId, StepId, Timestamp};
 /// per (project, key, dir), latest root and saved_at win).
 #[tokio::test]
 async fn cache_rows_are_project_scoped_and_upserts_refresh_in_place() {
-    let Some(db) = fresh_db().await else { return };
+    let Some(db) = migrated_db().await else {
+        return;
+    };
     let pg = PostgresDb::with_pool(db.pool.clone());
     pg.migrate().await.expect("migrate");
 
@@ -93,7 +95,9 @@ async fn cache_rows_are_project_scoped_and_upserts_refresh_in_place() {
 /// (its Cache is off) or does not exist.
 #[tokio::test]
 async fn the_cache_scope_round_trips_through_the_run_row() {
-    let Some(db) = fresh_db().await else { return };
+    let Some(db) = migrated_db().await else {
+        return;
+    };
     let pg = PostgresDb::with_pool(db.pool.clone());
     pg.migrate().await.expect("migrate");
 

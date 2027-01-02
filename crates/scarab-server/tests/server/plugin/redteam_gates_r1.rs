@@ -15,7 +15,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use crate::common::fresh_db;
+use crate::common::migrated_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -229,7 +229,7 @@ async fn world(
     libs: Option<Arc<InMemoryLibraries>>,
     with_result: bool,
 ) -> Option<World> {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return None;
     };
@@ -1047,7 +1047,7 @@ async fn control_characters_are_stored_as_data_and_the_64kib_cap_counts_bytes() 
 /// that name in another org is not a target.
 #[tokio::test]
 async fn a_plugin_target_resolves_only_in_the_run_s_org() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
@@ -1113,7 +1113,7 @@ fn a_manifest_capability_is_spelled_one_way_and_approve_gates_is_refused() {
 /// no Run, and no half-written one.
 #[tokio::test]
 async fn a_gate_output_in_the_concurrency_group_admits_no_run() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
@@ -1154,7 +1154,7 @@ steps:
 /// input a push does not carry) fails closed before anything is written.
 #[tokio::test]
 async fn an_unresolvable_concurrency_group_leaves_no_run_behind() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
