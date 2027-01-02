@@ -2344,6 +2344,10 @@ machine, see <a href="/scarab-ci/beta/get-started/local-development/">Local Deve
 <td>Whether the server makes that report: <code dir="auto">report</code> (default) or <code dir="auto">off</code> (chart <code dir="auto">retention.runExpiry</code>). The server refuses to start on any other word, <code dir="auto">on</code> too: this version cannot delete Runs.</td>
 </tr>
 <tr>
+<td><code dir="auto">SCARAB_RUN_FILE_DELETION</code></td>
+<td>Whether an admin of an org can delete one Run’s files before their periods are over: <code dir="auto">on</code> (default) or <code dir="auto">off</code> (chart <code dir="auto">retention.runFileDeletion</code>). The server refuses to start on any other word. See <a href="/scarab-ci/beta/get-started/deploy-helm/#delete-one-runs-files-early">Delete one Run’s files early</a>.</td>
+</tr>
+<tr>
 <td><code dir="auto">SCARAB_EVENTS_WEBHOOK_URL</code></td>
 <td>The address the server sends events to (chart <code dir="auto">events.webhook.url</code>): <code dir="auto">https</code>, or <code dir="auto">http</code> for a Service in the cluster. Unset sends none. See <a href="/scarab-ci/beta/usage/sending-events/">Sending events</a>.</td>
 </tr>

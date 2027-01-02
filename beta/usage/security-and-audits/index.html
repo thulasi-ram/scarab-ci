@@ -1859,6 +1859,10 @@ a valid credential is only counted, and reading settings, Runs or their results 
 <td>for good</td>
 </tr>
 <tr>
+<td>Who deleted a Run’s files early, and why</td>
+<td>for good</td>
+</tr>
+<tr>
 <td>People: name, handle, linked accounts. A handle can be an email address</td>
 <td>for good</td>
 </tr>
@@ -1946,7 +1950,8 @@ keeps its step outputs and typed secrets for as long as it is pinned.</p>
 <li>It holds no SOC 2 report and no ISO 27001 certificate, and we have published no penetration test. Every release before 1.0.0 is a beta.</li>
 <li>It makes no backups. <a href="/scarab-ci/beta/get-started/backup-and-restore/">Backup and restore</a> says what to back up, and how to restore it. We test a dump, a copy of the
 bucket and the checks after a restore, and not the steps with an Ingress or a passkey.  We have not tested it with the backup tools of a cloud.</li>
-<li>It does not delete the files of one Run early, or a Run at all. If a Step printed a password, replace the password.</li>
+<li>It does not delete a Run. An admin can <a href="/scarab-ci/beta/get-started/deploy-helm/#delete-one-runs-files-early">delete one Run’s files early</a>; if a Step
+printed a password, replace the password first.</li>
 <li>It cannot erase one person’s data.</li>
 <li>It records who opened a debug shell in a Step’s Pod, and not what they typed.</li>
 <li>It does not see what people do with <code dir="auto">kubectl</code>, <code dir="auto">psql</code> or in the bucket.</li>
