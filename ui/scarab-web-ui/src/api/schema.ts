@@ -3572,8 +3572,12 @@ export interface paths {
         put?: never;
         /**
          * Delete a run's files before their retention ends
-         * @description Stored outputs, uploaded files and secret inputs are deleted when their own retention
-         *     ends, and not before: a request that names `outputs` is refused.
+         * @description With `outputs` go the stored outputs of the steps, the files uploaded for the run and
+         *     the secrets typed for it. An output that another run needs any file of is kept whole,
+         *     and nobody can read it in this run; it goes when that run no longer needs it. The
+         *     other outputs go 2 to 3 days after the run ended. What stays: results and parameters,
+         *     backups and old versions of the bucket, a download that has begun, and what other runs
+         *     made of the files.
          *
          *     Admin of the run's org, in a browser, each time with a passkey.
          */
@@ -6547,6 +6551,20 @@ export interface components {
         /** @description A request to delete files of a run. */
         FileDeletionDto: {
             /**
+             * @description Somebody had approved a gate of the run: what was deleted can be what they
+             *     approved.
+             */
+            approved_gate: boolean;
+            /**
+             * @description The attempts whose files are deleted, by step. Until it is finished that is every
+             *     attempt of the run.
+             */
+            attempts: {
+                [key: string]: string[];
+            };
+            /** @description The run was marked as one that deploys. */
+            deploy_run: boolean;
+            /**
              * Format: int64
              * @description When every kind was deleted (unix ms). Until then the run cannot be rerun,
              *     retried or pinned.
@@ -6554,6 +6572,17 @@ export interface components {
             finished_at?: number | null;
             id: string;
             kinds: components["schemas"]["FileDeletionKindDto"][];
+            /**
+             * Format: int64
+             * @description Logs of shared services are deleted up to this version of the run.
+             */
+            last_version?: number | null;
+            /**
+             * Format: int64
+             * @description Artifacts that a server stored after the deletion was finished. A look an hour
+             *     later found and deleted them.
+             */
+            late_artifacts: number;
             reason: string;
             /**
              * Format: int64
@@ -6561,6 +6590,13 @@ export interface components {
              */
             requested_at: number;
             requested_by: components["schemas"]["PersonDto"];
+            /**
+             * Format: int64
+             * @description When (unix ms).
+             */
+            run_ended_at: number;
+            /** @description How the run had ended when its files were deleted. */
+            run_status: string;
         };
         /** @description How far the deletion of one kind of file is. */
         FileDeletionKindDto: {
@@ -6574,13 +6610,22 @@ export interface components {
              * @description Unix ms.
              */
             finished_at?: number | null;
+            /**
+             * Format: int64
+             * @description How many of the stored outputs, or of the uploaded files, are kept because
+             *     another run needs them.
+             */
+            kept: number;
             /** @description `logs` | `artifacts` | `outputs` | `uploaded_files` | `secret_inputs`. */
             kind: string;
-            /** @description Says what a `waiting` kind waits for. */
+            /** @description Up to 5 runs that need them, those that the caller may read. */
+            needed_by: components["schemas"]["NeedingRunDto"][];
+            /** @description Says what an unfinished kind waits for. */
             note?: string | null;
             /**
              * Format: int64
-             * @description Objects removed from the bucket until now.
+             * @description Objects of this kind that were found in the bucket, each counted once; of
+             *     secret inputs, the values. All of them are deleted when the kind is `finished`.
              */
             objects: number;
             /**
@@ -6592,10 +6637,27 @@ export interface components {
         };
         /** @description What deleting a run's files would leave, and what stands against it. */
         FileDeletionPreviewDto: {
+            /** @description Somebody approved a gate of the run. */
+            approved_gate: boolean;
+            /**
+             * Format: int64
+             * @description How many caches this run was the last to save. They go with the outputs.
+             */
+            caches: number;
+            /** @description The run is marked as one that deploys. */
+            deploy_run: boolean;
             /** @description Up to 5 of those runs. */
             needed_by: components["schemas"]["NeedingRunDto"][];
             /** @description There are, or may be, more of them than `needed_by` names. */
             needed_by_more: boolean;
+            /**
+             * Format: int64
+             * @description About when a deletion of the outputs would be finished (unix ms). Until then
+             *     the run cannot be rerun, retried or pinned. It can take longer when
+             *     `needed_by_more`. Absent when a run that needs one has not ended or is pinned:
+             *     nobody can tell then.
+             */
+            outputs_finished_about?: number | null;
             /**
              * Format: int64
              * @description How many stored outputs another run needs. Each stays whole. Absent when it
@@ -6606,6 +6668,14 @@ export interface components {
             outputs_refused?: string | null;
             /** @description Why the files cannot be deleted now, if they cannot. */
             refused?: string | null;
+            /** @description How the run ended. */
+            run_status: string;
+            /**
+             * Format: int64
+             * @description How many of the files uploaded for the run another run needs. Absent when it
+             *     cannot be told now.
+             */
+            uploaded_files_needed?: number | null;
         };
         /** @description Which files of a Run to delete, and why. */
         FileDeletionRequest: {
@@ -6618,7 +6688,9 @@ export interface components {
             logs?: boolean;
             /**
              * @description The stored outputs of its steps, with the files uploaded for the run and the
-             *     secrets typed for it. Refused: this server cannot delete them early.
+             *     secrets typed for it. An output that another run needs any file of is kept
+             *     whole until that run no longer does. The caches that this run was the last to
+             *     save go too: the next run that wants one starts without it.
              */
             outputs?: boolean;
             /**
@@ -8174,6 +8246,7 @@ export interface components {
              * @description Its number in its repository.
              */
             number?: number | null;
+            repository: string;
         };
         /**
          * @description The authorization request's parameters, as the consent page passes them
@@ -25898,7 +25971,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted */
+            /** @description the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for on a server that deletes none (`SCARAB_DEPOT_EXPIRY`). Nothing was deleted */
             409: {
                 headers: {
                     [name: string]: unknown;

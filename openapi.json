@@ -24218,7 +24218,7 @@
           "Runs"
         ],
         "summary": "Delete a run's files before their retention ends",
-        "description": "Stored outputs, uploaded files and secret inputs are deleted when their own retention\nends, and not before: a request that names `outputs` is refused.\n\nAdmin of the run's org, in a browser, each time with a passkey.",
+        "description": "With `outputs` go the stored outputs of the steps, the files uploaded for the run and\nthe secrets typed for it. An output that another run needs any file of is kept whole,\nand nobody can read it in this run; it goes when that run no longer needs it. The\nother outputs go 2 to 3 days after the run ended. What stays: results and parameters,\nbackups and old versions of the bucket, a download that has begun, and what other runs\nmade of the files.\n\nAdmin of the run's org, in a browser, each time with a passkey.",
         "operationId": "delete_run_files",
         "parameters": [
           {
@@ -24315,7 +24315,7 @@
             }
           },
           "409": {
-            "description": "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted",
+            "description": "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for on a server that deletes none (`SCARAB_DEPOT_EXPIRY`). Nothing was deleted",
             "content": {
               "text/plain": {
                 "schema": {
@@ -32244,9 +32244,37 @@
           "requested_by",
           "requested_at",
           "reason",
+          "run_status",
+          "run_ended_at",
+          "approved_gate",
+          "deploy_run",
+          "late_artifacts",
+          "attempts",
           "kinds"
         ],
         "properties": {
+          "approved_gate": {
+            "type": "boolean",
+            "description": "Somebody had approved a gate of the run: what was deleted can be what they\napproved."
+          },
+          "attempts": {
+            "type": "object",
+            "description": "The attempts whose files are deleted, by step. Until it is finished that is every\nattempt of the run.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "deploy_run": {
+            "type": "boolean",
+            "description": "The run was marked as one that deploys."
+          },
           "finished_at": {
             "type": [
               "integer",
@@ -32264,6 +32292,20 @@
               "$ref": "#/components/schemas/FileDeletionKindDto"
             }
           },
+          "last_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Logs of shared services are deleted up to this version of the run."
+          },
+          "late_artifacts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Artifacts that a server stored after the deletion was finished. A look an hour\nlater found and deleted them.",
+            "minimum": 0
+          },
           "reason": {
             "type": "string"
           },
@@ -32274,6 +32316,15 @@
           },
           "requested_by": {
             "$ref": "#/components/schemas/PersonDto"
+          },
+          "run_ended_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When (unix ms)."
+          },
+          "run_status": {
+            "type": "string",
+            "description": "How the run had ended when its files were deleted."
           }
         }
       },
@@ -32284,7 +32335,9 @@
           "kind",
           "state",
           "objects",
-          "bytes"
+          "bytes",
+          "kept",
+          "needed_by"
         ],
         "properties": {
           "bytes": {
@@ -32301,21 +32354,34 @@
             "format": "int64",
             "description": "Unix ms."
           },
+          "kept": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of the stored outputs, or of the uploaded files, are kept because\nanother run needs them.",
+            "minimum": 0
+          },
           "kind": {
             "type": "string",
             "description": "`logs` | `artifacts` | `outputs` | `uploaded_files` | `secret_inputs`."
+          },
+          "needed_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedingRunDto"
+            },
+            "description": "Up to 5 runs that need them, those that the caller may read."
           },
           "note": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Says what a `waiting` kind waits for."
+            "description": "Says what an unfinished kind waits for."
           },
           "objects": {
             "type": "integer",
             "format": "int64",
-            "description": "Objects removed from the bucket until now.",
+            "description": "Objects of this kind that were found in the bucket, each counted once; of\nsecret inputs, the values. All of them are deleted when the kind is `finished`.",
             "minimum": 0
           },
           "state": {
@@ -32329,9 +32395,27 @@
         "description": "What deleting a run's files would leave, and what stands against it.",
         "required": [
           "needed_by",
-          "needed_by_more"
+          "needed_by_more",
+          "caches",
+          "run_status",
+          "approved_gate",
+          "deploy_run"
         ],
         "properties": {
+          "approved_gate": {
+            "type": "boolean",
+            "description": "Somebody approved a gate of the run."
+          },
+          "caches": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many caches this run was the last to save. They go with the outputs.",
+            "minimum": 0
+          },
+          "deploy_run": {
+            "type": "boolean",
+            "description": "The run is marked as one that deploys."
+          },
           "needed_by": {
             "type": "array",
             "items": {
@@ -32342,6 +32426,14 @@
           "needed_by_more": {
             "type": "boolean",
             "description": "There are, or may be, more of them than `needed_by` names."
+          },
+          "outputs_finished_about": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "About when a deletion of the outputs would be finished (unix ms). Until then\nthe run cannot be rerun, retried or pinned. It can take longer when\n`needed_by_more`. Absent when a run that needs one has not ended or is pinned:\nnobody can tell then."
           },
           "outputs_needed": {
             "type": [
@@ -32365,6 +32457,19 @@
               "null"
             ],
             "description": "Why the files cannot be deleted now, if they cannot."
+          },
+          "run_status": {
+            "type": "string",
+            "description": "How the run ended."
+          },
+          "uploaded_files_needed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many of the files uploaded for the run another run needs. Absent when it\ncannot be told now.",
+            "minimum": 0
           }
         }
       },
@@ -32385,7 +32490,7 @@
           },
           "outputs": {
             "type": "boolean",
-            "description": "The stored outputs of its steps, with the files uploaded for the run and the\nsecrets typed for it. Refused: this server cannot delete them early."
+            "description": "The stored outputs of its steps, with the files uploaded for the run and the\nsecrets typed for it. An output that another run needs any file of is kept\nwhole until that run no longer does. The caches that this run was the last to\nsave go too: the next run that wants one starts without it."
           },
           "reason": {
             "type": "string",
@@ -35286,7 +35391,8 @@
         "type": "object",
         "description": "A run that needs a stored output.",
         "required": [
-          "id"
+          "id",
+          "repository"
         ],
         "properties": {
           "id": {
@@ -35299,6 +35405,9 @@
             ],
             "format": "int64",
             "description": "Its number in its repository."
+          },
+          "repository": {
+            "type": "string"
           }
         }
       },

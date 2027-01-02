@@ -378,7 +378,7 @@ const DRAIN_RECORD_VERSION: u32 = 1;
 /// control plane long ago classified (its 5-minute drain clock is three orders
 /// of magnitude shorter). Sweeping a ledger only *re-restricts* reads — the
 /// safe direction.
-const FENCE_RESIDUE_TTL_SECS: i64 =
+pub(crate) const FENCE_RESIDUE_TTL_SECS: i64 =
     workspace_token::WORKSPACE_TOKEN_MAX_TTL_SECS + workspace_token::WORKSPACE_TOKEN_GRACE_SECS;
 
 /// How often the pack reclaimer runs (git-bug ad79c90) — the stale-staging
@@ -391,7 +391,7 @@ const FENCE_RESIDUE_TTL_SECS: i64 =
 /// after `pack_copies_of` answered, plus the client's whole in-process retry
 /// (`scarab-wsfetch.rs`, capped at 10 s), all bounded by the control plane's
 /// 5-minute drain clock.
-const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
+pub(crate) const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
 
 /// How old a fence's LAST sign of life must be before its staged
 /// (`NOT committed`) pack rows are reclaimed: **2 x [`FENCE_RESIDUE_TTL_SECS`]**
@@ -415,7 +415,7 @@ const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
 /// forbids. That is why this bound stays a constant derived from the
 /// credential's TTL and is NEVER fed from per-step timeout config — a
 /// config-fed bound would turn a tuning mistake into a correctness lever.
-const PACK_RECLAIM_STALE_SECS: i64 = 2 * FENCE_RESIDUE_TTL_SECS;
+pub(crate) const PACK_RECLAIM_STALE_SECS: i64 = 2 * FENCE_RESIDUE_TTL_SECS;
 
 /// The advisory-lock key serialising the pack reclaimer across replicas —
 /// and, since git-bug 6499fb1, the control plane's committed-fence expiry

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scarab_engine::ports::RetentionPeriods;
 use scarab_engine::{FileDeletionProgress, FileDeletionState, RunFileDeletion, RunFileKind};
 use scarab_identity::{ChangeRecord, IdentityError, SecurityEvent};
 
@@ -53,27 +54,81 @@ pub struct FileDeletionBegun {
     pub settled: bool,
 }
 
-/// What a pass removed of one kind.
+/// An object that a listing of the bucket found.
 #[derive(Debug, Clone, Copy)]
-pub struct Removed<'a> {
-    pub objects: u64,
+pub struct Found<'a> {
+    pub key: &'a str,
     pub bytes: u64,
-    /// The digest over the one before and what this pass removed. `None`: it
-    /// removed nothing.
-    pub digest: Option<&'a [u8]>,
+}
+
+/// What the record keeps of a Run whose files are deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeletionFacts {
+    pub status: RunStatus,
+    /// When it ended, when it has.
+    pub updated_at: Timestamp,
+    pub approved_gate: bool,
+    pub deploy_run: bool,
+    /// The Caches it was the last to save, which go with its outputs.
+    pub caches: u64,
+}
+
+/// A Run that needs a stored output of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedingRun {
+    /// Its number in its repository.
+    pub number: Option<i64>,
+    pub project: String,
+    pub id: RunId,
 }
 
 /// The stored outputs of a Run that other Runs need.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NeededOutputs {
-    /// How many of them.
+    /// How many outputs of its Steps.
     pub outputs: u64,
-    /// Up to 5 of those Runs, each with its number in its repository. Only Runs of
-    /// the Org that asks.
-    pub runs: Vec<(RunId, Option<i64>)>,
+    /// How many of the files it was given.
+    pub files: u64,
+    /// Up to 5 of those Runs. Only Runs of the Org that asks.
+    pub runs: Vec<NeedingRun>,
     /// There are, or may be, more.
     pub more: bool,
+    /// None of the Runs read here stops needing them before this. `None`: one has
+    /// not ended or is pinned, so nobody can tell; or nobody needs any.
+    pub not_before: Option<Timestamp>,
 }
+
+impl NeededOutputs {
+    pub fn any(&self) -> bool {
+        self.outputs + self.files > 0
+    }
+}
+
+/// What the Depot still has of a Run's outputs, or of the files it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputsLeft {
+    /// The keys of its drains.
+    pub fences: Vec<String>,
+    /// A listing was taken before.
+    pub listed: bool,
+    /// How many objects were found until now.
+    pub objects: u64,
+    /// The Depot has a row of a pack or a record.
+    pub stored: bool,
+    /// How long ago the Run ended, by Postgres's clock.
+    pub ended_ms_ago: i64,
+}
+
+/// A finished deletion of artifacts whose place in the bucket is due for one more
+/// look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactRecheck {
+    pub id: String,
+    pub run: RunId,
+}
+
+/// How long after a deletion is finished that look is.
+const RECHECK_AFTER_MS: i64 = 60 * 60 * 1000;
 
 /// The most Runs a [`NeededOutputs`] names.
 const NAMED_RUNS: usize = 5;
@@ -96,6 +151,11 @@ pub(super) fn deletions_from_rows(
                 requested_by: r.get("requested_by"),
                 requested_at: Timestamp(r.get("requested_at")),
                 reason: r.get("reason"),
+                run_status: run_status_from_str(r.get("run_status"))?,
+                run_ended_at: Timestamp(r.get("run_ended_at")),
+                approved_gate: r.get("approved_gate"),
+                deploy_run: r.get("deploy_run"),
+                late_objects: r.get::<i64, _>("late_objects") as u64,
                 attempts: serde_json::from_value(attempts)
                     .map_err(|e| DbError::Other(format!("run_file_deletions.attempts: {e}")))?,
                 last_take: r.get("last_take"),
@@ -200,10 +260,17 @@ impl PostgresDb {
         )
         .bind(id)
         .bind(&run.0)
-        .bind(kinds)
+        .bind(&kinds)
         .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
+        if kinds.contains(&RunFileKind::Outputs.as_str()) {
+            sqlx::query(sql::FORGET_CACHES)
+                .bind(&run.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+        }
         record_change(&mut tx, Some(&ChangeRecord::required((*event).clone())))
             .await
             .map_err(identity_err)?;
@@ -211,57 +278,98 @@ impl PostgresDb {
         Ok(FileDeletionRequested::Accepted)
     }
 
-    /// Which Runs need stored outputs of `run`, those of `org` by name. `None`:
-    /// Postgres cannot tell now, as `depot repair-records` is at work or its rows
-    /// are missing.
+    /// What the record would say of `run`, and the Caches that would go. `None`: no
+    /// such Run.
+    pub async fn file_deletion_facts(&self, run: &RunId) -> Result<Option<DeletionFacts>, DbError> {
+        let row = sqlx::query(sql::FACTS)
+            .bind(&run.0)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        row.map(|r| {
+            Ok(DeletionFacts {
+                status: run_status_from_str(r.get("status"))?,
+                updated_at: Timestamp(r.get("updated_at")),
+                approved_gate: r.get("approved_gate"),
+                deploy_run: r.get("is_deploy_run"),
+                caches: r.get::<i64, _>("caches") as u64,
+            })
+        })
+        .transpose()
+    }
+
+    /// Which Runs need stored outputs of `run`, those of `org` by name, when each Run
+    /// keeps its own for `periods`. `None`: Postgres cannot tell now, as `depot
+    /// repair-records` is at work or its rows are missing.
     pub async fn outputs_needed(
         &self,
         run: &RunId,
         org: &str,
+        periods: &RetentionPeriods,
     ) -> Result<Option<NeededOutputs>, DbError> {
+        // The output, the Run that needs it, its number, its Org and repository, its
+        // retention profile, and when it ended: `None` when it has not, or is pinned.
+        type Borrower = (
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        );
         let mut tx = self.pool().begin().await.map_err(db_err)?;
         sqlx::query("SET LOCAL statement_timeout = '5s'")
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
-        let (complete, rows): (bool, serde_json::Value) = sqlx::query_as(sql::BORROWERS)
+        let row = sqlx::query(sql::BORROWERS)
             .bind(&run.0)
             .bind(NAMED_RUNS as i64 + 1)
             .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
-        if !complete {
+        if !row.get::<bool, _>("complete") {
             return Ok(None);
         }
-        // The output, the Run that needs it, its number and its Org.
-        type Borrower = (String, String, Option<i64>, Option<String>);
-        let rows: Vec<Borrower> = serde_json::from_value(rows)
+        let borrowers: Vec<Borrower> = serde_json::from_value(row.get("borrowers"))
             .map_err(|e| DbError::Other(format!("the borrowers of a Run: {e}")))?;
-        let mut by_output: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut named: BTreeSet<(Option<i64>, &str)> = BTreeSet::new();
+        let mut of_output: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut named: BTreeSet<(Option<i64>, &str, &str)> = BTreeSet::new();
         let mut more = false;
-        for (fence, run, number, of) in &rows {
-            *by_output.entry(fence).or_default() += 1;
-            if of.as_deref() == Some(org) {
-                named.insert((*number, run));
-            } else {
-                more = true;
+        for (output, run, number, of, project, ..) in &borrowers {
+            *of_output.entry(output).or_default() += 1;
+            match project {
+                Some(project) if of.as_deref() == Some(org) => {
+                    named.insert((*number, project, run));
+                }
+                _ => more = true,
             }
         }
-        more |= named.len() > NAMED_RUNS || by_output.values().any(|n| *n > NAMED_RUNS);
+        more |= named.len() > NAMED_RUNS || of_output.values().any(|n| *n > NAMED_RUNS);
+        let free = |(.., profile, ended_at): &Borrower| {
+            Some((*ended_at)? + periods.of(profile.as_deref()))
+        };
+        let free: Option<Vec<i64>> = borrowers.iter().map(free).collect();
         Ok(Some(NeededOutputs {
-            outputs: by_output.len() as u64,
+            outputs: row.get::<i64, _>("outputs") as u64,
+            files: row.get::<i64, _>("files") as u64,
+            not_before: free.and_then(|at| at.into_iter().max()).map(Timestamp),
             runs: named
                 .into_iter()
                 .take(NAMED_RUNS)
-                .map(|(number, run)| (RunId(run.to_string()), number))
+                .map(|(number, project, run)| NeedingRun {
+                    number,
+                    project: project.into(),
+                    id: RunId(run.into()),
+                })
                 .collect(),
             more,
         }))
     }
 
-    /// The unfinished kinds among `kinds` of up to `limit` deletions, the first one
-    /// asked for first.
+    /// The unfinished kinds among `kinds` of up to `limit` deletions, the one looked
+    /// at longest ago first.
     pub async fn file_deletion_work(
         &self,
         kinds: &[RunFileKind],
@@ -298,10 +406,37 @@ impl PostgresDb {
         Ok(held.map(|_| tx))
     }
 
-    /// Whether `work` is unfinished. What was listed before a `true` here was stored
-    /// by an Attempt that the deletion covers.
-    pub async fn file_deletion_goes_on(&self, work: &FileDeletionWork) -> Result<bool, DbError> {
-        Ok(self.lock_file_deletion(work).await?.is_some())
+    /// Count what a listing `found` of `work`, each object once however often it is
+    /// found. Whether `work` is unfinished: then what was listed before this was stored
+    /// by an Attempt that the deletion covers, and may be deleted.
+    pub async fn note_files_found(
+        &self,
+        work: &FileDeletionWork,
+        found: &[Found<'_>],
+        now: Timestamp,
+    ) -> Result<bool, DbError> {
+        let Some(mut tx) = self.lock_file_deletion(work).await? else {
+            return Ok(false);
+        };
+        let (keys, bytes): (Vec<&str>, Vec<i64>) =
+            found.iter().map(|f| (f.key, f.bytes as i64)).unzip();
+        sqlx::query(sql::NOTE_FOUND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(keys)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(sql::COUNT_FOUND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(now.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
     }
 
     /// Begin the delete of `work`: for logs, every stream and unit of the Run is
@@ -342,7 +477,7 @@ impl PostgresDb {
             }
             other => {
                 return Err(DbError::Other(format!(
-                    "the retention pass deletes no {}",
+                    "no list of the {} of a Run",
                     other.as_str()
                 )))
             }
@@ -358,57 +493,176 @@ impl PostgresDb {
         Ok(Some(FileDeletionBegun { indexed, settled }))
     }
 
-    /// The digest of what was removed of `work` until now.
-    pub async fn file_deletion_digest(
+    /// Forget the metadata of the artifacts of `run` at `keys`, which are deleted.
+    pub async fn forget_artifacts(&self, run: &RunId, keys: &[String]) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM artifacts WHERE run_id = $1 AND object_key = ANY($2)")
+            .bind(&run.0)
+            .bind(keys)
+            .execute(self.pool())
+            .await
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// What the Depot has left of `work`, which is about outputs or uploaded files.
+    /// `known` are the drains the Run can have made, besides those with a record.
+    /// `None`: it is finished.
+    pub async fn outputs_left(
         &self,
         work: &FileDeletionWork,
-    ) -> Result<Option<Vec<u8>>, DbError> {
-        sqlx::query_scalar(
-            "SELECT digest FROM run_file_deletion_kinds WHERE deletion_id = $1 AND kind = $2",
+        known: &[String],
+    ) -> Result<Option<OutputsLeft>, DbError> {
+        let Some(mut tx) = self.lock_file_deletion(work).await? else {
+            return Ok(None);
+        };
+        let row = sqlx::query(sql::OUTPUTS_LEFT)
+            .bind(&work.run.0)
+            .bind(work.kind == RunFileKind::UploadedFiles)
+            .bind(known)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let (listed, objects): (bool, i64) = sqlx::query_as(
+            "SELECT started_at IS NOT NULL, objects FROM run_file_deletion_kinds
+             WHERE deletion_id = $1 AND kind = $2",
         )
         .bind(&work.id)
         .bind(work.kind.as_str())
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        Ok(Some(OutputsLeft {
+            fences: row.get("fences"),
+            listed,
+            objects: objects as u64,
+            stored: row.get("stored"),
+            ended_ms_ago: row.get("ended_ms_ago"),
+        }))
+    }
+
+    /// Write down what of `work` other Runs need at `now`.
+    pub async fn note_files_kept(
+        &self,
+        work: &FileDeletionWork,
+        needed: &NeededOutputs,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        let kept = match work.kind {
+            RunFileKind::UploadedFiles => needed.files,
+            _ => needed.outputs,
+        };
+        let runs = needed.runs.iter().filter(|_| kept > 0);
+        let runs: Vec<&str> = runs.map(|run| run.id.0.as_str()).collect();
+        sqlx::query(
+            "UPDATE run_file_deletion_kinds SET kept = $3, needed_by = $4, checked_at = $5
+             WHERE deletion_id = $1 AND kind = $2 AND finished_at IS NULL",
+        )
+        .bind(&work.id)
+        .bind(work.kind.as_str())
+        .bind(kept as i64)
+        .bind(runs)
+        .bind(now.0)
+        .execute(self.pool())
+        .await
+        .map(|_| ())
+        .map_err(db_err)
+    }
+
+    /// The keys at which the files that `run` was given were staged, before it took
+    /// its own copy. Not those of a Run whose creation failed: another Run may claim
+    /// them.
+    pub async fn staged_uploads(&self, run: &RunId) -> Result<Vec<String>, DbError> {
+        sqlx::query_scalar(
+            "SELECT object_key FROM uploads u WHERE claimed_by_run = $1
+               AND EXISTS (SELECT 1 FROM run_file_inputs i
+                           WHERE i.run_id = $1 AND i.upload_id = u.id)",
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
         .await
         .map_err(db_err)
     }
 
-    /// Add what a pass removed of `work` to its record. The metadata of the Run's
-    /// artifacts at `gone` goes with it.
-    pub async fn record_files_removed(
+    /// Delete the secrets typed for the Run of `work`. What people see in their place
+    /// stays. The Run has ended, so nothing opens one any more.
+    pub async fn delete_secret_inputs(
         &self,
         work: &FileDeletionWork,
-        removed: Removed<'_>,
-        gone: &[String],
         now: Timestamp,
     ) -> Result<(), DbError> {
         let Some(mut tx) = self.lock_file_deletion(work).await? else {
             return Ok(());
         };
-        sqlx::query(
-            "UPDATE run_file_deletion_kinds
-             SET objects = objects + $3, bytes = bytes + $4, digest = COALESCE($5, digest),
-                 checked_at = $6
-             WHERE deletion_id = $1 AND kind = $2",
+        let gone: Vec<(String, i64)> = sqlx::query_as(
+            "WITH typed AS (
+                 SELECT name, octet_length(sealed)::bigint AS bytes FROM run_secret_inputs
+                 WHERE run_id = $1 AND sealed IS NOT NULL FOR UPDATE)
+             UPDATE run_secret_inputs s SET sealed = NULL
+             FROM typed WHERE s.run_id = $1 AND s.name = typed.name
+             RETURNING typed.name, typed.bytes",
         )
-        .bind(&work.id)
-        .bind(work.kind.as_str())
-        .bind(removed.objects as i64)
-        .bind(removed.bytes as i64)
-        .bind(removed.digest)
-        .bind(now.0)
-        .execute(&mut *tx)
+        .bind(&work.run.0)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db_err)?;
-        if work.kind == RunFileKind::Artifacts {
-            sqlx::query("DELETE FROM artifacts WHERE run_id = $1 AND object_key = ANY($2)")
-                .bind(&work.run.0)
-                .bind(gone)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        }
+        let (names, bytes): (Vec<String>, Vec<i64>) = gone.into_iter().unzip();
+        sqlx::query(sql::NOTE_FOUND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(names)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(sql::COUNT_FOUND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(now.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)
+    }
+
+    /// Up to `limit` finished deletions of artifacts that are due for one more look.
+    pub async fn artifact_rechecks(&self, limit: u32) -> Result<Vec<ArtifactRecheck>, DbError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT deletion_id, run_id FROM run_file_deletion_rechecks
+             WHERE checked_at IS NULL
+               AND due_at <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+             ORDER BY due_at LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let due = rows.into_iter().map(|(id, run)| ArtifactRecheck {
+            id,
+            run: RunId(run),
+        });
+        Ok(due.collect())
+    }
+
+    /// The look of `recheck` is over: it found and deleted `objects` of `bytes`.
+    pub async fn artifacts_rechecked(
+        &self,
+        recheck: &ArtifactRecheck,
+        objects: u64,
+        bytes: u64,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE run_file_deletion_rechecks SET checked_at = $2, objects = $3, bytes = $4
+             WHERE deletion_id = $1 AND checked_at IS NULL",
+        )
+        .bind(&recheck.id)
+        .bind(now.0)
+        .bind(objects as i64)
+        .bind(bytes as i64)
+        .execute(self.pool())
+        .await
+        .map(|_| ())
+        .map_err(db_err)
     }
 
     /// `work` is done: a listing showed that none of its files is left. With the last
@@ -423,17 +677,46 @@ impl PostgresDb {
         let Some(mut tx) = self.lock_file_deletion(work).await? else {
             return Ok(false);
         };
-        sqlx::query(
-            "UPDATE run_file_deletion_kinds
-             SET state = 'finished', checked_at = $3, finished_at = $3
-             WHERE deletion_id = $1 AND kind = $2",
-        )
-        .bind(&work.id)
-        .bind(work.kind.as_str())
-        .bind(now.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        if work.kind == RunFileKind::Outputs {
+            // A Step that succeeded as the Run ended can have saved a Cache after the
+            // request.
+            for statement in [
+                sql::FORGET_ROOTS[0],
+                sql::FORGET_ROOTS[1],
+                sql::FORGET_CACHES,
+            ] {
+                sqlx::query(statement)
+                    .bind(&work.run.0)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            }
+        }
+        sqlx::query(sql::FINISH_KIND)
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .bind(now.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM run_file_deletion_objects WHERE deletion_id = $1 AND kind = $2")
+            .bind(&work.id)
+            .bind(work.kind.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if work.kind == RunFileKind::Artifacts {
+            sqlx::query(
+                "INSERT INTO run_file_deletion_rechecks (deletion_id, run_id, due_at)
+                 VALUES ($1, $2, (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $3)",
+            )
+            .bind(&work.id)
+            .bind(&work.run.0)
+            .bind(RECHECK_AFTER_MS)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
         let last = sqlx::query(
             "UPDATE run_file_deletions d SET finished_at = $2
              WHERE d.id = $1 AND NOT EXISTS (

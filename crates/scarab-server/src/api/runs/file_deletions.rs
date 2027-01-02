@@ -1,6 +1,8 @@
-//! Deleting the files of one ended Run before their retention ends (ADR 0113): the request, which closes them at once, its record, and the Runs
-//! that still need something of it.
+//! Deleting the files of one ended Run before their retention ends (ADR 0113): the
+//! request, which closes them at once, its record, and the Runs that still need
+//! something of it.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -9,8 +11,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use scarab_db_postgres::file_deletions::{FileDeletionRequested, NewFileDeletion};
-use scarab_db_postgres::PostgresDb;
+use scarab_db_postgres::file_deletions::{FileDeletionRequested, NeededOutputs, NewFileDeletion};
 use scarab_engine::{FileDeletionProgress, FileDeletionState, RunFileDeletion, RunFileKind, RunId};
 use scarab_identity::security_event_kind as kind;
 use scarab_identity::{Action, Scope};
@@ -20,20 +21,15 @@ use crate::auth::{authenticate, authorize_caller, AuthVia, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::PersonDto;
-use crate::base::run_facts::run_scope;
+use crate::base::run_facts::{run_scope, run_status_name};
+use crate::depot::workspaced::{PACK_RECLAIM_STALE_SECS, PACK_RECLAIM_SWEEP_SECS};
+use crate::state::run_file_deletions::RunFileDeletions;
 use crate::state::AppState;
 use crate::step_up::ops;
 use crate::step_up::{self, GuardCtx};
 
 /// The longest reason, in characters.
 const MAX_REASON_CHARS: usize = 200;
-
-/// What deleting a Run's files needs of the server.
-pub struct RunFileDeletions {
-    pub db: Arc<PostgresDb>,
-    /// `SCARAB_RUN_FILE_DELETION`.
-    pub enabled: bool,
-}
 
 /// Which files of a Run to delete, and why.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -47,7 +43,9 @@ pub struct FileDeletionRequest {
     #[serde(default)]
     pub artifacts: bool,
     /// The stored outputs of its steps, with the files uploaded for the run and the
-    /// secrets typed for it. Refused: this server cannot delete them early.
+    /// secrets typed for it. An output that another run needs any file of is kept
+    /// whole until that run no longer does. The caches that this run was the last to
+    /// save go too: the next run that wants one starts without it.
     #[serde(default)]
     pub outputs: bool,
     /// Why, in 1 to 200 characters. It is kept for good and shown to everybody who
@@ -66,13 +64,19 @@ pub struct FileDeletionKindDto {
     /// left.
     #[schema(value_type = String)]
     pub state: &'static str,
-    /// Says what a `waiting` kind waits for.
+    /// Says what an unfinished kind waits for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Objects removed from the bucket until now.
+    /// Objects of this kind that were found in the bucket, each counted once; of
+    /// secret inputs, the values. All of them are deleted when the kind is `finished`.
     pub objects: u64,
     /// Their size.
     pub bytes: u64,
+    /// How many of the stored outputs, or of the uploaded files, are kept because
+    /// another run needs them.
+    pub kept: u64,
+    /// Up to 5 runs that need them, those that the caller may read.
+    pub needed_by: Vec<NeedingRunDto>,
     /// Unix ms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
@@ -86,6 +90,24 @@ pub struct FileDeletionDto {
     /// Unix ms.
     pub requested_at: i64,
     pub reason: String,
+    /// How the run had ended when its files were deleted.
+    pub run_status: String,
+    /// When (unix ms).
+    pub run_ended_at: i64,
+    /// Somebody had approved a gate of the run: what was deleted can be what they
+    /// approved.
+    pub approved_gate: bool,
+    /// The run was marked as one that deploys.
+    pub deploy_run: bool,
+    /// Artifacts that a server stored after the deletion was finished. A look an hour
+    /// later found and deleted them.
+    pub late_artifacts: u64,
+    /// The attempts whose files are deleted, by step. Until it is finished that is every
+    /// attempt of the run.
+    pub attempts: BTreeMap<String, BTreeSet<String>>,
+    /// Logs of shared services are deleted up to this version of the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_version: Option<i64>,
     pub kinds: Vec<FileDeletionKindDto>,
     /// When every kind was deleted (unix ms). Until then the run cannot be rerun,
     /// retried or pinned.
@@ -94,9 +116,10 @@ pub struct FileDeletionDto {
 }
 
 /// A run that needs a stored output.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct NeedingRunDto {
     pub id: String,
+    pub repository: String,
     /// Its number in its repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<i64>,
@@ -115,10 +138,28 @@ pub struct FileDeletionPreviewDto {
     /// cannot be told now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs_needed: Option<u64>,
+    /// How many of the files uploaded for the run another run needs. Absent when it
+    /// cannot be told now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uploaded_files_needed: Option<u64>,
     /// Up to 5 of those runs.
     pub needed_by: Vec<NeedingRunDto>,
     /// There are, or may be, more of them than `needed_by` names.
     pub needed_by_more: bool,
+    /// About when a deletion of the outputs would be finished (unix ms). Until then
+    /// the run cannot be rerun, retried or pinned. It can take longer when
+    /// `needed_by_more`. Absent when a run that needs one has not ended or is pinned:
+    /// nobody can tell then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs_finished_about: Option<i64>,
+    /// How many caches this run was the last to save. They go with the outputs.
+    pub caches: u64,
+    /// How the run ended.
+    pub run_status: String,
+    /// Somebody approved a gate of the run.
+    pub approved_gate: bool,
+    /// The run is marked as one that deploys.
+    pub deploy_run: bool,
 }
 
 fn service(st: &AppState) -> Result<&Arc<RunFileDeletions>, ApiError> {
@@ -127,52 +168,87 @@ fn service(st: &AppState) -> Result<&Arc<RunFileDeletions>, ApiError> {
 
 /// What the answer says of a kind whose bytes are still there.
 fn note(k: &FileDeletionProgress) -> Option<String> {
-    if k.state != FileDeletionState::Waiting {
+    let outputs = matches!(k.kind, RunFileKind::Outputs | RunFileKind::UploadedFiles);
+    let what = if k.state == FileDeletionState::Finished {
         return None;
-    }
-    Some(
+    } else if k.kept > 0 {
+        "nobody can read them; those that another run needs are kept until it no longer does, \
+         and then deleted"
+    } else if outputs {
+        "nobody can read them; their bytes go 2 to 3 days after the run ended"
+    } else if k.state == FileDeletionState::Deleting {
+        return None;
+    } else {
         match k.kind {
             RunFileKind::Logs => {
                 "nobody can read them; their bytes go once every step has ended and its forge \
                  tokens are revoked"
             }
-            RunFileKind::Artifacts => "nobody can read them; their bytes go within minutes",
-            RunFileKind::Outputs | RunFileKind::UploadedFiles | RunFileKind::SecretInputs => {
-                "nobody can read them; their bytes are not deleted yet"
-            }
+            _ => "nobody can read them; their bytes go within minutes",
         }
-        .into(),
-    )
+    };
+    Some(what.into())
 }
 
-/// `deletions` as the API shows them, the latest first.
-async fn shown(st: &AppState, deletions: Vec<RunFileDeletion>) -> Vec<FileDeletionDto> {
+/// `deletions` as the API shows them to `caller`, the latest first.
+async fn shown(
+    st: &AppState,
+    caller: &Caller,
+    deletions: Vec<RunFileDeletion>,
+) -> Result<Vec<FileDeletionDto>, ApiError> {
     let people = st
         .people(deletions.iter().map(|d| d.requested_by.as_str()))
         .await;
-    deletions
-        .into_iter()
-        .rev()
-        .map(|d| FileDeletionDto {
-            requested_by: people.person(&d.requested_by),
-            requested_at: d.requested_at.0,
-            kinds: d
-                .kinds
-                .iter()
-                .map(|k| FileDeletionKindDto {
-                    kind: k.kind.as_str(),
-                    state: k.state.as_str(),
-                    note: note(k),
-                    objects: k.objects,
-                    bytes: k.bytes,
-                    finished_at: k.finished_at.map(|t| t.0),
-                })
-                .collect(),
-            finished_at: d.finished_at.map(|t| t.0),
-            id: d.id,
-            reason: d.reason,
-        })
-        .collect()
+    let kinds = || deletions.iter().flat_map(|d| &d.kinds);
+    let needing: HashSet<&RunId> = kinds().flat_map(|k| &k.needed_by).collect();
+    let mut readable: HashMap<&RunId, NeedingRunDto> = HashMap::new();
+    for run in needing {
+        let scope = run_scope(st.db.as_ref(), run).await;
+        let may = authorize_caller(st, caller, Action::Read, scope.as_ref()).await;
+        if let (Ok(_), Some(Scope::Project { name, .. })) = (may, scope) {
+            readable.insert(
+                run,
+                NeedingRunDto {
+                    id: run.0.clone(),
+                    repository: name,
+                    number: st.db.run_number(run).await?,
+                },
+            );
+        }
+    }
+    let dtos = deletions.iter().rev().map(|d| FileDeletionDto {
+        id: d.id.clone(),
+        requested_by: people.person(&d.requested_by),
+        requested_at: d.requested_at.0,
+        reason: d.reason.clone(),
+        run_status: run_status_name(d.run_status).into(),
+        run_ended_at: d.run_ended_at.0,
+        approved_gate: d.approved_gate,
+        deploy_run: d.deploy_run,
+        late_artifacts: d.late_objects,
+        attempts: d.attempts.clone(),
+        last_version: d.last_take,
+        kinds: d
+            .kinds
+            .iter()
+            .map(|k| FileDeletionKindDto {
+                kind: k.kind.as_str(),
+                state: k.state.as_str(),
+                note: note(k),
+                objects: k.objects,
+                bytes: k.bytes,
+                kept: k.kept,
+                needed_by: k
+                    .needed_by
+                    .iter()
+                    .filter_map(|run| readable.get(run).cloned())
+                    .collect(),
+                finished_at: k.finished_at.map(|t| t.0),
+            })
+            .collect(),
+        finished_at: d.finished_at.map(|t| t.0),
+    });
+    Ok(dtos.collect())
 }
 
 /// The caller, and the org and repository of `run`. 403 for a caller who may not read
@@ -223,11 +299,6 @@ fn switched_off(st: &AppState, service: &RunFileDeletions) -> Option<String> {
     }
     None
 }
-
-/// Why a request for `outputs` is refused.
-const OUTPUTS_REFUSED: &str =
-    "this server cannot delete stored outputs, uploaded files and secret inputs early; they go \
-     when their retention ends. Nothing was deleted: ask again without `outputs`";
 
 fn conflict(why: FileDeletionRequested) -> ApiError {
     match why {
@@ -282,8 +353,15 @@ fn reason_of(reason: &str) -> Result<&str, ApiError> {
     Ok(reason)
 }
 
-/// What the person confirms, a line for each thing that happens.
-fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &str) -> Vec<String> {
+/// What the person confirms, a line for each thing that happens. `needed` is about the
+/// outputs, when they are to go.
+fn to_confirm(
+    kinds: &[RunFileKind],
+    needed: Option<&NeededOutputs>,
+    number: Option<i64>,
+    org: &str,
+    project: &str,
+) -> Vec<String> {
     let run = number.map_or_else(String::new, |n| format!(" #{n}"));
     let what: Vec<&str> = kinds
         .iter()
@@ -295,13 +373,56 @@ fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &s
             RunFileKind::SecretInputs => "secret inputs",
         })
         .collect();
-    vec![
+    let mut lines = vec![
         format!(
             "deletes the {} of run{run} in {org}/{project}",
             what.join(", ")
         ),
         "nobody can read them through Scarab from now on, and this cannot be undone".into(),
-    ]
+    ];
+    if let Some(needed) = needed.filter(|n| n.any()) {
+        let runs: Vec<String> = needed
+            .runs
+            .iter()
+            .map(|run| {
+                let number = run.number.map(|n| format!("#{n}"));
+                let of = if run.project == project {
+                    String::new()
+                } else {
+                    format!(" of {}", run.project)
+                };
+                format!("{}{of}", number.unwrap_or_else(|| run.id.0.clone()))
+            })
+            .collect();
+        let named = match (runs.is_empty(), needed.more) {
+            (true, _) => "other runs".to_string(),
+            (false, false) => format!("run {}", runs.join(", ")),
+            (false, true) => format!("run {} and others", runs.join(", ")),
+        };
+        lines.push(format!(
+            "keeps {} of them for now, because {named} still needs them",
+            needed.outputs + needed.files
+        ));
+    }
+    lines
+}
+
+/// The hour that the Depot waits after the request, and the two scans of the reclaimer
+/// that see an object no row names.
+const LAST_SCANS_SECS: i64 = 3 * PACK_RECLAIM_SWEEP_SECS as i64;
+
+/// How long after the end of a Run the bytes of outputs that nobody needs can be there.
+const OUTPUTS_GO_WITHIN_MS: i64 = (PACK_RECLAIM_STALE_SECS + LAST_SCANS_SECS) * 1000;
+
+/// About when a deletion of the outputs of a Run that ended at `ended_at` is finished.
+/// `None`: nobody can tell.
+fn outputs_finished_about(needed: &NeededOutputs, ended_at: i64, now: i64) -> Option<i64> {
+    let free = if needed.any() {
+        needed.not_before?.0.max(now)
+    } else {
+        now
+    };
+    Some((free + LAST_SCANS_SECS * 1000).max(ended_at + OUTPUTS_GO_WITHIN_MS))
 }
 
 /// Delete files of a run that has ended, before their retention ends. From this answer
@@ -309,8 +430,12 @@ fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &s
 /// its steps, results and events stay, and so does the record of this request. Until the
 /// deletion is finished the run cannot be rerun, retried or pinned.
 ///
-/// Stored outputs, uploaded files and secret inputs are deleted when their own retention
-/// ends, and not before: a request that names `outputs` is refused.
+/// With `outputs` go the stored outputs of the steps, the files uploaded for the run and
+/// the secrets typed for it. An output that another run needs any file of is kept whole,
+/// and nobody can read it in this run; it goes when that run no longer needs it. The
+/// other outputs go 2 to 3 days after the run ended. What stays: results and parameters,
+/// backups and old versions of the bucket, a download that has begun, and what other runs
+/// made of the files.
 ///
 /// Admin of the run's org, in a browser, each time with a passkey.
 #[utoipa::path(
@@ -325,7 +450,7 @@ fn to_confirm(kinds: &[RunFileKind], number: Option<i64>, org: &str, project: &s
         (status = 401, description = "not signed in"),
         (status = 403, description = "`step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off"),
         (status = 404, description = "no such run"),
-        (status = 409, description = "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted"),
+        (status = 409, description = "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for on a server that deletes none (`SCARAB_DEPOT_EXPIRY`). Nothing was deleted"),
         (status = 503, description = "the deletion could not be recorded, so nothing was deleted; try again")
     )
 )]
@@ -352,8 +477,8 @@ pub(crate) async fn delete_run_files(
     if let Some(why) = switched_off(&st, service) {
         return Err(ApiError::Denied(why));
     }
-    if body.outputs {
-        return Err(ApiError::Conflict(OUTPUTS_REFUSED.into()));
+    if let Some(why) = service.outputs_refused.filter(|_| body.outputs) {
+        return Err(ApiError::Conflict(why.into()));
     }
     let mut kinds = Vec::new();
     if body.logs {
@@ -362,9 +487,14 @@ pub(crate) async fn delete_run_files(
     if body.artifacts {
         kinds.push(RunFileKind::Artifacts);
     }
+    if body.outputs {
+        kinds.push(RunFileKind::Outputs);
+        kinds.push(RunFileKind::UploadedFiles);
+        kinds.push(RunFileKind::SecretInputs);
+    }
     if kinds.is_empty() {
         return Err(ApiError::BadRequest(
-            "name what to delete: `logs` or `artifacts`".into(),
+            "name what to delete: `logs`, `artifacts` or `outputs`".into(),
         ));
     }
     let reason = reason_of(&body.reason)?;
@@ -372,9 +502,18 @@ pub(crate) async fn delete_run_files(
         return Err(conflict(why));
     }
     let number = st.db.run_number(&run).await?;
-    guard
-        .require_for_this_change(to_confirm(&kinds, number, &org, &project))
-        .await?;
+    let needed = match body.outputs {
+        false => None,
+        true => Some(outputs_needed(service, &run, &org).await.ok_or_else(|| {
+            ApiError::Unavailable(
+                "this server cannot tell now which runs need the stored outputs, so nothing was \
+                 deleted; try again later, or ask without `outputs`"
+                    .into(),
+            )
+        })?),
+    };
+    let lines = to_confirm(&kinds, needed.as_ref(), number, &org, &project);
+    guard.require_for_this_change(lines).await?;
     // After the passkey, so that nobody can try out values without one for each.
     if holds_a_secret_of(&st, &org, reason).await? {
         return Err(ApiError::BadRequest(
@@ -419,8 +558,24 @@ pub(crate) async fn delete_run_files(
     }
     let mut all = st.db.run_file_deletions(&run).await?;
     all.retain(|d| d.id == deletion);
-    let accepted = shown(&st, all).await.pop().ok_or(ApiError::NotFound)?;
+    let accepted = shown(&st, &caller, all)
+        .await?
+        .pop()
+        .ok_or(ApiError::NotFound)?;
     Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+/// Which Runs need stored outputs of `run`. `None`: it cannot be told now.
+async fn outputs_needed(
+    service: &RunFileDeletions,
+    run: &RunId,
+    org: &str,
+) -> Option<NeededOutputs> {
+    let needed = service.db.outputs_needed(run, org, &service.outputs_kept);
+    needed.await.unwrap_or_else(|e| {
+        tracing::warn!(run = %run.0, error = %e, "could not read which runs need a run's outputs");
+        None
+    })
 }
 
 /// The requests to delete files of a run before their retention ends, the latest
@@ -443,14 +598,14 @@ pub(crate) async fn list_file_deletions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<FileDeletionDto>>, ApiError> {
     let run = RunId(id);
-    reader(&st, &headers, Action::Read, &run).await?;
+    let (caller, ..) = reader(&st, &headers, Action::Read, &run).await?;
     let deletions = st.db.run_file_deletions(&run).await?;
-    Ok(Json(shown(&st, deletions).await))
+    Ok(Json(shown(&st, &caller, deletions).await?))
 }
 
-/// What to know before the files of a run are deleted: whether they can be, and which
-/// other runs need its stored outputs. An output that another run needs any file of
-/// stays whole. Admin of the run's org.
+/// What to know before the files of a run are deleted: whether they can be, which other
+/// runs need its stored outputs, and until about when the run cannot be rerun. An output
+/// that another run needs any file of stays whole. Admin of the run's org.
 #[utoipa::path(
     get,
     path = "/v1/runs/{id}/file-deletions/preview",
@@ -480,26 +635,31 @@ pub(crate) async fn preview_file_deletion(
             None => None,
         },
     };
-    let needed = service
-        .db
-        .outputs_needed(&run, &org)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(run = %run.0, error = %e, "could not read which runs need a run's outputs");
-            None
-        });
-    let (outputs_needed, runs, more) = match needed {
-        Some(n) => (Some(n.outputs), n.runs, n.more),
-        None => (None, Vec::new(), true),
-    };
+    let facts = service.db.file_deletion_facts(&run).await?;
+    let facts = facts.ok_or(ApiError::NotFound)?;
+    let needed = outputs_needed(service, &run, &org).await;
+    let now = st.clock.now().await.0;
+    let about = |n: &NeededOutputs| outputs_finished_about(n, facts.updated_at.0, now);
     Ok(Json(FileDeletionPreviewDto {
         refused,
-        outputs_refused: Some(OUTPUTS_REFUSED.into()),
-        outputs_needed,
-        needed_by: runs
+        outputs_refused: service.outputs_refused.map(String::from),
+        outputs_needed: needed.as_ref().map(|n| n.outputs),
+        uploaded_files_needed: needed.as_ref().map(|n| n.files),
+        needed_by_more: needed.as_ref().is_none_or(|n| n.more),
+        outputs_finished_about: needed.as_ref().and_then(about),
+        needed_by: needed
+            .map(|n| n.runs)
+            .unwrap_or_default()
             .into_iter()
-            .map(|(id, number)| NeedingRunDto { id: id.0, number })
+            .map(|run| NeedingRunDto {
+                id: run.id.0,
+                repository: run.project,
+                number: run.number,
+            })
             .collect(),
-        needed_by_more: more,
+        caches: facts.caches,
+        run_status: run_status_name(facts.status).into(),
+        approved_gate: facts.approved_gate,
+        deploy_run: facts.deploy_run,
     }))
 }

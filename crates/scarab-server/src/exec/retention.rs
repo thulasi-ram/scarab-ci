@@ -1335,7 +1335,16 @@ impl Sweeper {
                     Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
                     Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),
                 }
-                match sweep_file_deletions(&file_deletions, &store, &clock, &owner).await {
+                match sweep_file_deletions(
+                    &file_deletions,
+                    &store,
+                    &clock,
+                    &owner,
+                    // Kept as long as the outputs.
+                    &cfg.secret_inputs,
+                )
+                .await
+                {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(finished = n, "retention: files deleted early"),
                     Err(e) => tracing::warn!(error = %e, "early file deletion pass failed"),

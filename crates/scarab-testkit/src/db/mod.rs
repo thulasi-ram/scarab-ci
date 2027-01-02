@@ -506,9 +506,14 @@ impl InMemoryDb {
             requested_by: "ada".into(),
             requested_at: Timestamp(0),
             reason: "a token was printed".into(),
+            run_status: RunStatus::Succeeded,
+            run_ended_at: Timestamp(0),
+            approved_gate: false,
+            deploy_run: false,
             attempts: Default::default(),
             last_take: None,
             finished_at: None,
+            late_objects: 0,
             kinds: kinds.collect(),
         };
         self.file_deletions.lock().unwrap().push(deletion);

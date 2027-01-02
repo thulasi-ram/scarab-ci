@@ -54,6 +54,16 @@
 //! predicate, never a standalone rule — and still only through the per-victim
 //! transaction's borrower check.
 //!
+//! **The early arm** (ADR 0113): an admin asked to delete the outputs of one Run
+//! before their retention ends. Its fences are victims like any other, with every
+//! check above except the age. Instead, the Run ended so long ago that no
+//! workspace token of it is good any more ([`FENCE_RESIDUE_TTL_SECS`]): a drain
+//! that came after the deletion would store the output again. A fence that
+//! another Run borrows from stays, whole, until a pass after that one's goes.
+//! What a Run whose creation failed had stored of its file inputs goes the same
+//! way: nothing names those bytes, and they can be a copy of a file that an admin
+//! has had deleted.
+//!
 //! **Units** (audit f4): `runs.updated_at`/`runs.created_at` are epoch
 //! MILLIS; `depot_packs.created_at`, `depot_drain_records.posted_at` and the
 //! epoch are epoch SECONDS. Every cutoff is derived from Postgres `now()` —
@@ -75,7 +85,7 @@ use sqlx::{Arguments, PgPool};
 
 use crate::base::config::{Config, DepotExpiry};
 use crate::depot::edges::{incomplete, IS_COMPLETE_SQL};
-use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
+use crate::depot::workspaced::{is_deadlock, FENCE_RESIDUE_TTL_SECS, PACK_RECLAIM_ADVISORY_LOCK};
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.
@@ -781,7 +791,7 @@ pub(crate) async fn past_retention(
 }
 
 /// The pass body, under the advisory lock: the floor, then the recorded arm,
-/// then (floor permitting) the recordless arm.
+/// then (floor permitting) the recordless arm, then the early arm.
 async fn expire_pass(
     db: &PgPool,
     registry: &RetentionRegistry,
@@ -846,9 +856,49 @@ async fn expire_pass(
         let recordless_arm = Victim::Recordless {
             epoch: window.epoch,
         };
-        expire_candidates(db, registry, recordless, recordless_arm, batch, &mut tally).await?;
+        if !expire_candidates(db, registry, recordless, recordless_arm, batch, &mut tally).await? {
+            return tally.outcome();
+        }
     }
+    expire_early(db, registry, &window, batch, &mut tally).await?;
     tally.outcome()
+}
+
+/// The early arm (module docs): at most `most` fences. A Step's output borrows from
+/// those of the Steps before it, so each round frees the next ones, and it goes on
+/// until a round frees none.
+async fn expire_early(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+    window: &Window,
+    most: u32,
+    tally: &mut Tally,
+) -> Result<(), sqlx::Error> {
+    let now_secs = window.now_secs;
+    let enough = tally.expired + most;
+    let mut tried: HashSet<String> = HashSet::new();
+    while tally.expired < enough {
+        let found: Vec<String> = sqlx::query_scalar(&early_sql())
+            .bind(i64::from(most.max(EXPIRY_BATCH)))
+            .bind(window.floor_held)
+            .bind(window.epoch)
+            .bind(cutoff_ms(now_secs, FENCE_RESIDUE_TTL_SECS))
+            .persistent(false)
+            .fetch_all(db)
+            .await?;
+        let next: Vec<String> = found
+            .into_iter()
+            .filter(|fence| tried.insert(fence.clone()))
+            .collect();
+        let before = tally.expired;
+        let (arm, left) = (Victim::Early { now_secs }, enough - before);
+        if !expire_candidates(db, registry, next, arm, left, tally).await?
+            || tally.expired == before
+        {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// What a pass has done so far, over both arms.
@@ -1026,6 +1076,51 @@ fn past_ttl_sql(profiles: usize) -> String {
     )
 }
 
+/// Whether an admin's unfinished deletion asks for the record `r`. The fence of a file
+/// that the Run was given has no Attempt.
+///
+/// For an hour after the request nothing goes: a Step of another Run can have begun to
+/// restore a Cache just before the request made Scarab forget it.
+const ASKED_SQL: &str = "EXISTS (SELECT 1 FROM run_file_deletions d \
+     JOIN run_file_deletion_kinds k ON k.deletion_id = d.id \
+     WHERE d.run_id = r.run AND d.finished_at IS NULL AND k.finished_at IS NULL \
+       AND d.requested_at < extract(epoch FROM now()) * 1000 - 3600000 \
+       AND k.kind = CASE WHEN r.attempt = '' THEN 'uploaded_files' ELSE 'outputs' END)";
+
+/// Whether the record `r` is a file that the Run `ru` was given and never took, as its
+/// creation failed: no row names it, so nobody can read it.
+const NEVER_TAKEN_SQL: &str = "(r.attempt = '' AND ru.creating \
+     AND NOT EXISTS (SELECT 1 FROM run_file_inputs i WHERE i.run_id = ru.id))";
+
+/// How long before the cutoff of the early arm a failed creation can have begun for
+/// that arm to look at it. What it misses, as every server was off for so long, goes
+/// with the Run's own period.
+const NEVER_TAKEN_WINDOW_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+
+/// The early arm's nomination query: `$1` batch, `$2` floor held, `$3` epoch, `$4`
+/// the cutoff for the end of the Run.
+pub(crate) fn early_sql() -> String {
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    let due = format!(
+        "r.record->>'error' IS NULL AND ru.status IN {TERMINAL_RUN_STATUSES_SQL} \
+         AND ru.snapshots_pinned_at IS NULL AND ru.updated_at < $4 \
+         AND {OFF_FLOOR_SQL} AND {unborrowed}"
+    );
+    format!(
+        "SELECT fence_key FROM ( \
+             SELECT r.fence_key, r.posted_at FROM run_file_deletions asked \
+             JOIN depot_drain_records r ON r.run = asked.run_id \
+             JOIN runs ru ON ru.id = r.run \
+             WHERE asked.finished_at IS NULL AND {ASKED_SQL} AND {due} \
+             UNION \
+             SELECT r.fence_key, r.posted_at FROM runs ru \
+             JOIN depot_drain_records r ON r.run = ru.id \
+             WHERE ru.created_at BETWEEN $4 - {NEVER_TAKEN_WINDOW_MS} AND $4 \
+               AND {NEVER_TAKEN_SQL} AND {due}) early \
+         ORDER BY posted_at LIMIT $1"
+    )
+}
+
 /// The recordless arm's nomination query: `$1` epoch, `$2` batch.
 pub(crate) fn recordless_sql() -> String {
     let unborrowed = no_live_borrower_sql("p.fence_key");
@@ -1091,6 +1186,9 @@ enum Victim {
     Recorded { now_secs: i64 },
     /// Committed packs with no record, all older than the epoch.
     Recordless { epoch: i64 },
+    /// A live success record that an admin asked to delete before its period is
+    /// over, or that nothing names.
+    Early { now_secs: i64 },
 }
 
 /// What the victim transaction re-reads of a recorded fence and its Run.
@@ -1103,6 +1201,7 @@ struct RecordedVictim {
     run: String,
     step: String,
     attempt: String,
+    early: bool,
 }
 
 /// Forget the snapshot that Attempt `$3` of Step `$2` of Run `$1` made: on the
@@ -1222,23 +1321,27 @@ async fn expire_one_fence(
     // A fence without a record names no Step: its key is a hash.
     let mut recorded_step: Option<(String, String, String)> = None;
     let still_a_victim = match victim {
-        Victim::Recorded { now_secs } => {
-            let run_row: Option<RecordedVictim> = sqlx::query_as(
+        Victim::Recorded { now_secs } | Victim::Early { now_secs } => {
+            let run_row: Option<RecordedVictim> = sqlx::query_as(&format!(
                 "SELECT ru.status, ru.updated_at, ru.snapshots_pinned_at, \
-                        ru.ir->>'retention_profile' AS profile, r.run, r.step, r.attempt \
+                        ru.ir->>'retention_profile' AS profile, r.run, r.step, r.attempt, \
+                        {ASKED_SQL} OR {NEVER_TAKEN_SQL} AS early \
                  FROM depot_drain_records r \
                  JOIN runs ru ON ru.id = r.run \
                  WHERE r.fence_key = $1 AND r.record->>'error' IS NULL \
-                 FOR SHARE OF ru SKIP LOCKED",
-            )
+                 FOR SHARE OF ru SKIP LOCKED"
+            ))
             .bind(fence_key)
             .fetch_optional(&mut *tx)
             .await?;
             match run_row {
                 Some(row) => {
-                    let ttl = registry.pack_ttl_secs(row.profile.as_deref());
+                    let (due, ttl) = match victim {
+                        Victim::Early { .. } => (row.early, FENCE_RESIDUE_TTL_SECS),
+                        _ => (true, registry.pack_ttl_secs(row.profile.as_deref())),
+                    };
                     recorded_step = Some((row.run, row.step, row.attempt));
-                    is_terminal_status(&row.status)
+                    due && is_terminal_status(&row.status)
                         && row.updated_at < cutoff_ms(now_secs, ttl)
                         && row.snapshots_pinned_at.is_none()
                 }

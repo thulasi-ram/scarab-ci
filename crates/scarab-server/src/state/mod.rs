@@ -35,6 +35,7 @@ mod hook_secrets;
 mod move_checks;
 mod org_visits;
 mod request_tasks;
+pub mod run_file_deletions;
 pub mod step_path;
 mod upload_slots;
 
@@ -292,7 +293,7 @@ pub struct AppState {
     pub(crate) person_access: Option<Arc<oauth::PersonAccess>>,
     /// Deletes the files of one Run early. `None` without Postgres, and then the
     /// routes answer 404.
-    pub(crate) run_file_deletions: Option<Arc<crate::api::runs::file_deletions::RunFileDeletions>>,
+    pub(crate) run_file_deletions: Option<Arc<run_file_deletions::RunFileDeletions>>,
     /// What an org's repositories set for themselves, read at once.
     pub(crate) repository_settings: Option<Arc<scarab_db_postgres::PostgresDb>>,
     /// How long a new token and a new session last at most (ADR-0111 §6).
@@ -1438,7 +1439,7 @@ impl AppState {
     /// Let an admin delete the files of one Run early.
     pub fn with_run_file_deletions(
         mut self,
-        deletions: crate::api::runs::file_deletions::RunFileDeletions,
+        deletions: run_file_deletions::RunFileDeletions,
     ) -> Self {
         self.run_file_deletions = Some(Arc::new(deletions));
         self

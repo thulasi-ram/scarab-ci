@@ -152,12 +152,16 @@ async fn a_rollback_does_not_forget_an_unfinished_deletion() {
     let Some((tdb, db)) = world().await else {
         return;
     };
+    let first = include_str!("../../../rollback/0198_revert.sql");
     let revert = include_str!("../../../rollback/0197_revert.sql");
     assert_eq!(
         ask(&db, "d1", "src", RunFileKind::Logs).await,
         FileDeletionRequested::Accepted
     );
     let mut conn = tdb.pool.acquire().await.unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(first).execute(&mut *conn).await.unwrap();
+    }
     let stopped = sqlx::raw_sql(revert).execute(&mut *conn).await.unwrap_err();
     assert!(
         stopped.to_string().contains("still being deleted"),
@@ -178,6 +182,6 @@ async fn a_rollback_does_not_forget_an_unfinished_deletion() {
         sqlx::raw_sql(revert).execute(&mut *conn).await.unwrap();
     }
     drop(conn);
-    db.migrate().await.expect("0197 runs again");
+    db.migrate().await.expect("both run again");
     tdb.cleanup().await;
 }

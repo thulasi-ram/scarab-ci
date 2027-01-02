@@ -47,6 +47,7 @@ pub use executor::managed::{
     run_label_value, ManagedKind, ManagedObject, ManagedPage, MANAGED_BY_SELECTOR,
 };
 pub use executor::sandbox_check::ProcessSandboxCheck;
+pub use executor::workspace::artifact_prefix;
 pub use executor::{K8sExecutor, KUBE_READ_TIMEOUT, LOG_FOLLOW_READ_TIMEOUT};
 pub use names::{pod_name, VALUE_LEDGER_LABEL};
 pub use placement::{
