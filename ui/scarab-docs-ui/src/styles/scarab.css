@@ -214,6 +214,19 @@ body:has(.hero) .sl-markdown-content {
   vertical-align: -0.1em;
 }
 
+/* Search: the theme fills the open panel, the bar under the pointer and the
+ * shortcut with grey. Use the page's background and a border for all three. */
+site-search dialog[aria-label] {
+  background-color: var(--background);
+  border-color: var(--border);
+}
+site-search button[data-open-modal]:hover { background-color: var(--background); }
+site-search button[data-open-modal] > kbd,
+site-search button[data-open-modal]:hover > kbd {
+  background-color: transparent;
+  border-color: var(--border);
+}
+
 /* Lucode keeps the previous and next links on one line, so two long titles made
  * the page wider than a phone. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }
