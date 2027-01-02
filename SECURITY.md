@@ -35,3 +35,9 @@ provenance and an SBOM.
 [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release)
 has the commands. [docs/security-scanning.md](docs/security-scanning.md) says
 what we scan, and what stops a release.
+
+## If you are audited
+
+[Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/)
+is a page for your SOC 2 or ISO 27001 auditor: what Scarab records, what you set,
+what to export, and what Scarab does not do.
