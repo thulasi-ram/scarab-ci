@@ -694,7 +694,8 @@ three parts as the jobs `e2e-a`, `e2e-b` and `e2e-c`, each in its own cluster. E
 hands on the names of the passes that passed and how many tests ran in each, and
 the last job, `e2e`, fails unless every part ended with `success` and together
 they ran the table: each pass once, each gate in every part, none without a test
-(`scripts/e2e_parts.py`). The weekly run stays whole, in one cluster: restore
+(`scripts/e2e_parts.py`). The weekly run, and one started by hand, is the job
+`e2e-whole`, every pass in one cluster: restore
 then copies what the other passes left, and crash_resume restarts a server with
 the history of the whole run. A PR without the
 label runs `ci.yml` only (the workspace suite, no cluster). The runner gets

@@ -37,9 +37,13 @@ e2e_passes=(
 
 # passes_of PART: the rows of part a, b or c, or every row for `all`. Fails when
 # a name is there twice, or a row is in no part or in one that does not exist, or
-# a pass other than a gate is in two.
+# a pass other than a gate is in two, and for any other PART.
 passes_of() {
   local row name parts seen=" "
+  case "${1:-}" in
+    all|["$e2e_parts"]) ;;
+    *) echo "error: no part '${1:-}': it is one of a, b and c, or all" >&2; return 1 ;;
+  esac
   for row in "${e2e_passes[@]}"; do
     read -r name parts _ <<<"$row"
     case "$seen" in *" $name "*) echo "error: the pass $name is twice in e2e-passes.sh" >&2; return 1 ;; esac

@@ -62,7 +62,7 @@
 # no Step may read a blob its workspace token does not cover, which the
 # Depot counts in both modes of `workspace.blobAuthz` and refuses in
 # `enforce`. It reads the Depot's counters before pass 1, after pass 8 and
-# after pass 9, and then makes one such read itself, which must be counted.
+# after pass 10, and then makes one such read itself, which must be counted.
 # A failure names the Run, the Step and the blob. It runs when there is no
 # filter or the filter is part of its name: `just test e2e depot-authz` runs
 # it alone, over its own Run.
@@ -95,10 +95,6 @@ cd "$root"
 . "$here/test-env.sh"
 # shellcheck source=deploy/kind/e2e-passes.sh
 . "$here/e2e-passes.sh"
-case "$part" in
-  all|["$e2e_parts"]) ;;
-  *) die "no part '$part': it is one of a, b and c, or all" ;;
-esac
 rows="$(passes_of "$part")" || exit 1
 if [ "$filter" = --list ]; then
   awk '{ print $1, $2 }' <<<"$rows"
@@ -225,6 +221,15 @@ kc rollout status deployment/registry -n "$tns" --timeout=180s
 
 # --- the build that ran beside all that ---------------------------------------
 waited=$SECONDS
+said=$SECONDS
+while kill -0 "$build_pid" 2>/dev/null; do
+  sleep 1
+  if [ $((SECONDS - said)) -ge 60 ]; then
+    said=$SECONDS
+    echo "    waiting for the build of the CLI and the test binaries ($((SECONDS - waited)) s); the last line of its output:"
+    tail -n 1 "$build_log"
+  fi
+done
 if wait "$build_pid"; then
   build_pid=""
   grep Finished "$build_log" || true
