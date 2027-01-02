@@ -136,6 +136,50 @@ body:has(.hero) .sl-markdown-content {
   line-height: 1.35;
 }
 
+/* Section headings of the sidebar and the phone drawer: full contrast, in the
+ * display face, with an icon tile (SectionIcons.astro). In the sidebar a line
+ * runs from the tile down the section's links. */
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry > .entry-title {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0;
+  font-family: var(--scarab-display), sans-serif;
+  font-size: 0.90625rem;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+:is(.sidebar-entries, .links-docs) > .container-sidebar-entry > .entry-title::before {
+  content: '';
+  flex: none;
+  width: 1.5625rem;
+  height: 1.5625rem;
+  background-size: cover;
+}
+.sidebar-entries > .container-sidebar-entry > .container-group-link {
+  margin-left: 0.78rem;
+  padding-left: 0.875rem;
+  border-left: 1px solid var(--border);
+}
+.sidebar-entries .entry-link[href] { color: var(--muted-foreground); }
+.sidebar-entries .entry-link[href]:hover { color: var(--foreground); }
+.sidebar-entries .entry-link[aria-current='page'] {
+  position: relative;
+  color: var(--scarab-emerald);
+}
+.sidebar-entries .entry-link[aria-current='page'] .entry-link-inner {
+  background: none;
+  color: inherit;
+}
+.sidebar-entries > .container-sidebar-entry > .container-group-link > .entry-link[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset-block: 0.25rem;
+  left: calc(-0.875rem - 1px);
+  width: 2px;
+  background: var(--scarab-emerald);
+}
+
 /* Lucode keeps the previous and next links on one line, so two long titles made
  * the page wider than a phone. */
 .pagination-links { flex-wrap: wrap; gap: 0.5rem; }
