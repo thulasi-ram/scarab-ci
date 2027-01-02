@@ -41,10 +41,13 @@ pub struct SelfApprovalDto {
     pub asked_by: Vec<String>,
     /// Whoever reads this answer is one of them, by any account of theirs.
     pub you_asked: bool,
-    /// Scarab does not know who started the Run, or a Run it follows, and the
-    /// Environment's `unknown_starter` is `two_approvals`: two different
-    /// people must approve, also where one is enough otherwise.
+    /// Scarab does not know who started the Run, or a Run it follows. Whoever
+    /// approves may be that person.
     pub starter_unknown: bool,
+    /// Because of that, two different people must approve, also where one is
+    /// enough otherwise. `false` where the Environment's `unknown_starter` is
+    /// `usual_approvals`.
+    pub two_people_needed: bool,
     /// Everyone else on the approver list together is not enough: the gate
     /// waits until an admin adds somebody, or it is rejected.
     pub nobody_left: bool,
@@ -69,6 +72,7 @@ pub(crate) async fn self_approval(
         asked_by: left_out.people,
         you_asked: left_out.viewer,
         starter_unknown: left_out.starter_unknown,
+        two_people_needed: left_out.two_people_needed,
         nobody_left: left_out.nobody_left,
     })
 }

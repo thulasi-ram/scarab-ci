@@ -299,7 +299,11 @@ this on.
 To ask for no second approval then, clear **Two people must approve when Scarab does not know who started a run**, or set
 `approval_gate.unknown_starter: usual_approvals`. The default is `two_approvals`. With `usual_approvals` such a Run needs the approvals the
 Environment asks for anyway, and at least one. An approver who pushes from an account they did not link can then approve that Run
-alone. Changing it to `usual_approvals` needs a step-up.
+alone. The gate says so while it waits: Scarab does not know who started the run, and whoever approves it may have started it. Changing it to
+`usual_approvals` needs a step-up.
+
+In the API, `self_approval.starter_unknown` of a waiting gate is `true` with either value, and `self_approval.two_people_needed` says whether two
+people must approve because of it.
 
 It holds for gates that wait now and Steps that have not launched. A Step that is running goes on. Turning it off again
 needs a step-up. In the API it is `approval_gate.self_approval`, `allow` or `refuse`; a write that leaves it out keeps what is stored. Servers

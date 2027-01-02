@@ -152,7 +152,7 @@ const production = () => orgEnvironments.find((e) => e.name === "production");
  *  production says of who may approve it. */
 export const ownRunInProduction = () =>
   production()?.protection.approval_gate?.self_approval === "refuse"
-    ? { asked_by: ["a.kim"], you_asked: true, starter_unknown: false, nobody_left: false }
+    ? { asked_by: ["a.kim"], you_asked: true, starter_unknown: false, two_people_needed: false, nobody_left: false }
     : undefined;
 
 /** `POST …/environments/{env}/approvers/confirm`: the person counts from now;

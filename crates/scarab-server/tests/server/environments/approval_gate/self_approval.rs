@@ -188,6 +188,9 @@ async fn one_approver_releases_an_unknown_starters_run_when_the_environment_says
     p.approval_gate.unknown_starter = UnknownStarter::UsualApprovals;
     let s = signed_in(p).await;
     let run = at_the_gate(&s, Start::Push).await;
+    let gate = &s.step_dto_as(&run, "approve", "bob").await["self_approval"];
+    assert_eq!(gate["starter_unknown"], true, "{gate}");
+    assert_eq!(gate["two_people_needed"], false, "{gate}");
     let (_, b) = approve_as(&s, &run, "bob").await;
     assert_eq!(b["released"], true, "{b}");
     s.tick(&run, 4).await;
@@ -236,6 +239,7 @@ async fn an_approver_who_reruns_the_deploy_does_not_approve_it() {
             "asked_by": ["alice", "bob"],
             "you_asked": true,
             "starter_unknown": false,
+            "two_people_needed": false,
             "nobody_left": false,
         }),
         "{gate}"

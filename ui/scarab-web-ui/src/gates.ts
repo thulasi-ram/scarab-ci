@@ -437,6 +437,7 @@ export type SelfApprovalLike = {
   asked_by: readonly string[];
   you_asked: boolean;
   starter_unknown: boolean;
+  two_people_needed: boolean;
   nobody_left: boolean;
 };
 
@@ -456,8 +457,10 @@ export function selfApprovalText(s: EnvironmentGateLike): string | null {
     const names = own.asked_by.join(", ");
     said.push(`${names} started or reran this run, so an approval from ${own.asked_by.length > 1 ? "them" : names} does not count.`);
   }
-  if (own.starter_unknown) {
+  if (own.two_people_needed) {
     said.push("Scarab does not know who started this run, so two different people must approve.");
+  } else if (own.starter_unknown) {
+    said.push("Scarab does not know who started this run. Whoever approves it may have started it.");
   }
   if (own.nobody_left) said.push("No other approver can release this gate. An admin has to add one.");
   return said.length > 0 ? said.join(" ") : null;

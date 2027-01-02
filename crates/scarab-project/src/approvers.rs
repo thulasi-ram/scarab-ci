@@ -107,9 +107,10 @@ pub struct LeftOut {
     pub people: Vec<String>,
     /// Whoever reads the page is one of them.
     pub viewer: bool,
-    /// Somebody else asked too, it is not known who, and two different people
-    /// must approve because of it.
+    /// Somebody else asked too, and it is not known who.
     pub starter_unknown: bool,
+    /// Two different people must approve because of it.
+    pub two_people_needed: bool,
     /// Everyone else on the approver list together is not enough.
     pub nobody_left: bool,
 }
@@ -170,7 +171,8 @@ impl ApproverRules {
         Some(LeftOut {
             people: asked.people.iter().map(|p| p.shown.clone()).collect(),
             viewer: asked.includes(viewer),
-            starter_unknown: self.two_people,
+            starter_unknown: asked.unknown,
+            two_people_needed: self.two_people,
             nobody_left: self.nobody_left(),
         })
     }
@@ -752,7 +754,8 @@ mod tests {
 
     /// An Environment that wants no more than its usual approvals when it is
     /// not known who started the Run.
-    /// Kills: the setting not read; one that also lets a known asker be
+    /// Kills: the setting not read; a page that says the starter is known where it
+    /// only needs no second approval; one that also lets a known asker be
     /// counted, or asks for nobody where no approver is listed; a caller that
     /// never said who asked, and lets one person release their own Run.
     #[test]
@@ -762,7 +765,15 @@ mod tests {
         let ok = |r: &ApproverRules, by: &[&str]| r.approval_violations(&strings(by)).is_empty();
         let unknown = one().asked_by(asked(&[], true));
         assert!(ok(&unknown, &["amy"]) && !ok(&unknown, &[]));
-        assert!(!unknown.left_out("amy").unwrap().starter_unknown);
+        let said = |r: &ApproverRules| {
+            let left_out = r.left_out("amy").unwrap();
+            (left_out.starter_unknown, left_out.two_people_needed)
+        };
+        assert_eq!(said(&unknown), (true, false));
+        let known = one().asked_by(asked(&["amy"], false));
+        assert_eq!(said(&known), (false, false));
+        let two = refusing(rules(&["amy", "bob"], Some(1), &[], &[], &[]));
+        assert_eq!(said(&two.asked_by(asked(&[], true))), (true, true));
         let reran = one().asked_by(asked(&["amy"], true));
         assert!(ok(&reran, &["bob"]) && !ok(&reran, &["amy"]));
         let unlisted = nobody().asked_by(asked(&[], true));

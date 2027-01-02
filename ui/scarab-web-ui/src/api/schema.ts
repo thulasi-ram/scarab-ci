@@ -10973,11 +10973,16 @@ export interface components {
              */
             nobody_left: boolean;
             /**
-             * @description Scarab does not know who started the Run, or a Run it follows, and the
-             *     Environment's `unknown_starter` is `two_approvals`: two different
-             *     people must approve, also where one is enough otherwise.
+             * @description Scarab does not know who started the Run, or a Run it follows. Whoever
+             *     approves may be that person.
              */
             starter_unknown: boolean;
+            /**
+             * @description Because of that, two different people must approve, also where one is
+             *     enough otherwise. `false` where the Environment's `unknown_starter` is
+             *     `usual_approvals`.
+             */
+            two_people_needed: boolean;
             /** @description Whoever reads this answer is one of them, by any account of theirs. */
             you_asked: boolean;
         };

@@ -40244,6 +40244,7 @@
           "asked_by",
           "you_asked",
           "starter_unknown",
+          "two_people_needed",
           "nobody_left"
         ],
         "properties": {
@@ -40260,7 +40261,11 @@
           },
           "starter_unknown": {
             "type": "boolean",
-            "description": "Scarab does not know who started the Run, or a Run it follows, and the\nEnvironment's `unknown_starter` is `two_approvals`: two different\npeople must approve, also where one is enough otherwise."
+            "description": "Scarab does not know who started the Run, or a Run it follows. Whoever\napproves may be that person."
+          },
+          "two_people_needed": {
+            "type": "boolean",
+            "description": "Because of that, two different people must approve, also where one is\nenough otherwise. `false` where the Environment's `unknown_starter` is\n`usual_approvals`."
           },
           "you_asked": {
             "type": "boolean",
