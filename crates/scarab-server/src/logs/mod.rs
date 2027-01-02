@@ -137,6 +137,18 @@ fn object_key(stream: &LogStreamId, sha256: &[u8]) -> String {
     )
 }
 
+/// The stream whose body is at `key`, for a key of [`object_key`].
+pub(crate) fn stream_of_body(key: &str) -> Option<LogStreamId> {
+    let (stream, _body) = key.strip_prefix("logs/")?.rsplit_once('/')?;
+    let (step, attempt) = stream.rsplit_once('/')?;
+    let (run, step) = step.split_once('/')?;
+    Some(LogStreamId {
+        run: RunId(run.into()),
+        step: StepId(step.into()),
+        attempt: AttemptId(attempt.into()),
+    })
+}
+
 /// SHA-256 of `data`.
 pub fn sha256(data: &[u8]) -> Vec<u8> {
     use sha2::Digest;

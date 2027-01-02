@@ -83,7 +83,7 @@ mod policies;
 /// a cloud identity last.
 mod schedules;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
-pub use db::{run_expiry, sql};
+pub use db::{file_deletions, run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
 pub use forge::repository_settings::{
@@ -347,7 +347,7 @@ impl PostgresDb {
     /// A transaction fenced on `writer`'s lease for `stream` (the resource
     /// derived from the stream id), holding its `log_streams` row `FOR
     /// UPDATE`: read first, and created from the stored rows only when
-    /// missing, unless the run's log was pruned. Refused when the stream is
+    /// missing, unless the log of its unit was pruned. Refused when the stream is
     /// not `open`.
     async fn begin_stream_fenced(
         &self,
@@ -372,15 +372,14 @@ impl PostgresDb {
             .map_err(db_err)?
             .map(|r| r.get("state"));
         if state.is_none() {
-            let pruned: bool = sqlx::query(
-                "SELECT EXISTS (SELECT 1 FROM log_prune_pending WHERE run_id = $1)
-                     OR EXISTS (SELECT 1 FROM log_streams WHERE run_id = $1 AND pruned) AS pruned",
-            )
-            .bind(&stream.run.0)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .get("pruned");
+            let unit = stream.unit();
+            let pruned: bool = sqlx::query_scalar("SELECT scarab_log_unit_pruned($1, $2, $3)")
+                .bind(&unit.run.0)
+                .bind(&unit.step.0)
+                .bind(&unit.attempt.0)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
             if pruned {
                 let _ = tx.rollback().await;
                 return Err(LogAppendError::Closed);
@@ -1715,6 +1714,9 @@ async fn drop_replaced_outbox_index(conn: &mut sqlx::PgConnection) -> Result<(),
     Ok(())
 }
 
+/// What the trigger `runs_files_being_deleted` refuses a Run with.
+const RUN_FILES_BEING_DELETED: &str = "SC409";
+
 fn db_err(e: sqlx::Error) -> DbError {
     match e {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => DbError::Unavailable,
@@ -1729,6 +1731,9 @@ fn db_err(e: sqlx::Error) -> DbError {
             ) =>
         {
             DbError::FenceTimeout
+        }
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(RUN_FILES_BEING_DELETED) => {
+            DbError::RunFilesBeingDeleted
         }
         other => DbError::Other(other.to_string()),
     }

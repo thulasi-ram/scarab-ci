@@ -424,7 +424,7 @@ impl InMemoryState {
                     && !u.purged
                     && after(k, &cursor.ledger)
                     && self.unit_streams(k).0 < u.stream_count as usize
-                    && !self.log_prune_pending.contains_key(&k.0)
+                    && !self.log_unit_pruned(k)
             })
             .collect();
         ledger.sort_by(|a, b| {
@@ -453,7 +453,7 @@ impl InMemoryState {
             .filter(|k| {
                 after(k, &cursor.legacy)
                     && !self.log_units.contains_key(*k)
-                    && !self.log_prune_pending.contains_key(&k.0)
+                    && !self.log_unit_pruned(k)
                     && !self.unit_running(k)
             })
             .collect();
@@ -488,7 +488,7 @@ impl InMemoryState {
                     && open(&k)
                     && !self.log_units.contains_key(&k)
                     && !self.log_legacy_units.contains(&k)
-                    && !self.log_prune_pending.contains_key(run)
+                    && !self.log_unit_pruned(&k)
                 {
                     recent.push((at, k));
                 }
@@ -688,7 +688,7 @@ impl LogStore for InMemoryDb {
 impl InMemoryState {
     /// The stream's `log_streams` row, created from its stored rows when
     /// missing (as the Postgres append function does). `None`: it is missing
-    /// and the run's log was pruned, so no stream row is made.
+    /// and the log of its unit was pruned, so no stream row is made.
     fn open_stream_row(
         &mut self,
         key: &(RunId, StepId, AttemptId),
@@ -697,16 +697,16 @@ impl InMemoryState {
         if let Some(s) = self.log_streams.get(key) {
             return Some(s.clone());
         }
-        let run = &key.0;
-        if self.log_prune_pending.contains_key(run)
-            || self
-                .log_streams
-                .iter()
-                .any(|((r, _, _), s)| r == run && s.pruned)
-        {
+        let unit = log_key(&scarab_engine::LogStreamId::new(&key.0, &key.1, &key.2).unit());
+        if self.log_unit_pruned(&unit) {
             return None;
         }
         Some(self.stream_row(key, now))
+    }
+
+    /// Whether the log of the unit `k` was pruned.
+    fn log_unit_pruned(&self, k: &(RunId, StepId, AttemptId)) -> bool {
+        self.log_streams.get(k).is_some_and(|s| s.pruned)
     }
 
     /// How many streams of the unit `k` (its main stream and its sidecar

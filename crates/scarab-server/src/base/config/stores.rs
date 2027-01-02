@@ -255,6 +255,20 @@ impl RunExpiry {
     }
 }
 
+/// `SCARAB_RUN_FILE_DELETION`: whether an admin can delete the files of one Run
+/// before their period is over. Unset or blank is on. Another word than `on` and
+/// `off` is refused: a typo in `off` must not delete.
+pub(super) fn run_file_deletion(
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<bool, ConfigError> {
+    let raw = env("SCARAB_RUN_FILE_DELETION").unwrap_or_default();
+    match raw.trim() {
+        "" | "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(ConfigError::InvalidRunFileDeletion(other.to_string())),
+    }
+}
+
 /// `SCARAB_RETENTION_RUN_DAYS`; unset or blank is the default.
 pub(super) fn run_retention_days(
     env: &impl Fn(&str) -> Option<String>,

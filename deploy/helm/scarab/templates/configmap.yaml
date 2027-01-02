@@ -213,6 +213,9 @@ data:
   {{- with include "scarab.depotExpiryBatch" . }}
   SCARAB_DEPOT_EXPIRY_BATCH: {{ . | quote }}
   {{- end }}
+  {{- with include "scarab.runFileDeletion" . }}
+  SCARAB_RUN_FILE_DELETION: {{ . | quote }}
+  {{- end }}
   {{- if .Values.secrets.githubAppPemSecret.name }}
   {{- /* File-mounted App PEM (enh 245a99c): the path is not sensitive — only
          the mounted Secret is — so it belongs in the ConfigMap. */}}

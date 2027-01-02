@@ -948,6 +948,20 @@ async fn value_at(
     }
 }
 
+/// Whether `text` holds a value that `org` has now, by the rules of this check: what
+/// is kept for good must not. Call it after a passkey: it says whether a guess is right.
+pub(crate) async fn holds_a_secret_of(
+    st: &AppState,
+    org: &str,
+    text: &str,
+) -> Result<bool, ApiError> {
+    let Some(secrets) = st.secrets.as_deref() else {
+        return Ok(false);
+    };
+    let (matches, _) = search(st, secrets, org, text.as_bytes()).await?;
+    Ok(!matches.is_empty())
+}
+
 /// Compare `paste` with every value `org` holds now.
 async fn search(
     st: &AppState,

@@ -275,6 +275,25 @@ impl RunFileStore for PostgresDb {
             .iter()
             .map(|r| r.from_run.as_ref().map(|f| f.0.as_str()))
             .collect();
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let sources: Vec<&str> = from_runs.iter().flatten().copied().collect();
+        if !sources.is_empty() {
+            // A request to delete a source's files holds its row: one of the two sees
+            // the other.
+            sqlx::query(crate::sql::file_deletions::LOCK_SOURCES)
+                .bind(&sources)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let deleted: bool = sqlx::query_scalar(crate::sql::file_deletions::SOURCE_DELETED)
+                .bind(&sources)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            if deleted {
+                return Err(DbError::SourceFilesDeleted);
+            }
+        }
         // One statement: every row or none.
         sqlx::query(
             "INSERT INTO run_file_inputs
@@ -290,7 +309,7 @@ impl RunFileStore for PostgresDb {
         .bind(&uploads)
         .bind(&from_runs)
         .bind(now.0)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|e| match e {
             sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION) => {
@@ -298,7 +317,7 @@ impl RunFileStore for PostgresDb {
             }
             other => db_err(other),
         })?;
-        Ok(())
+        tx.commit().await.map_err(db_err)
     }
 
     async fn run_file_roots(&self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {

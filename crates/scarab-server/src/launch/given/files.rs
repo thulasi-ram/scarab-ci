@@ -22,11 +22,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use scarab_engine::ports::{Claim, RunFileRoot, Upload, UploadOwner};
-use scarab_engine::{Db, DbError, RunId, Timestamp};
+use scarab_engine::{Db, DbError, FilesRead, RunFileKind, RunId, Timestamp};
 use scarab_pipeline::{ParamSpec, PipelineIr, FILE_INPUT_HINT};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::base::closed_files::said;
 use crate::depot::run_files::{read_run_file, ReadFailed, RunFileDepot};
 use crate::launch::origin::TriggerError;
 
@@ -263,6 +264,9 @@ pub enum FileRefusal {
     /// this far.
     #[error("upload `{upload}` is already used by Run `{run}`")]
     Claimed { upload: String, run: String },
+    /// An admin has had the reused file deleted (410).
+    #[error("{0}")]
+    Deleted(String),
     /// The server cannot store or read a file (503).
     #[error("{0}")]
     Unavailable(String),
@@ -593,6 +597,12 @@ impl ReuseContext<'_, '_> {
         let Some(stored) = PinnedFile::of(&params, &param) else {
             return Err(not_reusable(name, &run, &param));
         };
+        if let Some(why) = deleted_by_an_admin(db, &run)
+            .await
+            .map_err(FileRefusal::Db)?
+        {
+            return Err(FileRefusal::Deleted(format!("`{name}`: {why}")));
+        }
         // Every row of one input holds the same bytes: the first will do.
         let Some(row) = db
             .run_file_roots(&run)
@@ -666,6 +676,17 @@ impl ReuseContext<'_, '_> {
         }
         Ok(canonical_org(self.connections, &org).await? == self.owner.org)
     }
+}
+
+/// Why no Run may take a file of `run` any more, when an admin has had its uploaded
+/// files deleted. The Depot can still have the bytes.
+async fn deleted_by_an_admin(db: &dyn Db, run: &RunId) -> Result<Option<String>, DbError> {
+    let kind = RunFileKind::UploadedFiles;
+    let deletions = db.run_file_deletions(run).await?;
+    let closing = deletions
+        .iter()
+        .find(|d| d.closes(kind, FilesRead::OfTheRun));
+    Ok(closing.map(|d| said(d, kind)))
 }
 
 /// Why a reused file's bytes cannot be used.
@@ -875,8 +896,11 @@ impl CheckedFiles<'_> {
                 ))
             }
         };
-        db.insert_run_file_roots(run, &rows, now).await?;
-        Ok(())
+        match db.insert_run_file_roots(run, &rows, now).await {
+            // Asked for after the file was checked. No Step reads what was copied.
+            Err(e @ DbError::SourceFilesDeleted) => Err(not_stored(run, e.to_string(), false)),
+            stored => Ok(stored?),
+        }
     }
 
     /// Read each file once and store it at each of its paths: the rows to

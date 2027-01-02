@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use scarab_engine::{AttemptId, RunId, StepId};
+use scarab_engine::{AttemptId, Db, FilesRead, RunFileKind, RunId, StepId};
 use scarab_identity::Action;
 use scarab_storage::ChunkedRead;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use super::read::file_params::declared_file_path;
 use crate::auth::{access_log, authorize_scoped, authorize_scoped_caller};
+use crate::base::closed_files::ClosedFiles;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::depot::run_files::{open_run_file, ReadFailed};
@@ -58,7 +59,11 @@ fn of_record_index(
     get,
     path = "/v1/runs/{id}/artifacts",
     params(("id" = String, Path, description = "run id")),
-    responses((status = 200, body = [ArtifactDto]), (status = 404, description = "no such run"))
+    responses(
+        (status = 200, body = [ArtifactDto]),
+        (status = 410, description = "an admin deleted these artifacts before their retention ended"),
+        (status = 404, description = "no such run")
+    )
 )]
 pub(crate) async fn list_artifacts(
     State(st): State<AppState>,
@@ -68,10 +73,15 @@ pub(crate) async fn list_artifacts(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
-    if st.db.run_status(&run).await?.is_none() {
-        return Err(ApiError::NotFound);
+    let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
+    let closed = ClosedFiles::of(st.db.as_ref(), &run).await?;
+    let mut artifacts = st.db.artifacts_of_run(&run).await?;
+    artifacts.retain(|a| !closed.closes(RunFileKind::Artifacts, &a.step, &a.attempt));
+    if artifacts.is_empty() && status.is_terminal() {
+        closed
+            .refuse_all_of(st.db.as_ref(), &run, RunFileKind::Artifacts)
+            .await?;
     }
-    let artifacts = st.db.artifacts_of_run(&run).await?;
     let of_record = of_record_index(&artifacts);
     Ok(Json(
         artifacts
@@ -117,6 +127,7 @@ pub struct ArtifactVersionQuery {
     ),
     responses(
         (status = 200, description = "the artifact bytes"),
+        (status = 410, description = "an admin deleted these artifacts before their retention ended"),
         (status = 404, description = "no such artifact"),
         (status = 429, description = "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"),
         (status = 503, description = "the artifact store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)")
@@ -142,8 +153,18 @@ pub(crate) async fn download_artifact(
         _ => of_record_index(&artifacts)
             .get(&name)
             .map(|&i| &artifacts[i]),
-    }
-    .ok_or(ApiError::NotFound)?;
+    };
+    let closed = ClosedFiles::of(st.db.as_ref(), &run).await?;
+    let Some(artifact) = artifact else {
+        closed
+            .refuse_all_of(st.db.as_ref(), &run, RunFileKind::Artifacts)
+            .await?;
+        return Err(ApiError::NotFound);
+    };
+    closed.refuse(
+        RunFileKind::Artifacts,
+        FilesRead::Attempt(&artifact.step, Some(&artifact.attempt)),
+    )?;
     access_log::note_step(&artifact.step.0);
     access_log::note_attempt(&artifact.attempt.0);
     let read = store
@@ -208,7 +229,7 @@ fn is_pdf(content_type: &str) -> bool {
             `Content-Disposition: attachment` and the file's name", content_type = "application/octet-stream"),
         (status = 403, description = "the caller may not read the Run"),
         (status = 404, description = "no such Run, or the Run has no file input `name`"),
-        (status = 410, description = "the file has expired; it is kept 14 days after the Run ends"),
+        (status = 410, description = "the file has expired (it is kept 14 days after the Run ends), or an admin deleted it before"),
         (status = 429, description = "the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After`"),
         (status = 503, description = "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows (with `Retry-After`). A download's own slots: downloads never use up the slots uploads and dispatches take")
     )
@@ -229,6 +250,9 @@ pub(crate) async fn download_file_input(
         return Err(ApiError::NotFound);
     }
     let stored = PinnedFile::of(&st.db.run_params(&run).await?, &name).ok_or(ApiError::NotFound)?;
+    ClosedFiles::of(st.db.as_ref(), &run)
+        .await?
+        .refuse(RunFileKind::UploadedFiles, FilesRead::OfTheRun)?;
     let path = declared_file_path(st.db.run_ir(&run).await?, &name).ok_or(ApiError::NotFound)?;
     let root = st
         .db
@@ -619,13 +643,14 @@ async fn workspace_walk(
 
 /// Read a step's output snapshot root hash, or `None` if it produced none.
 /// With `attempt`, reads that attempt's immutable root (ADR-0056) instead of
-/// the latest evidence.
+/// the latest evidence. 410 when an admin has had the output deleted.
 async fn step_snapshot_root(
     st: &AppState,
     run: &RunId,
     step: &StepId,
     attempt: Option<&str>,
 ) -> Result<Option<scarab_storage::TreeHash>, ApiError> {
+    refuse_closed_output(st.db.as_ref(), run, step, attempt).await?;
     let root = match attempt {
         Some(a) => {
             st.db
@@ -635,6 +660,28 @@ async fn step_snapshot_root(
         None => st.db.step_output(run, step).await?,
     };
     Ok(root.map(scarab_storage::TreeHash))
+}
+
+/// 410 when an admin has had the output deleted that `attempt` of `step` stored, or
+/// the one its latest evidence is from.
+pub(crate) async fn refuse_closed_output(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepId,
+    attempt: Option<&str>,
+) -> Result<(), ApiError> {
+    let closed = ClosedFiles::of(db, run).await?;
+    if closed.is_empty() {
+        return Ok(());
+    }
+    let attempt = match attempt {
+        Some(a) => Some(AttemptId(a.to_string())),
+        None => db.step_evidence_attempt(run, step).await?,
+    };
+    closed.refuse(
+        RunFileKind::Outputs,
+        FilesRead::Attempt(step, attempt.as_ref()),
+    )
 }
 
 /// List a directory of a step's workspace snapshot
@@ -654,6 +701,7 @@ async fn step_snapshot_root(
     ),
     responses(
         (status = 200, body = WorkspaceListing),
+        (status = 410, description = "an admin deleted these stored outputs before their retention ended"),
         (status = 404, description = "no such run/path or browse disabled"),
         (status = 503, description = "the workspace store could not be read now")
     )
@@ -743,6 +791,7 @@ pub(crate) async fn list_workspace(
         (status = 200, description = "the file bytes. For a symlink the body is the link \
             TARGET PATH (that is all the snapshot stores for it), flagged by the \
             `X-Scarab-Symlink: 1` response header — it is never the target's content"),
+        (status = 410, description = "an admin deleted these stored outputs before their retention ended"),
         (status = 404, description = "no such file or browse disabled"),
         (status = 429, description = "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"),
         (status = 503, description = "the workspace store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)")

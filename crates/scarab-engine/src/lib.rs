@@ -23,6 +23,7 @@
 pub mod delivery;
 mod event;
 mod executor;
+mod file_deletion;
 mod gate_stop;
 mod inputs;
 mod intervention;
@@ -60,6 +61,9 @@ pub use event::{
     SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,
     GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF,
     STEP_SKIPPED_BY_CONDITION,
+};
+pub use file_deletion::{
+    FileDeletionProgress, FileDeletionState, FilesRead, RunFileDeletion, RunFileKind,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
@@ -1806,6 +1810,13 @@ pub enum DbError {
     /// builds it again when it starts.
     #[error("the index runs_start_key_idx is missing or invalid, so no Run was started with an Idempotency key")]
     StartKeysUnenforced,
+    /// The Run's files are being deleted before their period is over, so it does
+    /// not go on and its snapshots are not pinned.
+    #[error("the files of this run are being deleted")]
+    RunFilesBeingDeleted,
+    /// An admin had the uploaded files of the Run deleted that a new Run takes one from.
+    #[error("an admin deleted the files of the run that this run takes a file from")]
+    SourceFilesDeleted,
     #[error("db error: {0}")]
     Other(String),
 }

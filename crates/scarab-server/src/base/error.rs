@@ -160,6 +160,14 @@ impl From<DbError> for ApiError {
                           the request again after that"
                     .into(),
             },
+            DbError::RunFilesBeingDeleted => ApiError::Coded {
+                status: StatusCode::CONFLICT,
+                code: "files_being_deleted",
+                message: "an admin is deleting files of this run, and it cannot be rerun, retried \
+                          or pinned until that is finished; GET /v1/runs/{id}/file-deletions \
+                          shows how far it is"
+                    .into(),
+            },
             e => ApiError::Db(e),
         }
     }

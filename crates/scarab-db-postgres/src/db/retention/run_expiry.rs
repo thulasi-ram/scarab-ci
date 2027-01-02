@@ -26,6 +26,7 @@ pub const RUN_TABLES: &[&str] = &[
     "leases",
     "log_chunks",
     "log_prune_pending",
+    "log_redeletes",
     "artifacts",
     "depot_drain_records",
     "depot_fence_borrows",
@@ -41,6 +42,8 @@ pub const RUN_TABLES: &[&str] = &[
     "step_up_requests",
     "webauthn_challenges",
     "org_security_events",
+    "run_file_deletions",
+    "run_file_deletion_kinds",
     "cache_entries",
     "event_relay_refused",
 ];

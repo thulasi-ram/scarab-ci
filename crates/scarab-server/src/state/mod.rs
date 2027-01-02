@@ -290,6 +290,9 @@ pub struct AppState {
     /// Removes a person from the whole install and lets them back in
     /// (ADR-0111 §3). `None` without login, and then the routes answer 404.
     pub(crate) person_access: Option<Arc<oauth::PersonAccess>>,
+    /// Deletes the files of one Run early. `None` without Postgres, and then the
+    /// routes answer 404.
+    pub(crate) run_file_deletions: Option<Arc<crate::api::runs::file_deletions::RunFileDeletions>>,
     /// What an org's repositories set for themselves, read at once.
     pub(crate) repository_settings: Option<Arc<scarab_db_postgres::PostgresDb>>,
     /// How long a new token and a new session last at most (ADR-0111 §6).
@@ -513,6 +516,7 @@ impl AppState {
             oauth_providers: Vec::new(),
             sign_in_reads: crate::base::config::SignInReads::default(),
             person_access: None,
+            run_file_deletions: None,
             repository_settings: None,
             credential_limits: crate::base::config::CredentialLimits::default(),
             access_log: crate::base::config::AccessLog::default(),
@@ -1428,6 +1432,15 @@ impl AppState {
     /// Remove people from the whole install, and restore them (ADR-0111 §3).
     pub fn with_person_access(mut self, access: Arc<oauth::PersonAccess>) -> Self {
         self.person_access = Some(access);
+        self
+    }
+
+    /// Let an admin delete the files of one Run early.
+    pub fn with_run_file_deletions(
+        mut self,
+        deletions: crate::api::runs::file_deletions::RunFileDeletions,
+    ) -> Self {
+        self.run_file_deletions = Some(Arc::new(deletions));
         self
     }
 

@@ -89,3 +89,20 @@ pub const LOCK_ENDED_RUN: &str = concat!(
     ended!(),
     " FOR SHARE"
 );
+
+/// A row in `log_streams`, `closed` and `pruned` at `$2`, for each log unit of Run
+/// `$1` that has none: its Attempts, the shared services of its Takes, and what has
+/// a ledger. Such a unit takes no new stream (`scarab_log_unit_pruned`).
+pub const TOMBSTONE_UNITS: &str =
+    "INSERT INTO log_streams (run_id, step_id, attempt_id, next_seq, byte_len,
+                          state, pruned, updated_at)
+     SELECT $1, u.step_id, u.attempt_id, 0, 0, 'closed', true, $2
+     FROM (SELECT step_id, attempt_id FROM attempts WHERE run_id = $1
+           UNION SELECT 'service:' || name, 't' || take FROM run_services WHERE run_id = $1
+           UNION SELECT step_id, attempt_id FROM log_units WHERE run_id = $1
+           UNION SELECT step_id, attempt_id FROM log_legacy_units WHERE run_id = $1) u
+     ON CONFLICT (run_id, step_id, attempt_id) DO NOTHING";
+
+/// Queue Run `$1`, pruned at `$2`, for the second delete of its bodies.
+pub const QUEUE_LOG_REDELETE: &str = "INSERT INTO log_redeletes (run_id, pruned_at) VALUES ($1, $2)
+     ON CONFLICT (run_id) DO UPDATE SET pruned_at = $2";

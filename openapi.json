@@ -23842,6 +23842,21 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "an admin deleted these artifacts before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -23913,6 +23928,21 @@
           },
           "404": {
             "description": "no such artifact",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "an admin deleted these artifacts before their retention ended",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24086,6 +24116,337 @@
           },
           "404": {
             "$ref": "#/components/responses/NotHere"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/runs/{id}/file-deletions": {
+      "get": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "Who deleted files of a run, and why",
+        "operationId": "list_file_deletions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "run id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileDeletionDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Unreadable"
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the caller may not read the run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "Delete a run's files before their retention ends",
+        "description": "Stored outputs, uploaded files and secret inputs are deleted when their own retention\nends, and not before: a request that names `outputs` is refused.\n\nAdmin of the run's org, in a browser, each time with a passkey.",
+        "operationId": "delete_run_files",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "run id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileDeletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "nobody can read the files any more; their bytes go in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileDeletionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "nothing to delete is named, or the reason is empty, too long or holds the value of a secret of the org",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StepUpRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CodedError"
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the deletion could not be recorded, so nothing was deleted; try again",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/runs/{id}/file-deletions/preview": {
+      "get": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "Which runs still need files of a run",
+        "operationId": "preview_file_deletion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "run id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileDeletionPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Unreadable"
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the caller may not read the run, or is not an admin of the org",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -24337,7 +24698,7 @@
             }
           },
           "409": {
-            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`",
+            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`",
             "content": {
               "text/plain": {
                 "schema": {
@@ -24639,6 +25000,21 @@
           },
           "404": {
             "$ref": "#/components/responses/NotHere"
+          },
+          "410": {
+            "description": "an admin deleted these logs before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -24787,7 +25163,7 @@
             }
           },
           "410": {
-            "description": "the file has expired; it is kept 14 days after the Run ends",
+            "description": "the file has expired (it is kept 14 days after the Run ends), or an admin deleted it before",
             "content": {
               "text/plain": {
                 "schema": {
@@ -25227,6 +25603,21 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "an admin deleted these logs before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -25328,6 +25719,21 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "an admin deleted these logs before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -25381,6 +25787,21 @@
           },
           "404": {
             "description": "no such run",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "files of the run are being deleted early: `{code: \"files_being_deleted\", message}`",
             "content": {
               "text/plain": {
                 "schema": {
@@ -25851,6 +26272,21 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "an admin deleted these logs before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -25949,6 +26385,21 @@
           },
           "404": {
             "description": "no such run or step, the step has no attempt yet, or `attempt` is not one of the step's attempt ids (the message lists them)",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "an admin deleted these logs before their retention ended",
             "content": {
               "text/plain": {
                 "schema": {
@@ -26134,7 +26585,7 @@
             }
           },
           "409": {
-            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`",
+            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`",
             "content": {
               "text/plain": {
                 "schema": {
@@ -26238,7 +26689,7 @@
             }
           },
           "409": {
-            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`",
+            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`",
             "content": {
               "text/plain": {
                 "schema": {
@@ -26552,7 +27003,7 @@
             }
           },
           "409": {
-            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`",
+            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`",
             "content": {
               "text/plain": {
                 "schema": {
@@ -26673,6 +27124,21 @@
               }
             }
           },
+          "410": {
+            "description": "an admin deleted these stored outputs before their retention ended",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "the workspace store could not be read now",
             "content": {
@@ -26760,6 +27226,21 @@
           },
           "404": {
             "description": "no such file or browse disabled",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "an admin deleted these stored outputs before their retention ended",
             "content": {
               "text/plain": {
                 "schema": {
@@ -31755,6 +32236,164 @@
           }
         }
       },
+      "FileDeletionDto": {
+        "type": "object",
+        "description": "A request to delete files of a run.",
+        "required": [
+          "id",
+          "requested_by",
+          "requested_at",
+          "reason",
+          "kinds"
+        ],
+        "properties": {
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When every kind was deleted (unix ms). Until then the run cannot be rerun,\nretried or pinned."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileDeletionKindDto"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/PersonDto"
+          }
+        }
+      },
+      "FileDeletionKindDto": {
+        "type": "object",
+        "description": "How far the deletion of one kind of file is.",
+        "required": [
+          "kind",
+          "state",
+          "objects",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their size.",
+            "minimum": 0
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`logs` | `artifacts` | `outputs` | `uploaded_files` | `secret_inputs`."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Says what a `waiting` kind waits for."
+          },
+          "objects": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Objects removed from the bucket until now.",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`waiting`: nobody can read them through Scarab, and their bytes are still\nstored. `deleting`. `finished`: a listing of the bucket showed that none is\nleft."
+          }
+        }
+      },
+      "FileDeletionPreviewDto": {
+        "type": "object",
+        "description": "What deleting a run's files would leave, and what stands against it.",
+        "required": [
+          "needed_by",
+          "needed_by_more"
+        ],
+        "properties": {
+          "needed_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedingRunDto"
+            },
+            "description": "Up to 5 of those runs."
+          },
+          "needed_by_more": {
+            "type": "boolean",
+            "description": "There are, or may be, more of them than `needed_by` names."
+          },
+          "outputs_needed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many stored outputs another run needs. Each stays whole. Absent when it\ncannot be told now.",
+            "minimum": 0
+          },
+          "outputs_refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the stored outputs cannot be asked for, if they cannot."
+          },
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the files cannot be deleted now, if they cannot."
+          }
+        }
+      },
+      "FileDeletionRequest": {
+        "type": "object",
+        "description": "Which files of a Run to delete, and why.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "boolean",
+            "description": "A file published as an artifact is in the step's stored output too: this alone\nleaves it there."
+          },
+          "logs": {
+            "type": "boolean",
+            "description": "What its steps and services printed."
+          },
+          "outputs": {
+            "type": "boolean",
+            "description": "The stored outputs of its steps, with the files uploaded for the run and the\nsecrets typed for it. Refused: this server cannot delete them early."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in 1 to 200 characters. It is kept for good and shown to everybody who\ncan read the run: do not paste what leaked."
+          }
+        },
+        "additionalProperties": false
+      },
       "ForgeGroupDto": {
         "type": "object",
         "description": "A forge team approvers may name, with Scarab's copy of who is in it.",
@@ -34640,6 +35279,26 @@
               "null"
             ],
             "description": "The repository whose own approver list it is."
+          }
+        }
+      },
+      "NeedingRunDto": {
+        "type": "object",
+        "description": "A run that needs a stored output.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its number in its repository."
           }
         }
       },

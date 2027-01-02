@@ -3,6 +3,7 @@ mod cache_pg;
 mod chart_items;
 mod cloud_identities;
 mod environment_maintainers;
+mod file_deletions;
 mod forge_registry;
 mod list_runs;
 mod org_environments;

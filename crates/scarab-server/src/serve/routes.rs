@@ -760,6 +760,21 @@ fn route_list(routes: Routes) -> Routes {
             unpin_run_snapshots,
         )
         .post("/v1/runs/{id}/cancel", &ops::RUN_CANCEL, cancel_run)
+        .post(
+            "/v1/runs/{id}/file-deletions",
+            &ops::RUN_FILES_DELETE,
+            crate::api::runs::file_deletions::delete_run_files,
+        )
+        .get(
+            "/v1/runs/{id}/file-deletions",
+            &ops::RUN_READ,
+            crate::api::runs::file_deletions::list_file_deletions,
+        )
+        .get(
+            "/v1/runs/{id}/file-deletions/preview",
+            &ops::RUN_READ,
+            crate::api::runs::file_deletions::preview_file_deletion,
+        )
         .get(
             "/v1/runs/{id}/artifacts",
             &ops::RUN_ARTIFACTS_READ,

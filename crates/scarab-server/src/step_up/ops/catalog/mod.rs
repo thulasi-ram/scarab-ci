@@ -338,6 +338,25 @@ pub static TOKEN_REVOKE_OWN: Op = op(
 // read-only token must not revoke its owner's other tokens.
 .not_by_token();
 
+// The reason is redacted: an `op.authorised` event is kept for good, also for a
+// request that is then refused since its reason held a secret.
+pub static RUN_FILES_DELETE: Op = op(
+    "run.files.delete",
+    "Delete a run's files early",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the caller, the run and the request are checked",
+    },
+    Recorded::InTransaction,
+    "not in §3: it deletes what an audit may ask for",
+    ADMIN,
+    OrgOf::Run,
+    &["/reason"],
+    &["path:id"],
+)
+// A stolen token must not send its person a prompt that deletes evidence.
+.browser_only();
+
 pub static RUN_CANCEL: Op = op(
     "run.cancel",
     "Cancel a run",
@@ -1697,7 +1716,7 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 158] = [
+pub static ALL: [&Op; 159] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1740,6 +1759,7 @@ pub static ALL: [&Op; 158] = [
     &PERSON_REMOVE,
     &PERSON_RESTORE,
     &RUN_CANCEL,
+    &RUN_FILES_DELETE,
     &GATE_REJECT,
     &PRIVILEGE_GRANT_DELETE,
     &PLUGIN_UNINSTALL,
