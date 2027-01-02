@@ -42,6 +42,7 @@ macro_rules! contract_test {
                 };
                 let db = PostgresDb::with_pool(tdb.pool.clone());
                 db.migrate().await.unwrap();
+                scarab_testkit::serve_org(&db, "acme").await;
                 $contract(&db, &db).await;
                 tdb.cleanup().await;
             }

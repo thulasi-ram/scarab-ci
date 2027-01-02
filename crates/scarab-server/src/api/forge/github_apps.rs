@@ -467,8 +467,13 @@ pub(crate) async fn register_installation_connection(
     // The decision is made under the store's hold; whether it asked for a
     // confirmation is kept beside the reason it gives.
     let needs_confirmation = std::sync::atomic::AtomicBool::new(false);
+    // It serves no Org yet, so no role ends with this.
+    let change = scarab_forge::ConnectionChange {
+        by: "server:github_app_installation",
+        at: st.clock.now().await.0,
+    };
     let assigned = connections
-        .assign_connection_org(&id, &app.org, &|view| {
+        .assign_connection_org(&id, &app.org, change, &|view| {
             let refusal = app_installation_refusal(view, app, inst, by)?;
             needs_confirmation.store(
                 matches!(refusal, Refusal::NeedsConfirmation),

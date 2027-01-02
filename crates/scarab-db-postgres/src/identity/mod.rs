@@ -163,12 +163,42 @@ pub(crate) async fn refuse_removed(
     Ok(())
 }
 
+/// SQL: nobody can act as the Principal `subject` names. Nobody has signed in
+/// as it and it has no account to sign in with: a placeholder migration 0093
+/// made for a binding that named nobody. One that holds Owner or Admin cannot
+/// administer an Org.
+pub(crate) fn nobody_can_act_as(subject: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM principals p
+                  WHERE p.id = {subject} AND p.claimed_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM principal_identities i
+                                     WHERE i.principal_id = p.id))"
+    )
+}
+
+/// The transaction-scoped advisory lock every change to who serves `org`
+/// takes (git-bug 19b0a45), and every import of the roles its forge gives: an
+/// assign of a connection to it, a bind of a repo into it, the removal of its
+/// last connection. They then run one after the other, so a check one of them
+/// makes cannot be undone by the other before it writes. Taken before
+/// [`lock_org_roles`] and before any row.
+pub(crate) async fn lock_org(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("scarab:org:{org}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Holds the transaction's lock on `org`'s native role changes until it
 /// ends, so whether a change leaves the Org an Owner is decided on rows no
 /// other change is writing. An advisory lock, because a first grant is a new
 /// row that no row lock covers. Imports do not take it: they write only
 /// `import` rows, which never hold Owner.
-async fn lock_org_roles(
+pub(crate) async fn lock_org_roles(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
 ) -> Result<(), scarab_identity::IdentityError> {

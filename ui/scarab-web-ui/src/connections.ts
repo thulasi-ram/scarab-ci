@@ -270,3 +270,71 @@ export function waitingIntro(n: number): string {
     ? "Scarab could not prove this account owns an organization of the same name, so it serves none until you choose."
     : "Scarab could not prove these accounts own organizations of the same names, so they serve none until you choose.";
 }
+
+/** What the Remove dialog and the Members page read of an org's roles from the
+ *  forge. */
+export interface ForgeRolesLike {
+  people: number;
+  including_you: boolean;
+  admins_kept: number;
+  only_connection?: string | null;
+  unchecked?: {
+    people: number;
+    reason: "no_connection" | "other_forge" | "no_answer";
+    since?: number | null;
+  } | null;
+}
+
+/** How an org with no connection left is connected again. An installation of
+ *  the server's own GitHub App does not join an org that exists. */
+function connectAgain(org: string, c: { kind: string; github_app_id?: number | null }): string {
+  if (c.kind !== "github") return "add a connection again";
+  return c.github_app_id != null
+    ? "choose Find installations on its GitHub App"
+    : `register a GitHub App of ${org}'s own, as installing the server's App again does not connect ${org}`;
+}
+
+/** What removing connection `c` of `org` does to the roles the forge gave, in
+ *  paragraphs; none when another connection still checks them. */
+export function lastConnectionNotes(
+  org: string,
+  c: { id: string; kind: string; github_app_id?: number | null },
+  r: ForgeRolesLike,
+): string[] {
+  if (r.only_connection !== c.id) return [];
+  const notes: string[] = [];
+  if (r.people > 0) {
+    notes.push(
+      `It is the only connection of ${org}, so nothing would tell Scarab any more who leaves. ` +
+        `${r.people} ${r.people === 1 ? "person loses" : "people lose"} the roles the forge gave them there, at once` +
+        `${r.including_you ? ", and you are one of them" : ""}. Roles an admin gave stay.`,
+      `To give them back, an admin of ${org} has to ${connectAgain(org, c)}, enable the repositories, and use ` +
+        "Re-sync collaborators on each one's Access page. " +
+        "API tokens and places on approver lists and in groups are kept, and do nothing for somebody with no role left.",
+    );
+  }
+  if (r.admins_kept > 0) {
+    notes.push(
+      `${r.admins_kept} ${r.admins_kept === 1 ? "admin keeps a role" : "admins keep a role"} the forge gave, because nobody else can administer ${org}.`,
+    );
+  }
+  return notes;
+}
+
+/** The Members page's warning that nobody checks roles the forge gave, or null
+ *  while somebody does. `when` words a time. */
+export function uncheckedRolesNote(r: ForgeRolesLike, when: (at: number) => string): string | null {
+  const u = r.unchecked;
+  if (!u) return null;
+  const why = {
+    no_connection: "no connection serves this org",
+    other_forge: "no connection of this org is on the forge they signed in through",
+    no_answer: "the forge does not answer the org's connection",
+  }[u.reason];
+  const one = u.people === 1;
+  return (
+    `Nobody checks whether ${u.people} ${one ? "person" : "people"} with a role from the forge ${one ? "is" : "are"} still there: ${why}` +
+    `${u.since != null ? `, since ${when(u.since)}` : ""}. ` +
+    "Somebody who leaves keeps the role until an admin revokes it."
+  );
+}

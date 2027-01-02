@@ -280,6 +280,13 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("GET", "/v1/orgs/{org}/principals", "access.read", "READ", "NO"),
     ("GET", "/v1/orgs/{org}/members", "access.read", "READ", "NO"),
+    (
+        "GET",
+        "/v1/orgs/{org}/forge-roles",
+        "access.read",
+        "READ",
+        "NO",
+    ),
     ("GET", "/v1/orgs/{org}/members/{id}", "access.read", "READ", "NO"),
     ("GET", "/v1/orgs/{org}/visitors", "access.read", "READ", "NO"),
     ("GET", "/v1/orgs/{org}/tokens", "access.read", "READ", "NO"),

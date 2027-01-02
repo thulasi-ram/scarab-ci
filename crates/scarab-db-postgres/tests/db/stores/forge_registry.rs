@@ -148,7 +148,12 @@ async fn registration_and_resolution_round_trip() {
     assert!(db.resolve(&repo("acme", "api")).await.unwrap().is_none());
 
     // Deleting a connection cascades its bindings.
-    db.delete_connection("gh-acme").await.unwrap();
+    db.delete_connection(
+        "gh-acme",
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
     assert!(db.get_connection("gh-acme").await.unwrap().is_none());
     assert!(db.resolve(&repo("acme", "web")).await.unwrap().is_none());
     assert!(db.repos_of("gh-acme").await.unwrap().is_empty());
@@ -534,8 +539,18 @@ async fn orgs_are_recorded_and_outlive_their_connections() {
         vec!["acme".to_string(), "initech".to_string()]
     );
 
-    db.delete_connection("gh-acme").await.unwrap();
-    db.delete_connection("legacy").await.unwrap();
+    db.delete_connection(
+        "gh-acme",
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
+    db.delete_connection(
+        "legacy",
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         db.list_orgs().await.unwrap(),
         vec!["acme".to_string(), "initech".to_string()]
@@ -811,12 +826,17 @@ async fn two_assigns_to_one_org_are_decided_one_after_the_other() {
     let second_db = PostgresDb::with_pool(tdb.pool.clone());
     let second = tokio::spawn(async move {
         second_db
-            .assign_connection_org("gh-new", "newco", &|v: &OrgAssignView| {
-                v.servers
-                    .iter()
-                    .find(|c| c.kind != v.conn.kind)
-                    .map(|c| format!("served by {}", c.id))
-            })
+            .assign_connection_org(
+                "gh-new",
+                "newco",
+                scarab_forge::ConnectionChange { by: "test", at: 0 },
+                &|v: &OrgAssignView| {
+                    v.servers
+                        .iter()
+                        .find(|c| c.kind != v.conn.kind)
+                        .map(|c| format!("served by {}", c.id))
+                },
+            )
             .await
     });
     until_a_backend_waits(&tdb.pool).await;
@@ -831,7 +851,12 @@ async fn two_assigns_to_one_org_are_decided_one_after_the_other() {
 
     // With nothing in the way the same call assigns, and the Org is recorded.
     let outcome = db
-        .assign_connection_org("gh-new", "other", &|_: &OrgAssignView| None)
+        .assign_connection_org(
+            "gh-new",
+            "other",
+            scarab_forge::ConnectionChange { by: "test", at: 0 },
+            &|_: &OrgAssignView| None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -933,7 +958,12 @@ async fn a_forgejo_connection_assigned_to_another_org_drops_the_old_account() {
     assert_eq!(account(&c), acme(), "the same org keeps it");
 
     let assigned = db
-        .assign_connection_org("codeberg-acme", "globex", &|_: &OrgAssignView| None)
+        .assign_connection_org(
+            "codeberg-acme",
+            "globex",
+            scarab_forge::ConnectionChange { by: "test", at: 0 },
+            &|_: &OrgAssignView| None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -960,7 +990,12 @@ async fn a_forgejo_connection_assigned_to_another_org_drops_the_old_account() {
     .await
     .unwrap();
     let assigned = db
-        .assign_connection_org("gh-acme", "globex", &|_: &OrgAssignView| None)
+        .assign_connection_org(
+            "gh-acme",
+            "globex",
+            scarab_forge::ConnectionChange { by: "test", at: 0 },
+            &|_: &OrgAssignView| None,
+        )
         .await
         .unwrap()
         .unwrap();

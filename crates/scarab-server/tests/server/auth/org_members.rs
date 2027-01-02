@@ -58,7 +58,8 @@ pub(super) struct Forge {
     members: Arc<Mutex<HashMap<(String, String), StatusCode>>>,
     /// The login now of an account id (`/user/{id}`); 404 when unset.
     renamed: Arc<Mutex<HashMap<u64, String>>>,
-    /// Forgejo's answer to `/api/v1/user/orgs`, served in pages.
+    /// Forgejo's answer to `/api/v1/user/orgs`, served in pages; a number is
+    /// the status it fails with.
     user_orgs: Arc<Mutex<serde_json::Value>>,
     /// The most orgs Forgejo puts on one page, whatever `limit` asks for
     /// (its `[api] MAX_RESPONSE_ITEMS`).
@@ -412,6 +413,9 @@ pub(super) async fn forge() -> Forge {
                             != Some("Bearer at")
                         {
                             return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        if let Some(status) = user_orgs.lock().unwrap().as_u64() {
+                            return StatusCode::from_u16(status as u16).unwrap().into_response();
                         }
                         let num = |k: &str, d: usize| {
                             q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d)
@@ -1274,9 +1278,12 @@ async fn orgs_the_listing_cannot_serve_are_asked_at_every_sign_in() {
 /// installation recorded (a legacy row assigned to the org): neither the
 /// listing nor a sign-in can ask GitHub about its members.
 async fn unpin(db: &InMemoryDb, f: &Forge, org: &str, (account_id, installation): (u64, u64)) {
-    db.delete_connection(&format!("github-install-{installation}"))
-        .await
-        .unwrap();
+    db.delete_connection(
+        &format!("github-install-{installation}"),
+        scarab_forge::ConnectionChange { by: "test", at: 0 },
+    )
+    .await
+    .unwrap();
     db.put_connection(&ForgeConnection {
         id: format!("github-legacy-{org}"),
         installation_id: None,

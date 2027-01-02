@@ -42,9 +42,9 @@ security event log.
 
 An owner [removes the person](/scarab-ci/usage/access-reviews/#remove-a-person) from every org in one step, with a passkey. With a GitHub App,
 [leaving the org](/scarab-ci/usage/access-reviews/#when-somebody-leaves-the-github-org) also takes away what the forge gave, within about 6 hours; roles that an admin gave
-stay. Blocking somebody at the login provider alone stops new sign-ins only, since there is no SCIM. Their name stays in the database.
+stay. An org whose last connection is removed [loses the roles its forge gave](/scarab-ci/usage/access-reviews/#when-nobody-checks-who-left). Blocking somebody at the login provider alone stops new sign-ins only, since there is no SCIM. Their name stays in the database.
 
-**Evidence:** `person.removed` in the install-wide security log, `left_org.` events in the org's, and the access review after it.
+**Evidence:** `person.removed` in the install-wide security log, `left_org.` and `forge_role.` events in the org's, and the access review after it.
 
 **Helps with:** SOC 2 CC6.2, CC6.3 (granting and removing). ISO A.5.16, A.5.18 (identities, access rights).
 

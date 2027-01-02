@@ -23,10 +23,21 @@
 // newest first, each with when they last opened it and Grant role. The Grant
 // role dialog's picker offers the same people first. An owner of the server
 // has a third view, the people whose access was removed (`?view=removed`).
+// A warning above the table says when nobody checks any more whether the people
+// with a role from the forge are still there: no connection serves the org, or
+// its forge does not answer.
 // Download access review saves who has access to the org as a CSV file.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A, useSearchParams } from "@solidjs/router";
-import { accessReviewCsv, grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
+import {
+  accessReviewCsv,
+  grantRole,
+  listMembers,
+  listVisitors,
+  orgForgeRoles,
+  type OrgVisitor,
+} from "../api/client";
+import { uncheckedRolesNote } from "../connections";
 import { absTime, relTime } from "../fmt";
 import {
   grantableRoles,
@@ -40,6 +51,7 @@ import {
   type SuggestedPerson,
 } from "../identities";
 import { me } from "../session";
+import { orgHref } from "../settings-nav";
 import CsvDownload from "./CsvDownload";
 import Icon from "./Icon";
 import BusyButton, { useAction } from "./BusyButton";
@@ -71,6 +83,11 @@ export default function Members(props: { org: string }) {
   const removed = () => search.view === "removed" && me()?.global_admin === true;
   const listed = () => !signedIn() && !removed();
   const [members, { refetch }] = createResource(() => listMembers(props.org));
+  const [forgeRoles] = createResource(() => props.org, orgForgeRoles);
+  const unchecked = () => {
+    const r = forgeRoles.error ? undefined : forgeRoles();
+    return r ? uncheckedRolesNote(r, absTime) : null;
+  };
   const [visitors, { refetch: refetchVisitors }] = createResource(() => listVisitors(props.org));
   // `true` = the dialog with no one picked; a person = Grant role from their row.
   const [granting, setGranting] = createSignal<Person | true | null>(null);
@@ -182,6 +199,16 @@ export default function Members(props: { org: string }) {
           </Show>
 
           <Show when={listed()}>
+            <Show when={unchecked()}>
+              {(note) => (
+                <p class="tok-warn" role="status">
+                  <Icon icon="alert-triangle" size={14} />
+                  <span>
+                    {note()} <A href={orgHref(props.org, "connections")}>Connections</A>
+                  </span>
+                </p>
+              )}
+            </Show>
             <Show when={!members.loading || members()} fallback={<p class="empty">loading…</p>}>
               <Show
                 when={members.error || members() !== null}

@@ -28,6 +28,7 @@ use crate::api::forge::connections::{
     ConnectionPreflightDto, CreateConnectionRequest, CreatedConnectionDto, GithubAppDto,
     GrantedPermissionDto, ResyncResultDto,
 };
+use crate::api::forge::given_roles::{OrgForgeRolesDto, UncheckedReason, UncheckedRolesDto};
 use crate::api::forge::repos::{
     AvailableRepoDto, BindRepoRequest, BindRepoResultDto, BindWebhookDto, OrgRepoDto,
     OrgReposPageDto, RepoWebhookDto, UnlistedConnectionDto,
@@ -189,6 +190,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("/members/")
         || path.ends_with("/members")
         || path.ends_with("/visitors")
+        || path.ends_with("/forge-roles")
         || path.contains("/tokens")
         || path.contains("/service-accounts")
         || path.contains("/groups")
@@ -639,6 +641,7 @@ impl utoipa::Modify for ErrorResponses {
         api::auth::tokens::revoke_own_api_token,
         api::auth::rbac::list_bindings,
         api::auth::members::list_members,
+        api::forge::given_roles::org_forge_roles,
         api::auth::visitors::list_visitors,
         api::auth::rbac::get_member,
         api::auth::rbac::put_binding,
@@ -1033,6 +1036,9 @@ impl utoipa::Modify for ErrorResponses {
         PrincipalDto,
         MemberDto,
         OrgMemberDto,
+        OrgForgeRolesDto,
+        UncheckedReason,
+        UncheckedRolesDto,
         OrgVisitorDto,
         MemberVia,
         people::PersonDto,

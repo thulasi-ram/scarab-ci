@@ -51,6 +51,15 @@ for (const [start, heading, count] of [
   });
 }
 
+// Globex has no connection in the fixture, acme has some.
+test("Members says when nobody checks the roles the forge gave", async ({ page }) => {
+  await page.goto("/orgs/globex/settings/members");
+  await expect(page.getByText("Nobody checks whether 2 people with a role from the forge")).toBeVisible();
+  await page.goto("/orgs/acme/settings/members");
+  await expect(page.getByRole("table", { name: "Members" })).toBeVisible();
+  await expect(page.getByText("Nobody checks whether")).toHaveCount(0);
+});
+
 test("the user menu links each settings page, the org one to the org in view", async ({ page }) => {
   const errors = collectErrors(page);
   // In an org's context (here its settings; a repository page counts too),

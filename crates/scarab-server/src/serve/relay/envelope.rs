@@ -544,6 +544,8 @@ fn security_kind_is_sent(name: &str) -> Option<bool> {
         | kind::LEFT_ORG_APPROVER_KEPT
         | kind::LEFT_ORG_TOKEN_REVOKED
         | kind::LEFT_ORG_ACCESS_REMOVED
+        | kind::FORGE_ROLE_ENDED
+        | kind::FORGE_ROLE_KEPT
         | kind::PERSON_REMOVED
         | kind::PERSON_RESTORED
         | kind::RUN_FILES_DELETION_REQUESTED

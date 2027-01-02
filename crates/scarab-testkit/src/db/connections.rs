@@ -610,7 +610,12 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         self.state().list_connections()
     }
 
-    async fn delete_connection(&self, id: &str) -> Result<(), scarab_forge::RegistryError> {
+    /// Roles are another fake's, so none end here; Postgres does that.
+    async fn delete_connection(
+        &self,
+        id: &str,
+        _change: scarab_forge::ConnectionChange<'_>,
+    ) -> Result<(), scarab_forge::RegistryError> {
         self.state().delete_connection(id)
     }
 

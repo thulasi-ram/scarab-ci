@@ -26,11 +26,13 @@ export default function ConfirmDestructive(props: {
   confirmLabel: string;
   /** The label while it runs: "Removing overlay…". */
   busyLabel: string;
+  /** What the reader must see first is still loading. */
+  waiting?: boolean;
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
 }) {
   const [typed, setTyped] = createSignal("");
-  const matches = () => confirmsName(typed(), props.name);
+  const matches = () => !props.waiting && confirmsName(typed(), props.name);
   const confirm = useAction(async () => {
     await props.onConfirm();
     props.onClose();

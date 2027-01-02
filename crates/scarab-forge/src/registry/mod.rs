@@ -2,6 +2,7 @@
 //! repo bindings, org assignment and delivery pins.
 
 pub(crate) mod declared;
+mod given_roles;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use crate::error::ForgeError;
 use crate::forge_kind::ForgeKind;
 use crate::port::ForgePort;
 use crate::refs::RepoRef;
+
+pub use given_roles::{ConnectionChange, GivenRoles, OrgGivenRoles};
 
 /// A configured link between Scarab and a forge account (ADR-0046, CONTEXT
 /// §4.5): a GitHub App installation and a Forgejo connection are both
@@ -453,8 +456,31 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// All configured connections.
     async fn list_connections(&self) -> Result<Vec<ForgeConnection>, RegistryError>;
 
-    /// Remove a connection (and the repo bindings it owns). Idempotent.
-    async fn delete_connection(&self, id: &str) -> Result<(), RegistryError>;
+    /// Remove a connection (and the repo bindings it owns). Idempotent. When
+    /// it was its Org's last one, the roles the forge gave in that Org end in
+    /// the same step, each with an event ([`given_roles`]).
+    async fn delete_connection(
+        &self,
+        id: &str,
+        change: ConnectionChange<'_>,
+    ) -> Result<(), RegistryError>;
+
+    /// The roles the forge gave in `org`, and since when nobody checks them.
+    /// A store with no roles has none.
+    async fn given_roles(&self, _org: &str) -> Result<OrgGivenRoles, RegistryError> {
+        Ok(OrgGivenRoles::default())
+    }
+
+    /// Something asked the forge who is in `org`'s account: it answered
+    /// (`failed_at` is `None`), or could not at that time (unix ms). Of
+    /// several failures in a row the first one's time is kept.
+    async fn note_members_checked(
+        &self,
+        _org: &str,
+        _failed_at: Option<i64>,
+    ) -> Result<(), RegistryError> {
+        Ok(())
+    }
 
     /// Bind a repo owned by `connection_id` to its governed Project
     /// `(org, project)`. Upserts: re-binding an existing repo re-homes it.
@@ -804,6 +830,10 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// run one after the other, so a check cannot pass against a state that
     /// is gone by the time of the write.
     ///
+    /// The Org the connection served before loses what
+    /// [`delete_connection`](Self::delete_connection) takes, when it was its
+    /// last one.
+    ///
     /// `Ok(Ok(conn))` = assigned (`conn` as written); `Ok(Err(reason))` =
     /// refused, nothing changed. A missing connection is a store error.
     ///
@@ -813,6 +843,7 @@ pub trait ForgeConnectionStore: Send + Sync {
         &self,
         id: &str,
         org: &str,
+        _change: ConnectionChange<'_>,
         decide: &(dyn for<'v> Fn(&'v OrgAssignView) -> Option<String> + Send + Sync),
     ) -> Result<Result<ForgeConnection, String>, RegistryError> {
         let conn = self
