@@ -176,8 +176,9 @@ step "removing what an earlier run left"
 step "Runs, a secret, a role, a token and a session in the e2e release"
 part before_the_dump "$source_url" scarab_e2e "$source_steps"
 export_settings "$source_url" "$work/settings-before.yaml"
-# What the test just set, so that two empty exports are no match.
-grep -qF 'for `just test e2e restore`' "$work/settings-before.yaml" \
+# The test's Environment, so that two empty exports are no match. By its name:
+# an export leaves out what somebody wrote as its description.
+grep -qx -- '- name: restore' "$work/settings-before.yaml" \
   || die "\`scarab config export\` does not have the Environment that was just made"
 
 # --- 2. the backup: the database, then the bucket --------------------------------
