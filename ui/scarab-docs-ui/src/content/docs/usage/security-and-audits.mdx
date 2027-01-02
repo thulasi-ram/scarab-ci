@@ -239,8 +239,8 @@ Scarab opens connections to what you configure: the database, the bucket, the lo
 ## What else Scarab does not do
 
 - It holds no SOC 2 report and no ISO 27001 certificate, and we have published no penetration test. Every release before 1.0.0 is a beta.
-- It makes no backups. [Backup and restore](/scarab-ci/get-started/backup-and-restore/) says what to back up, and has a restore procedure that we test with a dump and a
-  copy of the bucket. {/* TO PROVE: 1 to 8, 14 */} We have not tested it with the backup tools of a cloud.
+- It makes no backups. [Backup and restore](/scarab-ci/get-started/backup-and-restore/) says what to back up, and how to restore it. We test a dump, a copy of the
+  bucket and the checks after a restore, and not the steps with an Ingress or a passkey. {/* TO PROVE: 1 to 8, 14 */} We have not tested it with the backup tools of a cloud.
 - It does not delete the files of one Run early, or a Run at all. If a Step printed a password, replace the password.
 - It cannot erase one person's data.
 - It records who opened a debug shell in a Step's Pod, and not what they typed.

@@ -121,8 +121,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Security and audits**, a page for your SOC 2 or ISO 27001 auditor: what Scarab answers and with which evidence, what to set first, what is
   stored where and for how long, and what Scarab does not do.
   [Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/).
-- **Backup and restore**: what to back up and in which order, how to restore into an empty cluster, how to check it, what is lost, and how
-  to end the access that a restore brings back.
+- **Backup and restore**: what to do when the cluster, the database or the bucket is lost, how to check the result, how to end the access and
+  stop the deploys that a restore brings back, how to try a restore beside a Scarab that runs, and what to back up.
   [Backup and restore](https://thulasi-ram.github.io/scarab-ci/get-started/backup-and-restore/).
 - **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
 
