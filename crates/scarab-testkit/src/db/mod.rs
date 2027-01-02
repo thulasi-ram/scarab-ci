@@ -642,7 +642,8 @@ impl InMemoryDb {
     /// `steps_with_rearm_seq` also fires),
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
-    /// delivery's Run and of a keyed one), `finish_run_creation`, `record_delivery_refusal`.
+    /// delivery's Run and of a keyed one), `finish_run_creation`, `record_delivery_refusal`,
+    /// `newest_refusal_statuses` (only the forge status drain calls it).
     pub fn interleave_before_next(&self, method: &'static str, hook: DbHook) {
         *self.interleave.lock().unwrap() = Some((method, hook));
     }

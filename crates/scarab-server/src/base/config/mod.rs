@@ -184,7 +184,8 @@ pub const AUTOMATA_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// each Run's leader legs) or the cycle entering its next part, so a slow
 /// cycle over many Runs is never cut; one stuck on a call that never
 /// returns is. Launching or following one Step, which runs beside the cycle,
-/// is cut off after as long and tried again.
+/// is cut off after as long and tried again. So is a pass that posts commit
+/// statuses, where each post is progress.
 pub const STALL_CUTOFF: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long a replica's driver may go without progress before `/livez`

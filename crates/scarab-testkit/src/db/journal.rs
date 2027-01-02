@@ -291,6 +291,7 @@ impl JournalStore for InMemoryDb {
         commit: ProjectCommit<'_>,
         context: &str,
     ) -> Result<Vec<OutboxMessage>, DbError> {
+        self.interleave_point("newest_refusal_statuses").await;
         Ok(self.state().newest_refusal_statuses(commit, context))
     }
 

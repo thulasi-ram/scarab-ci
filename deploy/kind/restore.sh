@@ -309,8 +309,8 @@ verified() {
   tail -n 20 "$work/verify" | sed 's/^/    /'
 }
 # status_posts: how many commit statuses the copy could not post, from its log and
-# its counter, and the errors. Its forges are out of reach, and a post that waits
-# for a timeout holds up the scheduler's cycle. It only prints.
+# its counter, and the errors. Its forges are out of reach, and each such post waits
+# for a timeout, beside the scheduler's cycle. It only prints.
 status_posts() {
   local lines
   lines="$(kc logs -n "$copy" deploy/"$copy" --tail=-1 | grep -F 'forge set_status failed' || true)"

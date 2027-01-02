@@ -15,9 +15,12 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     ClaimedLaunch, Clock, Db, Executor, LaunchSlots, RunId, RunStatus, Scheduler, StepStatus,
 };
+use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::state::health::DriverHealth;
-use scarab_server::{converged, router, AppState, LogService};
-use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
+use scarab_server::{
+    converged, router, trigger_run_from_event, AdmissionPorts, AppState, LogService,
+};
+use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryObjectStore};
 
 async fn create_run(app: &axum::Router) -> String {
     create_run_of(app, 1).await
@@ -134,6 +137,8 @@ struct World {
     db: Arc<InMemoryDb>,
     clock: Arc<FakeClock>,
     exec: Arc<FakeExecutor>,
+    /// Gets the commit statuses of the Runs [`World::push`] starts.
+    forge: Arc<FakeForge>,
     app: axum::Router,
 }
 
@@ -150,7 +155,57 @@ impl World {
             db,
             clock,
             exec: Arc::new(FakeExecutor::new()),
+            forge: Arc::new(FakeForge::new().with_file(
+                ".scarab/ci.yaml",
+                "on: { push: {} }\nsteps:\n  - { id: build, image: busybox, command: [\"true\"] }\n",
+            )),
         }
+    }
+
+    /// The Run a push starts.
+    async fn push(&self) -> String {
+        let event = Event::Push {
+            actor: "octocat".into(),
+            actor_id: String::new(),
+            repo: RepoRef {
+                owner: "acme".into(),
+                name: "app".into(),
+            },
+            r#ref: "refs/heads/main".into(),
+            after: "sha123".into(),
+            message: "build the thing".into(),
+            before: String::new(),
+            changed_paths: Default::default(),
+        };
+        let runs = trigger_run_from_event(
+            &*self.forge,
+            &*self.db,
+            &*self.clock,
+            AdmissionPorts::governance(None),
+            &event,
+        )
+        .await
+        .unwrap();
+        let [run] = &runs[..] else {
+            panic!("one Run, not {runs:?}");
+        };
+        run.0.clone()
+    }
+
+    /// The states posted so far, once the last of them is `state`.
+    async fn wait_posted(&self, state: StatusState, what: &str) -> Vec<StatusState> {
+        let posted = async {
+            loop {
+                let states: Vec<_> = self.forge.statuses().iter().map(|s| s.state).collect();
+                if states.last() == Some(&state) {
+                    return states;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), posted)
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
     }
 
     fn spawn_driver(&self, owner: &str) -> tokio::task::JoinHandle<()> {
@@ -168,7 +223,7 @@ impl World {
             self.clock.clone(),
             self.exec.clone(),
             None,
-            None,
+            Some(self.forge.clone()),
             Arc::new(scarab_testkit::InMemoryIdentities::new()),
             None,
             owner.to_string(),
@@ -309,6 +364,63 @@ async fn a_launch_that_never_returns_is_cut_off_and_tried_again() {
         .await;
     server.abort();
     assert_eq!(w.exec.polls_started(), 2);
+}
+
+/// git-bug 31b826c: the forge does not answer the post that says the Run
+/// started. The Run ends meanwhile. Once the forge answers, that post lands
+/// and the verdict follows it.
+#[tokio::test]
+async fn a_forge_that_does_not_answer_holds_up_no_run() {
+    let w = World::new();
+    let mut post = w.forge.hold_next_status("scarab/ci");
+    let run = w.push().await;
+    let server = w.spawn_driver_with("server", DriverHealth::new(), 50);
+    post.sent().await;
+
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.wait_succeeded(&run, "the Run waited for the forge").await;
+    assert!(w.forge.statuses().is_empty());
+
+    post.land(true);
+    let states = w
+        .wait_posted(StatusState::Success, "the verdict was not posted")
+        .await;
+    server.abort();
+    assert_eq!(states[0], StatusState::Pending);
+    assert!(
+        states[1..].iter().all(|s| *s == StatusState::Success),
+        "{states:?}"
+    );
+}
+
+/// A pass of the forge status drain that hangs, in a call with no time limit
+/// of its own, is cut off at the driver's limit, and the next pass posts.
+#[tokio::test]
+async fn a_status_pass_that_never_returns_is_cut_off() {
+    let w = World::new();
+    let (inside, hangs) = tokio::sync::oneshot::channel::<()>();
+    w.db.interleave_before_next(
+        "newest_refusal_statuses",
+        Box::new(move || {
+            Box::pin(async move {
+                let _ = inside.send(());
+                std::future::pending::<()>().await
+            })
+        }),
+    );
+    let run = w.push().await;
+    let health = DriverHealth::with_limits(Duration::from_millis(500), Duration::from_secs(60));
+    let server = w.spawn_driver_with("server", health, 50);
+    tokio::time::timeout(Duration::from_secs(5), hangs)
+        .await
+        .expect("the drain reads who owns the status name")
+        .unwrap();
+
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.wait_succeeded(&run, "the Run waited for the drain").await;
+    w.wait_posted(StatusState::Success, "the pass that hung was not cut off")
+        .await;
+    server.abort();
 }
 
 /// Stopping the driver at shutdown stops the launches beside it.

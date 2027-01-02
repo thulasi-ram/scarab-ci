@@ -7,7 +7,8 @@
 //! admit ready work → reconcile launch intents on the executor → advance runs to
 //! terminal. Each tick reads durable state, so it is crash-safe and idempotent.
 //! Launching and following Steps runs in tasks beside the loop
-//! ([`LaunchTasks`]), so a slow one does not hold it up.
+//! ([`LaunchTasks`]), and so does posting commit statuses ([`StatusPosts`]):
+//! a slow save or a forge that does not answer holds up no Run.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use scarab_identity::IdentityStore;
 
 use crate::exec::infra_observer::{live_fences, InfraObserver};
 use crate::exec::log_tail::LogTailer;
+use crate::launch::forge_status::drain_forge_statuses_telling;
 use crate::logs::LogService;
 use crate::serve::launch_tasks::{LaunchTasks, SchedulerParts};
 use crate::state::health::DriverHealth;
@@ -30,7 +32,8 @@ use crate::state::health::DriverHealth;
 /// live log tail is running for every in-flight step (if a `tailer` is wired),
 /// then (if a `forge` is wired) post any pending commit statuses back, naming
 /// people in them by their handle in `identities`. Launches are driven inside
-/// the cycle, one after another.
+/// the cycle, one after another, and the statuses are posted when it returns.
+/// The driver does both beside its cycle ([`spawn_driver`]).
 // Wiring seam: all inputs are distinct composition-root dependencies (see
 // `spawn_driver`); a config struct would only add indirection.
 #[allow(clippy::too_many_arguments)]
@@ -66,33 +69,31 @@ pub async fn tick_once(
         health: health.clone(),
         wakes: AttemptWakes::new(),
     };
-    tick_cycle(
-        &DriverHealth::new(),
-        &parts,
-        None,
-        forge,
-        identities,
-        tailer,
-        observer,
-        public_url,
-    )
-    .await
+    let driver = DriverHealth::new();
+    tick_cycle(&driver, &parts, None, tailer, observer).await?;
+    if let Some(forge) = forge {
+        let posts = StatusPosts {
+            forge: forge.clone(),
+            identities: identities.clone(),
+            db: db.clone(),
+            owner: owner.to_string(),
+            public_url: public_url.to_string(),
+        };
+        posts.pass(&driver).await;
+    }
+    Ok(())
 }
 
-/// [`tick_once`], recording in `driver` which part of the cycle runs (so a
-/// cycle cut off at its deadline can say where it stalled) and whether this
-/// replica holds the scheduler lease (git-bug afa9f07). Launches go to
-/// `slots` when it is given.
-#[allow(clippy::too_many_arguments)]
+/// [`tick_once`] without the commit statuses, recording in `driver` which
+/// part of the cycle runs (so a cycle cut off at its deadline can say where it
+/// stalled) and whether this replica holds the scheduler lease (git-bug
+/// afa9f07). Launches go to `slots` when it is given.
 async fn tick_cycle(
     driver: &DriverHealth,
     parts: &SchedulerParts,
     slots: Option<&dyn LaunchSlots>,
-    forge: Option<&Arc<dyn ForgePort>>,
-    identities: &Arc<dyn IdentityStore>,
     tailer: Option<&LogTailer>,
     observer: Option<&InfraObserver>,
-    public_url: &str,
 ) -> Result<(), SchedulerError> {
     let db = &parts.db;
     // Per-run tick errors the engine isolated (ADR-0059; originally git-bug
@@ -145,26 +146,43 @@ async fn tick_cycle(
             tracing::warn!(error = %e, "infra observation failed");
         }
     }
-    if let Some(forge) = forge {
-        // Status posting is best-effort within a tick; a failed post stays on the
-        // outbox for the next cycle (at-least-once, idempotent).
-        driver.enter("forge status drain");
-        if let Err(e) = crate::launch::forge_status::drain_forge_statuses_telling(
-            &**forge,
-            &**identities,
-            &**db,
-            &parts.owner,
+    Ok(())
+}
+
+/// What posts the pending commit statuses (git-bug 31b826c). Every replica
+/// has one, scheduler leader or not: the claim on a message keeps two of them
+/// off it, and [`drain_forge_statuses_telling`] says what else holds when
+/// several post at once. The driver runs it in a task of its own, since a
+/// forge that drops packets costs each post its connect timeout.
+struct StatusPosts {
+    forge: Arc<dyn ForgePort>,
+    identities: Arc<dyn IdentityStore>,
+    db: Arc<dyn Db>,
+    owner: String,
+    public_url: String,
+}
+
+impl StatusPosts {
+    /// Post one batch, recording each post in `health` as progress. What fails
+    /// stays on the outbox for a later pass (at-least-once, idempotent).
+    async fn pass(&self, health: &DriverHealth) {
+        const LEG: &str = "forge status drain";
+        health.enter(LEG);
+        if let Err(e) = drain_forge_statuses_telling(
+            &*self.forge,
+            &*self.identities,
+            &*self.db,
+            &self.owner,
             32,
             30_000,
-            public_url,
-            &|| driver.enter("forge status drain"),
+            &self.public_url,
+            &|| health.enter(LEG),
         )
         .await
         {
             tracing::warn!(error = %e, "forge status drain failed");
         }
     }
-    Ok(())
 }
 
 /// Ensure a log tail is running for every currently-running step across all
@@ -260,6 +278,13 @@ async fn ensure_service_tails(db: &Arc<dyn Db>, tailer: &LogTailer) -> Result<()
 /// When `logs` is supplied the driver also runs the log-tail source (ADR-0013):
 /// each tick it ensures a best-effort tail into that [`LogService`] for every
 /// running step, using the same `executor` as the launch path.
+///
+/// When `forge` is supplied a second task posts the commit statuses: one pass
+/// at the end of each cycle, as soon as when the cycle did it itself, and no
+/// more often. A cycle that ends during a pass is followed by one more. The
+/// pass has the driver's stall cutoff to itself, and its progress is kept apart
+/// from `driver`'s, so `/livez` and the scheduler's metrics say nothing about
+/// the forge. It stops with the driver, and a panic in it stops the driver.
 // Wiring seam: all inputs are distinct composition-root dependencies, so bundling
 // them into a config struct would only add indirection.
 #[allow(clippy::too_many_arguments)]
@@ -308,24 +333,62 @@ pub fn spawn_driver(
         wakes,
     });
     let stall_cutoff = driver.stall_cutoff();
+    let posts = forge.map(|forge| StatusPosts {
+        forge,
+        identities,
+        db: parts.db.clone(),
+        owner: parts.owner.clone(),
+        public_url,
+    });
     let ctx = Arc::new(CycleInputs {
         driver: driver.clone(),
         // A launch gets as long as a cycle may go without progress: it was
         // part of one before it had a task of its own.
         launches: LaunchTasks::new(parts.clone(), stall_cutoff),
         parts,
-        forge,
-        identities,
         tailer,
         observer,
-        public_url,
     });
     let looping = tokio::spawn(async move {
-        drive(&driver, interval, stall_cutoff, move || {
-            let ctx = ctx.clone();
-            async move { ctx.run().await }
-        })
-        .await
+        // Both stop when this task does: dropping the set aborts them.
+        let mut loops = tokio::task::JoinSet::new();
+        // Keeps one permit, so a cycle that ends during a pass is not missed.
+        let cycle_ended = Arc::new(tokio::sync::Notify::new());
+        if let Some(posts) = posts {
+            let health = DriverHealth::with_limits(stall_cutoff, driver.stalled_after());
+            let cycle_ended = cycle_ended.clone();
+            loops.spawn(async move {
+                let pause = || cycle_ended.notified();
+                drive(&health, pause, stall_cutoff, || {
+                    let (posts, health) = (&posts, &health);
+                    async move {
+                        posts.pass(health).await;
+                        Ok(())
+                    }
+                })
+                .await
+            });
+        }
+        loops.spawn(async move {
+            let pause = || tokio::time::sleep(interval);
+            drive(&driver, pause, stall_cutoff, || {
+                let (ctx, cycle_ended) = (ctx.clone(), cycle_ended.clone());
+                async move {
+                    let ticked = ctx.run().await;
+                    // Also after a cycle that failed: the statuses do not
+                    // depend on it.
+                    cycle_ended.notify_one();
+                    ticked
+                }
+            })
+            .await
+        });
+        // Neither loop returns, so this is a panic: pass it on.
+        if let Some(Err(e)) = loops.join_next().await {
+            if e.is_panic() {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        }
     });
     // A driver that stops (a panic, or the loop returning) leaves runs
     // pending with nothing logged (git-bug afa9f07): end the process, so
@@ -350,11 +413,8 @@ struct CycleInputs {
     driver: Arc<DriverHealth>,
     parts: Arc<SchedulerParts>,
     launches: LaunchTasks,
-    forge: Option<Arc<dyn ForgePort>>,
-    identities: Arc<dyn IdentityStore>,
     tailer: Option<LogTailer>,
     observer: InfraObserver,
-    public_url: String,
 }
 
 impl CycleInputs {
@@ -363,11 +423,8 @@ impl CycleInputs {
             &self.driver,
             &self.parts,
             Some(&self.launches),
-            self.forge.as_ref(),
-            &self.identities,
             self.tailer.as_ref(),
             Some(&self.observer),
-            &self.public_url,
         )
         .await
     }
@@ -376,17 +433,19 @@ impl CycleInputs {
 /// How often the driver checks a running cycle for progress.
 const PROGRESS_CHECK: Duration = Duration::from_secs(1);
 
-/// Run `cycle` every `interval` (git-bug afa9f07). A cycle that makes no
-/// progress for `stall_cutoff` is cut off with a WARN naming the part it
-/// was in, and the next cycle starts; a cycle that keeps making progress
-/// runs as long as it takes. Never returns.
-pub async fn drive<F>(
+/// Run `cycle`, wait for `pause`, repeat (git-bug afa9f07). A cycle that
+/// makes no progress for `stall_cutoff` is cut off with a WARN naming the part
+/// it was in, and the next cycle starts after the pause; a cycle that keeps
+/// making progress runs as long as it takes. A pause has no limit. Never
+/// returns.
+async fn drive<F, P>(
     driver: &DriverHealth,
-    interval: Duration,
+    mut pause: impl FnMut() -> P,
     stall_cutoff: Duration,
     mut cycle: impl FnMut() -> F,
 ) where
     F: std::future::Future<Output = Result<(), SchedulerError>>,
+    P: std::future::Future<Output = ()>,
 {
     loop {
         driver.enter("start");
@@ -414,7 +473,7 @@ pub async fn drive<F>(
                 }
             }
         }
-        tokio::time::sleep(interval).await;
+        pause().await;
     }
 }
 
@@ -488,14 +547,15 @@ mod driver_tests {
         let driver = DriverHealth::new();
         let runs = AtomicUsize::new(0);
         let finished = AtomicUsize::new(0);
-        let looping = drive(&driver, Duration::from_millis(500), STALL_CUTOFF, || {
+        let pause = || tokio::time::sleep(Duration::from_millis(500));
+        let looping = drive(&driver, pause, STALL_CUTOFF, || {
             let n = runs.fetch_add(1, Ordering::SeqCst);
             let (driver, finished) = (&driver, &finished);
             async move {
                 match n {
                     // Stuck: never returns, makes no progress.
                     0 => {
-                        driver.enter("forge status drain");
+                        driver.enter("log tails");
                         std::future::pending::<()>().await;
                     }
                     // Slow but working: 5 minutes, asking for the lease
