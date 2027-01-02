@@ -1,0 +1,324 @@
+---
+title: Backup and restore
+description: How to restore Scarab when the cluster, the database or the bucket is lost, how to check the result, what comes back that somebody had ended, how to try a restore, and what to back up.
+---
+
+What Scarab knows is in your Postgres database and your bucket. It makes no backups of them: [back them up](#what-to-back-up) with your own tools.
+
+## What did you lose?
+
+| Lost | Do this |
+|---|---|
+| The cluster. The database and the bucket are there | **Restore neither.** A restore would throw away everything since the backup. Do steps 1, 4, 5, 6, 10, 11 and 13 below with the database and the bucket you have. No ended access comes back. A Step that ran when the cluster went, and has a `retry:`, runs again in step 11: see step 9 |
+| The database | all steps, except that you keep the bucket as it is in step 3 |
+| The bucket | the steps, without step 2. Read [When the bucket is older than the database](#when-the-bucket-is-older-than-the-database) first |
+| Both, or the database is damaged and you do not trust the bucket | all steps |
+
+The steps are for an empty cluster, a release named `scarab` in the namespace `scarab`, and step Pods in `scarab-steps`. To try a restore while
+the old Scarab still runs, read [Try a restore](#try-a-restore) first. Keep the hostname: [a new one](#a-new-hostname) is more work.
+
+## Restore
+
+**Never let two Scarabs write to one bucket.** The Data Depot deletes workspace files that its database does not know, after about two days. A second
+Scarab on an older database would delete what the first one stored since.
+
+1. **Stop the old Scarab**, if it still runs, and delete its step Pods. Two Scarabs on the same Runs would both start their Steps. Pause Argo CD
+   or Flux first if it would start Scarab again.
+
+   ```sh
+   kubectl scale -n scarab deploy/scarab statefulset/scarab-workspace --replicas=0
+   kubectl delete pods -n scarab-steps -l scarab.io/run
+   ```
+
+2. **Restore the database into an empty one.** Restore all of it. Never restore single tables: they refer to each other.
+
+   ```sh
+   pg_restore --exit-on-error --no-owner -d "$NEW_DATABASE_URL" scarab.dump
+   ```
+
+3. **Restore the bucket**, as it was when the dump ended or later. Write it to a new bucket.
+
+4. **Create the secrets**, with the same master key, and your Helm values. Change the database URL and the bucket in them if they are new.
+
+5. **Install the version the backup was made with**, with these values over yours, and without `--wait-for-jobs` or `--atomic`:
+
+   ```yaml
+   scarab:
+     role: api              # starts no Run and no Step
+   plugins:
+     enabled: false         # starts no plugin
+   ingress:
+     enabled: false         # nobody but you reaches it yet
+   retention:
+     depotExpiry: report    # deletes no workspace of a Run it knows
+   depotVerify:
+     enabled: true          # checks the bucket, for step 7
+   ```
+
+   If something other than the chart's Ingress sends people here, such as a Gateway, close it too.
+
+6. **Look at the master key gauge**, before you do anything else. Keep the port-forward for the next steps.
+
+   ```sh
+   kubectl port-forward -n scarab svc/scarab 8080:80
+   curl -s http://localhost:8080/metrics | grep '^scarab_secrets_rows_under_nonactive_key'
+   ```
+
+   It must be 0. With another master key the server starts all the same and only logs a warning, and the gauge is above 0.
+   Correct the key and restart the server: the gauge is counted at a start. If it is still not 0, restore the dump again, into another empty
+   database. What a server stores while it has the wrong key cannot be read with the right one.
+
+7. **[Check the rest](#check-that-it-is-complete).**
+
+8. **[End the access that came back](#end-access-that-came-back)**, before anybody else can reach the server.
+
+9. **Cancel the Runs that must not go on.** In `role: api` a cancelled Run ends at once, and nothing starts meanwhile. This lists
+   every Run that has not ended:
+
+   ```sh
+   psql "$NEW_DATABASE_URL" -c "SELECT id, tenant_org, tenant_project, run_number, status, origin_ref,
+       deploy_environment, to_timestamp(created_at / 1000) AS started
+     FROM runs WHERE status NOT IN ('succeeded', 'failed', 'cancelled', 'dead_lettered') ORDER BY created_at"
+
+   # SCARAB_TOKEN: an API token of role Writer or higher in the Run's org
+   curl -X POST -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/runs/<id>/cancel
+   ```
+
+   Those you leave go on in step 11: a queued Run starts, and a Step that ran at the dump and has a `retry:` runs again. **If that Step
+   deployed after the dump, it deploys a second time.** A Run at a Gate waits for its approval. A schedule that was missed fires once.
+
+10. **Open the hostname** to everyone: your Ingress as it was, and the DNS record. Runs that people start now wait for step 11.
+
+11. **Set `role` and `plugins` back** to your values. Runs start, and so do plugins. If [somebody had killed a plugin](#what-comes-back) after the
+    dump, kill it again first.
+
+12. **Send the missed webhooks again that should start a Run**, from the webhook's page on the forge. Do not send all of them. The restored
+    Scarab does not know the pushes it handled after the dump, so each one you send starts its pipelines again. **A push whose deploy ran already
+    deploys again.** For a branch, send the newest push only. GitHub keeps deliveries for 3 days. See
+    [Webhook deliveries](/scarab-ci/get-started/deploy-helm/#webhook-deliveries).
+
+13. After a Run that succeeded, take `retention.depotExpiry` and `depotVerify` out again, both in one upgrade: the chart refuses to delete workspaces while
+    the check is on. Upgrade Scarab after that, not before.
+
+## Check that it is complete
+
+| Check | What it shows |
+|---|---|
+| The gauge of step 6 is 0 | the master key opens the stored secrets |
+| `GET /readyz` of the server and of the Data Depot answers 200 | each reaches the database and the bucket |
+| `depot verify` ends with 0 | every workspace file a Run recorded is in the bucket, with the right content |
+| `scarab config export <org>` equals the one you kept | the org's settings. |
+| `scarab access export --org <org>` equals the one you kept | who has access in that org |
+| [`scarab-server admin repair list`](/scarab-ci/usage/repairs/) | repositories that changed on the forge since |
+| Open the newest Run and an old one: log, artifacts, files | logs and artifacts, for those two Runs |
+
+The `scarab` commands use the port-forward of step 6 and `SCARAB_TOKEN`, an API token of role Admin in that org from before the dump. Without one, do them with
+a session when you [end access](#end-access-that-came-back).
+
+**`depot verify`** is the Job that step 5 started. It can take hours for a large bucket.
+
+```sh
+kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -f
+```
+
+It ends with 1 when something is missing or damaged, and names it, with 2 when it could not check, and with 3 when it checked a part.
+ It does not look at logs, artifacts or Caches. Nothing checks all of those, so what you open is a sample.
+
+## End access that came back
+
+A token that was revoked after the dump works again. So does a session that was ended, until at most `scarab.sessions.maxHours` after its
+sign-in, 24 hours by default. A role that was taken away is back, and so is a person whose access was removed. Scarab has no command that ends every session
+and token at once.
+
+First find what changed: compare `scarab access export --org <org>` with the newest access review you have. If you
+[send events](/scarab-ci/usage/sending-events/) to another system, look there for what was ended after the time of the dump.
+
+**With an API token of an org's Admin**, over the port-forward:
+
+```sh
+curl -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/orgs/<org>/tokens
+curl -X DELETE -H "Authorization: Bearer $SCARAB_TOKEN" http://localhost:8080/v1/orgs/<org>/tokens/<id>
+```
+
+Revoke the tokens that were revoked since. When you cannot tell which, revoke all of them, your own last, and ask people to make new ones.
+
+**In a browser, with a passkey.** The next four need an owner of the server or an Admin of the org who signs in. A passkey works only under the address in
+`scarab.uiUrl`, or `scarab.publicUrl` without one, so the port-forward is not enough. Open the real hostname to yourself alone:
+
+1. Turn your Ingress on, for your own address only. For ingress-nginx:
+
+   ```yaml
+   ingress:
+     enabled: true
+     annotations:
+       nginx.ingress.kubernetes.io/whitelist-source-range: 203.0.113.7/32   # yours
+   ```
+
+2. If the DNS record does not point here yet, put the address of the ingress controller in the hosts file of your machine:
+   `198.51.100.20 scarab.example.com`.
+3. From another network, call it with `curl --resolve scarab.example.com:443:198.51.100.20 https://scarab.example.com/healthz`. It must answer 403. If
+   it answers 200, the controller does not see who calls; close it again and repair that first.
+4. Sign in at `https://scarab.example.com`. The login provider sends your browser back to the same address, and the server calls the provider itself.
+
+Then:
+
+- [Remove the people](/scarab-ci/usage/access-reviews/#remove-a-person) who were removed since. That ends their sessions, tokens, connected apps and
+  roles in every org. It needs an owner of the server.
+- Take away the roles that were taken away since, under Organization settings › Members.
+- End the sessions of anyone whose session was ended since: Organization settings › Members › **Manage** › **End sessions**. It needs an owner of the
+  server, and you can leave it out when the dump is older than `scarab.sessions.maxHours`.
+- Enter each secret that was replaced since again.
+
+## What is lost
+
+- Everything after the dump: Runs, settings, secrets, people, and security events too. If you [send the events](/scarab-ci/usage/sending-events/) to
+  another system, that system has them.
+- The Steps that ran at the moment of the dump. Scarab looks for their Pods, does not find them, and takes the Step as lost. One with a
+  [`retry:`](/scarab-ci/usage/pipeline-syntax/) runs again; one without fails, and you can rerun it.
+- Saved Caches, which are in the volume of the Data Depot. A missing Cache is a miss, and the Step is slower.
+
+What was waiting goes on:
+
+- A Gate that waited at the dump still waits, and can be approved.
+- A Step you rerun gets its stored secrets, and the files of the Steps before it.
+- A schedule that missed several times fires once. If the forge cannot be read within a minute, the Run page shows that time as missed.
+- [Events](/scarab-ci/usage/sending-events/) go on from where the dump was. The receiver gets some of them again, with the same id.
+
+## What comes back
+
+A restore also undoes what somebody ended or made stricter after the dump. Besides tokens, sessions, roles and people:
+
+- **A plugin that was killed or suspended runs again.** Kill it before step 11: an Admin's API token can, with
+  `POST /v1/orgs/<org>/plugins/<name>/kill`, also while plugins are off.
+- **Secrets** that were replaced have their old value.
+- **Passkeys** that were removed or reset, connected apps that were disconnected, service accounts that were deleted, and their tokens.
+- **Rules**: a protection rule or Policy that was made stricter, and a library version that was yanked.
+- **Deployments.** Scarab does not know a Run that started after the dump. If it deployed something, the same deployment can be started, and
+  approved, a second time.
+- **Statuses.** A forge can get a commit status again.
+
+Each of these is in the [security event log](/scarab-ci/get-started/deploy-helm/#the-security-event-log), apart from deployments and statuses. The restored
+one stops at the dump, so only a copy of the events in another system has the rest.
+
+## When the bucket is older than the database
+
+The database then names objects that are not there. The Runs are still listed. A log that is missing gives an error, and an artifact or a file answers "not found". `depot verify` lists the
+workspaces this affects. Rerun the Steps whose files you need.
+
+## A new hostname
+
+Keep the old hostname if you can. With a new one in `scarab.publicUrl` or `scarab.uiUrl`:
+
+- **Sign-in.** Register the new callback, `<the new address>/v1/auth/callback`, at your login provider.
+- **Passkeys.** Each one works only under the old address. An owner cannot reset their own without one, so do it from the server, then sign in and enroll a
+  new one. Owners then use **Reset passkeys** for everybody else.
+
+  ```sh
+  kubectl exec -n scarab deploy/scarab -- /opt/scarab/bin/scarab-server \
+    admin reset-passkeys --principal <the person's id> --reason "new hostname after a restore"
+  ```
+
+- **Webhooks.** Change the URL in each GitHub App. For Forgejo, press **Register webhook** on each repository; for connections declared in
+  `scarab.connections` the server does it at its start. Delete the hooks that still name the old address.
+- **Cloud identities.** `scarab.cloudIdentity.issuer` is a setting of its own. Leave it as it is, or change the trust in each cloud with it.
+- **Connected apps** and MCP clients are bound to the address. People connect them again. Change the address in scripts that call Scarab too.
+
+## Try a restore
+
+Do this before you need it. A copy beside a Scarab that runs has its secrets and its Runs, and it can act on your forge and your clouds. So:
+
+1. Give it a database, a bucket, a namespace and a step namespace of its own. Use none of the live ones.
+2. Create the namespace and a NetworkPolicy before you install. It lets the copy reach its database, its bucket, the cluster's DNS and the API server.
+   `just test e2e` has such a policy around its copy.
+
+   ```yaml
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata:
+     name: no-way-out
+     namespace: scarab-try
+   spec:
+     podSelector: {}
+     policyTypes: [Egress]
+     egress:
+       - to: [{ podSelector: {} }]
+       - to: [{ ipBlock: { cidr: 10.0.10.5/32 } }]     # the copy's database
+         ports: [{ port: 5432, protocol: TCP }]
+       - to: [{ ipBlock: { cidr: 10.0.10.6/32 } }]     # the bucket
+         ports: [{ port: 443, protocol: TCP }]
+       - to: [{ ipBlock: { cidr: 10.96.0.1/32 } }]     # the API server: its Service, and its own address
+         ports: [{ port: 443, protocol: TCP }, { port: 6443, protocol: TCP }]
+       - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+         ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+   ```
+
+   A cloud bucket has no address of its own. Put the copy of the bucket on an S3 server in the cluster, or use a policy of your network plugin that takes names.
+   Do not open port 443 to every address: your forge and your clouds are there.
+3. Do steps 2 to 7 of [Restore](#restore) with `-n scarab-try`, and leave `scarab.publicUrl` as it is. If your values set `scarab.namespace`, name the copy's own step
+   namespace there. Check that the policy works: `kubectl exec -n scarab-try deploy/scarab -- timeout 3 bash -c 'exec 3<>/dev/tcp/<your forge>/443'` must fail.
+4. **Stop there.** Never set `role: converged`, turn plugins on or open a hostname for the copy.
+5. Uninstall it and delete its namespaces, its database and its bucket.
+
+What goes wrong without this:
+
+| Without | What the copy does |
+|---|---|
+| the policy, also in `role: api` | reads your forge each hour. With a Forgejo connection declared in `scarab.connections` and another `publicUrl`, it adds its own webhook to each repository |
+| `plugins.enabled: false` | starts your plugins a second time |
+| its own step namespace | takes the Pods of Runs that it knows too, and deletes those of Runs that have ended in its database |
+| `role: api` | runs your pipelines again, deploys included, with the live secrets and cloud identities, sends statuses to the forge and sends events again |
+
+Measure how long it takes. That depends on your database, your bucket and your cluster.
+
+## What to back up
+
+| What | How | What is gone without it |
+|---|---|---|
+| Postgres, the whole database | `pg_dump -Fc`, or your provider's point-in-time recovery | everything: Runs, settings, people, security events |
+| The bucket | a copy, versioning or replication | logs, artifacts, the workspaces of Steps, files sent for a Run |
+| The master key, and each old one that a backup you keep was made with | a secret store, **apart from the database backup** | each secret stored in Scarab |
+| The other secrets in your Helm values or your `existingSecret` | the same store | see below |
+| Your Helm values, and the versions of the chart and the image | git | you write them again |
+
+The other secrets are the database and bucket logins, `resultsTokenSecret`, `workspaceTokenSecret`, `gateTokenSecret`, the client secret of your login
+provider, `oauthRefreshKey`, the webhook secrets, the GitHub App's key, and the signing key of cloud identities. You can make new ones, but for many of them
+somebody then has to enter the new one at the other end: in the forge, the login provider or the cloud.
+
+You do not need the volume of the Data Depot. It is a cache of what is in the bucket, and it fills again by itself.
+
+### The order
+
+1. **The secrets**, when you change them.
+2. **Postgres.**
+3. **The bucket**, after the dump has ended.
+
+The database names the objects in the bucket, and an object is stored before the database names it. So a bucket copied after the dump has every
+object the dump names, also when Runs go on meanwhile. In the other order, the dump names objects that the copy does not have.
+
+Scarab also deletes objects: logs, artifacts and workspaces past their retention. One that goes between the dump and the end of the copy is
+missing from the backup. Two ways to avoid that:
+
+- Turn on versioning of the bucket, and keep old versions for longer than the time between two backups.
+- Without versioning, set `retention.depotExpiry: report` while the backup runs. Workspaces then stay. Logs and artifacts past their retention can
+  still go.
+
+```sh
+pg_dump -Fc --file scarab.dump "$DATABASE_URL"
+# Then copy the bucket, with the tool of your object store. For example:
+aws s3 sync s3://scarab-artifacts s3://scarab-artifacts-backup
+```
+
+`aws s3 sync` keeps what an earlier copy has. Keep the output of [`scarab config export`](/scarab-ci/usage/config-export/) and an
+[access review](/scarab-ci/usage/access-reviews/#list-who-has-access) of each org beside the backup. You compare them after a restore. What somebody changes
+between these files and the dump shows as a difference.
+
+**What you can lose is the time between two dumps.** Choose it.
+
+## What we tested
+
+`just test e2e` in our repository takes a dump and a copy of the bucket, starts both as a second Scarab of the same version beside the first, in one cluster, and does
+the checks of this page on it. It then sets `role` back and lets the Runs go on. We have not tested point-in-time recovery, bucket versioning,
+replication or the backup services of a cloud. The steps with an Ingress, a passkey or a new hostname are not in that test.
+
+Restore with the version the backup was made with, so that a problem is either from the restore or from the upgrade. A newer version migrates the database at its
+start. We tried that once, with a dump of 0.37.0.

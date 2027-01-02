@@ -12,6 +12,13 @@ We deleted our deployments board six days after we started building it.
 It showed what was live in each environment, which run had put
 it there, and whether somebody had changed it by hand since. An Argo CD plugin fed it.
 
+<figure>
+
+![The old Deployments page: for each target in production and staging, the live version, the run that made it live, and what is in flight](../../../assets/chronicle-deployments-board.jpg)
+
+<figcaption>The board, started again from the old code with demo data. “Unexplained” means no run asked for the version that is live.</figcaption>
+</figure>
+
 The first commit was on 22 October 2026. The one that removed it was on the 28th.
 
 ## It worked
@@ -82,8 +89,3 @@ The old code is at the tag
 [`archive/deployment-record`](https://github.com/thulasi-ram/scarab-ci/tree/archive/deployment-record) if you
 want to see it, and the full argument is in
 [the design record](/scarab-ci/tech/adr/0074-deployments-leave-core/).
-
----
-
-**Next in the chronicle:** four days later we went looking for trouble in a different place, and found
-[a leader that could come back after it had been replaced](/scarab-ci/articles/the-leader-that-came-back/).

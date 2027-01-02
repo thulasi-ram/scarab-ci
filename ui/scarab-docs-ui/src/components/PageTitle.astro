@@ -1,0 +1,171 @@
+---
+// PageTitle override: a chronicle article opens with its picture, and its date
+// and title on a dark card, like the featured article on /articles/, and is
+// laid out for reading: no docs sidebar (src/route-data.ts), a wider column and
+// larger text. Every other page keeps the theme's title.
+import LucodePageTitle from 'lucode-starlight/components/overrides/PageTitle.astro';
+import { chapter } from '../lib/chronicle';
+import { DOCS_BASE } from '../lib/docs-env.mjs';
+import DotArt from './DotArt.astro';
+
+const { entry } = Astro.locals.starlightRoute;
+const article = chapter(entry.id);
+---
+
+{
+  article ? (
+    <div class="article-hero">
+      <div class="card">
+        <a class="back" href={`${DOCS_BASE}articles/`}>← Chronicle</a>
+        <div class="caption">
+          <p class="date">{article.date}</p>
+          <h1 id="_top">{entry.data.title}</h1>
+          {/* After the h1: the table of contents marks "Overview" while an
+              element that follows the title is at the top of the window. */}
+          <DotArt icon={article.icon} tone={article.tone} class="hero-art" />
+        </div>
+      </div>
+      <p class="description">{entry.data.description}</p>
+    </div>
+  ) : (
+    <LucodePageTitle />
+  )
+}
+
+<style is:global>
+  body:has(.article-hero) .nav-bar a[href$='/articles/'] {
+    text-decoration: underline;
+    text-decoration-color: var(--scarab-emerald);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.45em;
+  }
+  body:has(.article-hero) [data-slot='docs'] .main {
+    max-width: 46rem;
+  }
+  /* The theme sets 15px on every element, so words inside need it too. */
+  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th) {
+    font-size: 1.0625rem;
+    line-height: 1.7;
+  }
+  body:has(.article-hero) .sl-markdown-content :is(p, li, td, th) :is(a, strong, em) {
+    font-size: inherit;
+  }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) {
+    margin-block: 2.5rem;
+  }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) img {
+    width: 100%;
+    margin: 0;
+    border: 1px solid var(--border);
+  }
+  body:has(.article-hero) .sl-markdown-content figure:has(img) figcaption {
+    font-size: 0.875rem;
+    line-height: 1.5;
+    margin-top: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  @media (min-width: 1024px) {
+    body:has(.article-hero) [data-slot='docs'] {
+      padding-inline: 1.5rem;
+    }
+  }
+  @media (min-width: 1280px) {
+    body:has(.article-hero) [data-slot='docs'] {
+      grid-template-columns: minmax(0, 46rem) 15rem;
+      gap: 4rem;
+      justify-content: center;
+    }
+  }
+</style>
+
+<style>
+  .back {
+    position: absolute;
+    top: 1.25rem;
+    left: 1.5rem;
+    font: 500 0.8125rem/1.4 var(--sl-font-mono);
+    color: oklch(85% 0.012 160);
+    text-decoration: none;
+  }
+  .back:hover {
+    color: #fff;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .back:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
+  .card {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: flex-end;
+    min-height: 22rem;
+    margin-bottom: 1.5rem;
+  }
+  .card :global(.hero-art) {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+  }
+  .card :global(.hero-art svg) {
+    position: absolute;
+    top: -2.5rem;
+    right: -1rem;
+    width: 24rem;
+    height: 24rem;
+    transform: rotate(-12deg);
+  }
+  .caption {
+    max-width: 30rem;
+    padding: 1.25rem 1.5rem 1.4rem;
+    background: oklch(15% 0.01 160);
+  }
+  .date {
+    margin: 0 0 0.5rem;
+    font: 500 0.75rem/1.4 var(--sl-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: oklch(78% 0.012 160);
+  }
+  .caption h1#_top {
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-wrap: balance;
+    color: #fff;
+    scroll-margin: 5rem;
+  }
+  .description {
+    margin: 0;
+    font-size: 1.0625rem;
+    line-height: 1.65;
+    text-wrap: pretty;
+    color: var(--muted-foreground);
+  }
+  @media (max-width: 640px) {
+    .card {
+      display: block;
+      min-height: 0;
+      padding-top: 12rem;
+    }
+    .card :global(.hero-art) {
+      bottom: auto;
+      height: 12rem;
+    }
+    .card :global(.hero-art svg) {
+      top: -1rem;
+      right: -0.5rem;
+      width: 15rem;
+      height: 15rem;
+    }
+    .caption {
+      max-width: none;
+    }
+    .caption h1#_top {
+      font-size: 1.5rem;
+    }
+  }
+</style>

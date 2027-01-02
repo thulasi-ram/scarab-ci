@@ -72,6 +72,13 @@ itself, because nothing can have happened yet. If the command had started, Scara
 says `retry:`. Writing that line is how you tell us it is safe to run twice. Steps that had already finished
 are not run again either way.
 
+<figure>
+
+![The build step's panel: try 1 failed, try 2 passed, marked as an automatic retry](../../../assets/chronicle-tries.jpg)
+
+<figcaption>A step that asked for retries, in Scarab's demo data. Try 1 failed, and its log is still there.</figcaption>
+</figure>
+
 ## Test yours in ten minutes
 
 Don't take a table's word for it, ours included. Add a step that counts out loud:

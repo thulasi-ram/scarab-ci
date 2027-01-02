@@ -149,19 +149,28 @@ release.yml uses that version's section as the GitHub Release text. See
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
 
+### Tests
+
+- **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
+  release. It checks that the Runs, secrets and settings are there and that the Runs go on, and that the checks of the guide fail with
+  another master key and with a missing file.
+
 ### Documentation
 
 - **How Scarab compares** with Jenkins, Tekton, Argo Workflows, Drone, Woodpecker and Hatchet, and when it is the wrong choice.
   [Compare](https://thulasi-ram.github.io/scarab-ci/compare/).
-- **The chronicle**: how Scarab got to be the way it is, in order. Seven articles, on files between Pods, the cache rule, the
-  deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, CI server restarts and CI for Forgejo on
-  Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
+- **The chronicle**: how Scarab got to be the way it is, in order. Nine articles, on files between Pods, the cache rule, the
+  deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, four bugs a model checker found, how to model
+  check a race, CI server restarts and CI for Forgejo on Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.
 - **Security and audits**, a page for your SOC 2 or ISO 27001 auditor: what Scarab answers and with which evidence, what to set first, what is
   stored where and for how long, and what Scarab does not do.
   [Security and audits](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/).
+- **Backup and restore**: what to do when the cluster, the database or the bucket is lost, how to check the result, how to end the access and
+  stop the deploys that a restore brings back, how to try a restore beside a Scarab that runs, and what to back up.
+  [Backup and restore](https://thulasi-ram.github.io/scarab-ci/get-started/backup-and-restore/).
 - **[SECURITY.md](SECURITY.md)** says how to report a vulnerability in private, and which version gets the fix.
 
 ### Dependency

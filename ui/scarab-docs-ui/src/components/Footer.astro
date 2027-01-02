@@ -1,0 +1,101 @@
+---
+// Footer override: a chronicle article ends with a card for the next chapter.
+import LucodeFooter from 'lucode-starlight/components/overrides/Footer.astro';
+import { getEntry } from 'astro:content';
+import { chapter, nextChapter } from '../lib/chronicle';
+import { DOCS_BASE } from '../lib/docs-env.mjs';
+import DotArt from './DotArt.astro';
+
+const article = chapter(Astro.locals.starlightRoute.entry.id);
+const next = article && nextChapter(article);
+const title = next && (await getEntry('docs', `articles/${next.slug}`))?.data.title;
+---
+
+{
+  article ? (
+    <nav class="article-end" aria-label="Chronicle">
+      {next && (
+        <a class="next" href={`${DOCS_BASE}articles/${next.slug}/`}>
+          <DotArt icon={next.icon} tone={next.tone} class="next-art" />
+          <span class="text">
+            <span class="label">Next chapter · {next.date}</span>
+            <strong>{title}</strong>
+            <span class="blurb">{next.blurb}</span>
+          </span>
+        </a>
+      )}
+      <a class="all" href={`${DOCS_BASE}articles/`}>
+        ← All articles
+      </a>
+    </nav>
+  ) : (
+    <LucodeFooter />
+  )
+}
+
+<style>
+  .article-end {
+    margin-top: 4rem;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
+  .next {
+    display: grid;
+    grid-template-columns: 12rem 1fr;
+    margin-bottom: 2rem;
+    border: 1px solid var(--border);
+  }
+  .next :global(.next-art) {
+    min-height: 11rem;
+    padding: 1.25rem;
+  }
+  .text {
+    display: grid;
+    gap: 0.5rem;
+    align-content: center;
+    padding: 1.5rem;
+  }
+  .label {
+    font: 500 0.75rem/1.4 var(--sl-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  strong {
+    font-family: var(--scarab-display), sans-serif;
+    font-size: 1.35rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-wrap: balance;
+    color: var(--foreground);
+  }
+  .next:hover strong,
+  .all:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .blurb {
+    line-height: 1.5;
+    text-wrap: pretty;
+    color: var(--muted-foreground);
+  }
+  .all {
+    font-size: 0.9375rem;
+  }
+  @media (max-width: 640px) {
+    .next {
+      grid-template-columns: 1fr;
+    }
+    .next :global(.next-art) {
+      height: 9rem;
+      min-height: 0;
+    }
+  }
+</style>
