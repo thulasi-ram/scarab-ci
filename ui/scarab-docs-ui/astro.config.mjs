@@ -4,6 +4,7 @@ import starlight from '@astrojs/starlight';
 import starlightOpenAPI from 'starlight-openapi';
 import lucode from 'lucode-starlight';
 import { baseLinks } from './scripts/base-links.mjs';
+import { searchOrder } from './src/lib/search-order.mjs';
 import { BETA, DOCS_BASE, DOCS_ROOT, DOCS_VERSION } from './src/lib/docs-env.mjs';
 
 // Scarab documentation site — ADR-0040.
@@ -210,5 +211,7 @@ export default defineConfig({
     // Last, so it sees the finished pages: point hand-written /scarab-ci/
     // links at this build's base.
     baseLinks(DOCS_ROOT, DOCS_BASE),
+    // After Starlight, which writes the search index.
+    searchOrder(),
   ],
 });
