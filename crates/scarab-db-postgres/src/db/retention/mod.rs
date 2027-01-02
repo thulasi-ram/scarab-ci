@@ -6,6 +6,7 @@ use scarab_engine::stores::RetentionStore;
 
 use crate::*;
 
+pub mod file_deletions;
 pub mod run_expiry;
 
 impl PostgresDb {
@@ -58,8 +59,88 @@ impl PostgresDb {
     }
 }
 
+/// Delete the log index of `run` in a transaction that holds its row, and return
+/// the keys of the bodies: mark every stream and every log unit it has now as
+/// pruned, delete the ledgers and the index rows, and queue the second delete of
+/// the bodies.
+async fn delete_log_index(
+    conn: &mut sqlx::PgConnection,
+    run: &RunId,
+    now: Timestamp,
+) -> Result<Vec<String>, DbError> {
+    // Tombstone every stream of the run, including one that has rows but
+    // no `log_streams` row yet (stored before 0.7): a late fenced append
+    // locks this row and is refused.
+    sqlx::query(
+        "INSERT INTO log_streams (run_id, step_id, attempt_id, next_seq, byte_len,
+                                  state, pruned, updated_at)
+         SELECT run_id, step_id, attempt_id, max(seq) + 1, max(byte_offset + len),
+                'closed', true, $2
+         FROM log_chunks WHERE run_id = $1 GROUP BY run_id, step_id, attempt_id
+         ON CONFLICT (run_id, step_id, attempt_id)
+         DO UPDATE SET state = 'closed', pruned = true, updated_at = $2",
+    )
+    .bind(&run.0)
+    .bind(now.0)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    sqlx::query(
+        "UPDATE log_streams SET state = 'closed', pruned = true, updated_at = $2
+         WHERE run_id = $1",
+    )
+    .bind(&run.0)
+    .bind(now.0)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    // And every unit with no stream yet: its late writer is refused too, and
+    // an Attempt that starts after this has no such row.
+    sqlx::query(sql::retention::TOMBSTONE_UNITS)
+        .bind(&run.0)
+        .bind(now.0)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    // The run's ledgers go with its log: the rows, not only their
+    // values (generations cascade with their unit).
+    for table in ["log_unit_values", "log_units", "log_legacy_units"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE run_id = $1"))
+            .bind(&run.0)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
+    // A marker's row has no body.
+    let bodies: Vec<Option<String>> =
+        sqlx::query_scalar("DELETE FROM log_chunks WHERE run_id = $1 RETURNING object_key")
+            .bind(&run.0)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    sqlx::query(sql::retention::QUEUE_LOG_REDELETE)
+        .bind(&run.0)
+        .bind(now.0)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(bodies.into_iter().flatten().collect())
+}
+
 #[async_trait]
 impl RetentionStore for PostgresDb {
+    async fn run_file_deletions(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<scarab_engine::RunFileDeletion>, DbError> {
+        let rows = sqlx::query(sql::file_deletions::OF_RUN)
+            .bind(&run.0)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+        file_deletions::deletions_from_rows(run, rows)
+    }
+
     async fn prune_webhook_deliveries(
         &self,
         before: Timestamp,
@@ -177,60 +258,38 @@ impl RetentionStore for PostgresDb {
         let Some((mut tx, mut files)) = self.begin_if_due(run, now, periods).await? else {
             return Ok(None);
         };
-        // Tombstone every stream of the run, including one that has rows but
-        // no `log_streams` row yet (stored before 0.7): a late fenced append
-        // locks this row and is refused.
-        sqlx::query(
-            "INSERT INTO log_streams (run_id, step_id, attempt_id, next_seq, byte_len,
-                                      state, pruned, updated_at)
-             SELECT run_id, step_id, attempt_id, max(seq) + 1, max(byte_offset + len),
-                    'closed', true, $2
-             FROM log_chunks WHERE run_id = $1 GROUP BY run_id, step_id, attempt_id
-             ON CONFLICT (run_id, step_id, attempt_id)
-             DO UPDATE SET state = 'closed', pruned = true, updated_at = $2",
-        )
-        .bind(&run.0)
-        .bind(now.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        sqlx::query(
-            "UPDATE log_streams SET state = 'closed', pruned = true, updated_at = $2
-             WHERE run_id = $1",
-        )
-        .bind(&run.0)
-        .bind(now.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        // The run's ledgers go with its log: the rows, not only their
-        // values (generations cascade with their unit).
-        for table in ["log_unit_values", "log_units", "log_legacy_units"] {
-            sqlx::query(&format!("DELETE FROM {table} WHERE run_id = $1"))
-                .bind(&run.0)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        }
-        // A marker's row has no body.
-        let bodies: Vec<Option<String>> =
-            sqlx::query_scalar("DELETE FROM log_chunks WHERE run_id = $1 RETURNING object_key")
-                .bind(&run.0)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        files.object_keys = bodies.into_iter().flatten().collect();
-        sqlx::query(
-            "INSERT INTO log_prune_pending (run_id, pruned_at) VALUES ($1, $2)
-             ON CONFLICT (run_id) DO UPDATE SET pruned_at = $2",
-        )
-        .bind(&run.0)
-        .bind(now.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        files.object_keys = delete_log_index(&mut tx, run, now).await?;
         tx.commit().await.map_err(db_err)?;
         Ok(Some(files))
+    }
+
+    async fn adopt_old_log_prunes(&self, before: Timestamp, limit: u32) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let runs: Vec<(String, i64)> = sqlx::query_as(
+            "DELETE FROM log_prune_pending WHERE run_id IN (
+                 SELECT run_id FROM log_prune_pending WHERE pruned_at < $2
+                 ORDER BY pruned_at LIMIT $1)
+             RETURNING run_id, pruned_at",
+        )
+        .bind(i64::from(limit))
+        .bind(before.0)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for (run, pruned_at) in runs {
+            for statement in [
+                sql::retention::TOMBSTONE_UNITS,
+                sql::retention::QUEUE_LOG_REDELETE,
+            ] {
+                sqlx::query(statement)
+                    .bind(&run)
+                    .bind(pruned_at)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            }
+        }
+        tx.commit().await.map_err(db_err)
     }
 
     async fn log_runs_to_redelete(
@@ -238,8 +297,8 @@ impl RetentionStore for PostgresDb {
         before: Timestamp,
         limit: u32,
     ) -> Result<Vec<RunId>, DbError> {
-        let rows = sqlx::query(
-            "SELECT run_id FROM log_prune_pending WHERE pruned_at < $1
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM log_redeletes WHERE pruned_at < $1
              ORDER BY pruned_at LIMIT $2",
         )
         .bind(before.0)
@@ -247,14 +306,32 @@ impl RetentionStore for PostgresDb {
         .fetch_all(self.pool())
         .await
         .map_err(db_err)?;
+        Ok(runs.into_iter().map(RunId).collect())
+    }
+
+    async fn pruned_log_streams(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<scarab_engine::LogStreamId>, DbError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT step_id, attempt_id FROM log_streams WHERE run_id = $1 AND pruned",
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
         Ok(rows
             .into_iter()
-            .map(|r| RunId(r.get::<String, _>("run_id")))
+            .map(|(step, attempt)| scarab_engine::LogStreamId {
+                run: run.clone(),
+                step: StepId(step),
+                attempt: AttemptId(attempt),
+            })
             .collect())
     }
 
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM log_prune_pending WHERE run_id = $1")
+        sqlx::query("DELETE FROM log_redeletes WHERE run_id = $1")
             .bind(&run.0)
             .execute(self.pool())
             .await

@@ -1,5 +1,6 @@
 mod cas_gc_meanwhile;
 mod event_relay;
+mod file_deletions;
 mod nul_text;
 mod observability;
 mod openapi;

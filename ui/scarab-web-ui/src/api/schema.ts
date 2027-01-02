@@ -3560,6 +3560,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{id}/file-deletions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who deleted files of a run, and why */
+        get: operations["list_file_deletions"];
+        put?: never;
+        /**
+         * Delete a run's files before their retention ends
+         * @description Stored outputs, uploaded files and secret inputs are deleted when their own retention
+         *     ends, and not before: a request that names `outputs` is refused.
+         *
+         *     Admin of the run's org, in a browser, each time with a passkey.
+         */
+        post: operations["delete_run_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/{id}/file-deletions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Which runs still need files of a run */
+        get: operations["preview_file_deletion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{id}/gates/{step}/approve": {
         parameters: {
             query?: never;
@@ -6503,6 +6544,89 @@ export interface components {
              */
             step_up_reasons: string[];
         };
+        /** @description A request to delete files of a run. */
+        FileDeletionDto: {
+            /**
+             * Format: int64
+             * @description When every kind was deleted (unix ms). Until then the run cannot be rerun,
+             *     retried or pinned.
+             */
+            finished_at?: number | null;
+            id: string;
+            kinds: components["schemas"]["FileDeletionKindDto"][];
+            reason: string;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            requested_at: number;
+            requested_by: components["schemas"]["PersonDto"];
+        };
+        /** @description How far the deletion of one kind of file is. */
+        FileDeletionKindDto: {
+            /**
+             * Format: int64
+             * @description Their size.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            finished_at?: number | null;
+            /** @description `logs` | `artifacts` | `outputs` | `uploaded_files` | `secret_inputs`. */
+            kind: string;
+            /** @description Says what a `waiting` kind waits for. */
+            note?: string | null;
+            /**
+             * Format: int64
+             * @description Objects removed from the bucket until now.
+             */
+            objects: number;
+            /**
+             * @description `waiting`: nobody can read them through Scarab, and their bytes are still
+             *     stored. `deleting`. `finished`: a listing of the bucket showed that none is
+             *     left.
+             */
+            state: string;
+        };
+        /** @description What deleting a run's files would leave, and what stands against it. */
+        FileDeletionPreviewDto: {
+            /** @description Up to 5 of those runs. */
+            needed_by: components["schemas"]["NeedingRunDto"][];
+            /** @description There are, or may be, more of them than `needed_by` names. */
+            needed_by_more: boolean;
+            /**
+             * Format: int64
+             * @description How many stored outputs another run needs. Each stays whole. Absent when it
+             *     cannot be told now.
+             */
+            outputs_needed?: number | null;
+            /** @description Why the stored outputs cannot be asked for, if they cannot. */
+            outputs_refused?: string | null;
+            /** @description Why the files cannot be deleted now, if they cannot. */
+            refused?: string | null;
+        };
+        /** @description Which files of a Run to delete, and why. */
+        FileDeletionRequest: {
+            /**
+             * @description A file published as an artifact is in the step's stored output too: this alone
+             *     leaves it there.
+             */
+            artifacts?: boolean;
+            /** @description What its steps and services printed. */
+            logs?: boolean;
+            /**
+             * @description The stored outputs of its steps, with the files uploaded for the run and the
+             *     secrets typed for it. Refused: this server cannot delete them early.
+             */
+            outputs?: boolean;
+            /**
+             * @description Why, in 1 to 200 characters. It is kept for good and shown to everybody who
+             *     can read the run: do not paste what leaked.
+             */
+            reason: string;
+        };
         /** @description A forge team approvers may name, with Scarab's copy of who is in it. */
         ForgeGroupDto: {
             /**
@@ -8041,6 +8165,15 @@ export interface components {
             place: string;
             /** @description The repository whose own approver list it is. */
             repository?: string | null;
+        };
+        /** @description A run that needs a stored output. */
+        NeedingRunDto: {
+            id: string;
+            /**
+             * Format: int64
+             * @description Its number in its repository.
+             */
+            number?: number | null;
         };
         /**
          * @description The authorization request's parameters, as the consent page passes them
@@ -25490,6 +25623,16 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            /** @description an admin deleted these artifacts before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     download_artifact: {
@@ -25521,6 +25664,16 @@ export interface operations {
             403: components["responses"]["NotAllowed"];
             /** @description no such artifact */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description an admin deleted these artifacts before their retention ended */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25627,6 +25780,208 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+        };
+    };
+    list_file_deletions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileDeletionDto"][];
+                };
+            };
+            400: components["responses"]["Unreadable"];
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description the caller may not read the run */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description no such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+        };
+    };
+    delete_run_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FileDeletionRequest"];
+            };
+        };
+        responses: {
+            /** @description nobody can read the files any more; their bytes go in the background */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileDeletionDto"];
+                };
+            };
+            /** @description nothing to delete is named, or the reason is empty, too long or holds the value of a secret of the org */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description `step_up_required` (mode `action`); `browser_session_required`; the caller may not read the run, or is not an admin of the org; the server asks for no passkeys; or `SCARAB_RUN_FILE_DELETION` is off */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"] | components["schemas"]["CodedError"];
+                    "text/plain": string;
+                };
+            };
+            /** @description no such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description the run has not ended, is pinned, or has an unfinished deletion; or `outputs` is asked for, which this server cannot delete early. Nothing was deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["NotJson"];
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description the deletion could not be recorded, so nothing was deleted; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+        };
+    };
+    preview_file_deletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileDeletionPreviewDto"];
+                };
+            };
+            400: components["responses"]["Unreadable"];
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description the caller may not read the run, or is not an admin of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description no such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     approve_gate: {
@@ -25759,7 +26114,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
+            /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}`; or files of the run are being deleted early: `{code: "files_being_deleted", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -25935,6 +26290,16 @@ export interface operations {
             401: components["responses"]["NotSignedIn"];
             403: components["responses"]["NotAllowed"];
             404: components["responses"]["NotHere"];
+            /** @description an admin deleted these logs before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     get_run_manifest: {
@@ -26017,7 +26382,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description the file has expired; it is kept 14 days after the Run ends */
+            /** @description the file has expired (it is kept 14 days after the Run ends), or an admin deleted it before */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -26265,6 +26630,16 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            /** @description an admin deleted these logs before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     get_service_logs_raw: {
@@ -26317,6 +26692,16 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            /** @description an admin deleted these logs before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     pin_run_snapshots: {
@@ -26345,6 +26730,16 @@ export interface operations {
             403: components["responses"]["NotAllowed"];
             /** @description no such run */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description files of the run are being deleted early: `{code: "files_being_deleted", message}` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26592,6 +26987,16 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            /** @description an admin deleted these logs before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
         };
     };
     get_step_logs_raw: {
@@ -26638,6 +27043,16 @@ export interface operations {
             403: components["responses"]["NotAllowed"];
             /** @description no such run or step, the step has no attempt yet, or `attempt` is not one of the step's attempt ids (the message lists them) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description an admin deleted these logs before their retention ended */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26733,7 +27148,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
+            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}`; or files of the run are being deleted early: `{code: "files_being_deleted", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26790,7 +27205,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
+            /** @description the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}`; or files of the run are being deleted early: `{code: "files_being_deleted", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26959,7 +27374,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
-            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}` */
+            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}`; or a step that would run again names a secret input whose value was deleted: `{code: "secret_expired", message}`; or files of the run are being deleted early: `{code: "files_being_deleted", message}` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -27021,6 +27436,16 @@ export interface operations {
                     "application/json": components["schemas"]["CodedError"];
                 };
             };
+            /** @description an admin deleted these stored outputs before their retention ended */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
             /** @description the workspace store could not be read now */
             503: {
                 headers: {
@@ -27064,6 +27489,16 @@ export interface operations {
             403: components["responses"]["NotAllowed"];
             /** @description no such file or browse disabled */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                    "application/json": components["schemas"]["CodedError"];
+                };
+            };
+            /** @description an admin deleted these stored outputs before their retention ended */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };

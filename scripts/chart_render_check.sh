@@ -479,6 +479,15 @@ for on in true on; do
   refuses "retention.runExpiry=$on" "cannot delete Runs" --set "retention.runExpiry=$on"
 done
 refuses "retention.runExpiry=of" "it takes report or off" --set retention.runExpiry=of
+file_deletion() { # <the YAML value of retention.runFileDeletion>
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_RUN_FILE_DELETION' \
+    <<<"$(printf 'retention: {runFileDeletion: %s}\n' "$1" | helm template t "$chart" -f -)"
+}
+for pair in '""=null' 'null=null' 'on=on' 'off=off' 'false=off' '"off"=off'; do
+  got=$(file_deletion "${pair%=*}")
+  [ "$got" = "${pair#*=}" ] || fail "retention.runFileDeletion: ${pair%=*} renders '$got', want ${pair#*=}"
+done
+refuses "retention.runFileDeletion=of" "it takes on or off" --set retention.runFileDeletion=of
 expiry_batch() { # <the YAML value of retention.depotExpiryBatch>
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY_BATCH' \
     <<<"$(printf 'retention: {depotExpiryBatch: %s}\n' "$1" | helm template t "$chart" -f -)"

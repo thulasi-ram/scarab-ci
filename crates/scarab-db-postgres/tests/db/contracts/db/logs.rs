@@ -711,17 +711,26 @@ contract_test!(
 async fn end_and_prune(db: &dyn Db) -> Timestamp {
     let run = RunId("lr".into());
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    end(db, &run).await;
+    let at = Timestamp(now_ms() + 60_000);
+    assert_eq!(prune(db, &run, at).await, ["k"]);
+    at
+}
+
+async fn end(db: &dyn Db, run: &RunId) {
     for (from, to) in [
         (RunStatus::Pending, RunStatus::Running),
         (RunStatus::Running, RunStatus::Succeeded),
     ] {
-        db.record_transition(&run, from, to).await.unwrap();
+        db.record_transition(run, from, to).await.unwrap();
     }
-    let at = Timestamp(now_ms() + 60_000);
+}
+
+/// Prune the log of `run`, which ended. Returns the keys of its bodies.
+async fn prune(db: &dyn Db, run: &RunId, at: Timestamp) -> Vec<String> {
     let at_once = scarab_engine::ports::RetentionPeriods::flat(0);
-    let pruned = db.prune_log_run(&run, at, &at_once).await.unwrap();
-    assert_eq!(pruned.expect("the run is due").object_keys, ["k"]);
-    at
+    let pruned = db.prune_log_run(run, at, &at_once).await.unwrap();
+    pruned.expect("the run is due").object_keys
 }
 
 /// 3.3: retention tombstones every stream of the run and purges its units
@@ -920,66 +929,172 @@ contract_test!(
     an_append_under_another_streams_lease_is_refused
 );
 
-/// REV-m13: once a run's log is pruned, a marker (or a state change) for a
-/// stream of that run that has no row yet is refused, not stored as a new
-/// open stream. Kills: a stream row created for a pruned run.
-async fn a_marker_for_a_new_stream_of_a_pruned_run_is_refused(db: &dyn Db) {
-    let s = stream_id("build", "a1");
-    let late = stream_id("deploy", "a1");
-    db.write_log_unit(&s, None, 0, None, Timestamp(0))
+/// Whether `stream` takes none of the three writes a log's writer makes.
+async fn refused(db: &dyn Db, stream: &LogStreamId) -> bool {
+    let w = writer(db, stream, "late", 60_000).await;
+    let closed = |r: Result<(), LogAppendError>| matches!(r, Err(LogAppendError::Closed));
+    let marker = NewLogRow::marker(LogRowKind::Incomplete, None);
+    let appended = db.append_log_row(stream, &marker, &w, Timestamp(102)).await;
+    let budget = db.start_log_final_budget(stream, &w, Timestamp(102)).await;
+    let state = db
+        .set_log_stream_state(stream, &w, LogStreamState::Closed, Timestamp(102))
+        .await;
+    let all = [
+        closed(appended.map(|_| ())),
+        closed(budget.map(|_| ())),
+        closed(state),
+    ];
+    assert_eq!(all, [all[0]; 3], "the three do not agree");
+    all[0]
+}
+
+/// 76cbf5b: a prune refuses every later write of the Attempts that exist then,
+/// also of one that had no log yet, of a sidecar, and of a shared service. An
+/// Attempt that starts after stores its log and gets its final read. A second
+/// prune takes that log too.
+/// Kills: a Rerun of a pruned Run that stores no log; a late write that brings a
+/// deleted log back; a final-read list that leaves out the whole Run.
+async fn a_pruned_attempt_takes_no_stream_and_the_next_one_does(db: &dyn Db) {
+    seed_log_run(db).await;
+    let (run, deploy) = (RunId("lr".into()), StepId("deploy".into()));
+    db.create_step_run(&run, &deploy, None, &[], Timestamp(0))
         .await
         .unwrap();
-    let w = writer(db, &s, "a", 60_000).await;
-    db.append_log_row(&s, &NewLogRow::output(body("k", 3), 0), &w, Timestamp(1))
+    db.record_attempt(&run, &deploy, &attempt("a1", 0))
         .await
         .unwrap();
-    end_and_prune(db).await;
-    let wl = writer(db, &late, "a", 60_000).await;
-    let refused = |r: Result<_, LogAppendError>| matches!(r, Err(LogAppendError::Closed));
-    assert!(refused(
-        db.append_log_row(
-            &late,
-            &NewLogRow::marker(LogRowKind::NotStored, Some(NotStoredReason::NoLedger))
-                .then(LogStreamState::Closed),
-            &wl,
-            Timestamp(101),
-        )
+    db.create_run_service(None, &run, 1, "pg", Timestamp(0))
         .await
-        .map(|_| ())
-    ));
-    assert!(refused(
-        db.set_log_stream_state(&late, &wl, LogStreamState::Closed, Timestamp(101))
+        .unwrap();
+    let logged = stream_id("build", "a1");
+    db.write_log_unit(&logged, None, 0, None, Timestamp(0))
+        .await
+        .unwrap();
+    let w = writer(db, &logged, "a", 60_000).await;
+    db.append_log_row(
+        &logged,
+        &NewLogRow::output(body("k", 3), 0),
+        &w,
+        Timestamp(1),
+    )
+    .await
+    .unwrap();
+    db.release_lease(&LogLease::Tail.resource(&logged), "a")
+        .await
+        .unwrap();
+    end(db, &run).await;
+    let at = Timestamp(now_ms() + 60_000);
+    assert_eq!(prune(db, &run, at).await, ["k"]);
+
+    let late = [
+        logged,
+        stream_id("build::service-0", "a1"),
+        stream_id("deploy", "a1"),
+        stream_id("service:pg", "t1"),
+    ];
+    for stream in &late {
+        assert!(refused(db, stream).await, "{stream:?}");
+    }
+    db.forget_log_run_redelete(&run).await.unwrap();
+    for stream in &late {
+        assert!(refused(db, stream).await, "{stream:?}, forgotten");
+    }
+
+    // The Rerun's Attempt, and a ledger that a launch of the old one wrote late.
+    let next = stream_id("build", "a2");
+    db.record_attempt(&run, &next.step, &attempt("a2", 2))
+        .await
+        .unwrap();
+    for unit in [&next, &late[2]] {
+        db.write_log_unit(unit, None, 0, None, Timestamp(2))
             .await
-    ));
-    assert!(refused(
-        db.start_log_final_budget(&late, &wl, Timestamp(101))
-            .await
-            .map(|_| ())
-    ));
-    // Still refused after the second prefix delete forgot the run.
-    db.forget_log_run_redelete(&s.run).await.unwrap();
-    assert!(refused(
-        db.append_log_row(
-            &late,
-            &NewLogRow::marker(LogRowKind::Incomplete, None),
-            &wl,
-            Timestamp(102),
-        )
+            .unwrap();
+    }
+    db.settle_log_units(Timestamp(3)).await.unwrap();
+    let pending = db
+        .pending_final_reads(Timestamp(now_ms()), &Default::default(), 100)
         .await
-        .map(|_| ())
-    ));
-    assert!(db.log_stream_row(&late).await.unwrap().is_none());
-    assert!(db
-        .log_chunks(&late.run, &late.step, &late.attempt)
+        .unwrap();
+    let pending: Vec<_> = pending.reads.into_iter().map(|read| read.unit).collect();
+    assert_eq!(pending, std::slice::from_ref(&next));
+    let w = writer(db, &next, "a", 60_000).await;
+    let output = NewLogRow::output(body("k2", 5), 0);
+    db.append_log_row(&next, &output, &w, Timestamp(3))
         .await
-        .unwrap()
-        .is_empty());
+        .expect("an Attempt after the prune stores its log");
+    assert!(!db.pruned_log_streams(&run).await.unwrap().contains(&next));
+    assert_eq!(prune(db, &run, at).await, ["k2"]);
 }
 
 contract_test!(
-    log_pruned_run_takes_no_new_stream,
-    a_marker_for_a_new_stream_of_a_pruned_run_is_refused
+    log_pruned_attempt_takes_no_stream,
+    a_pruned_attempt_takes_no_stream_and_the_next_one_does
 );
+
+/// What a server built before 0196 writes when it prunes `lr`.
+const OLD_PRUNE: &str = "
+    UPDATE log_streams SET state = 'closed', pruned = true WHERE run_id = 'lr';
+    DELETE FROM log_units WHERE run_id = 'lr';
+    DELETE FROM log_chunks WHERE run_id = 'lr';
+    INSERT INTO log_prune_pending (run_id, pruned_at) VALUES ('lr', 5);";
+
+/// An older server beside a new one. While the older one is to delete every body
+/// of the Run by prefix, no Attempt stores one. A new server takes the Run over,
+/// and then the next Attempt does, and no prefix delete is left for the older one.
+/// Going back to the older version leaves it none either, for a Run with a new log.
+/// Kills: a log stored under the prefix that the older server deletes; a Run that
+/// stays closed after the rollout; a revert that hands such a Run to the older server.
+#[tokio::test]
+async fn a_run_an_older_server_pruned_takes_no_stream_until_it_is_taken_over() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    seed_log_run(&db).await;
+    let run = RunId("lr".into());
+    let (step, first) = (StepId("build".into()), AttemptId("a1".into()));
+    scarab_testkit::seed_log_row(&db, &run, &step, &first, "k", 1).await;
+    end(&db, &run).await;
+    sqlx::raw_sql(OLD_PRUNE).execute(&tdb.pool).await.unwrap();
+
+    db.record_attempt(&run, &step, &attempt("a2", 6))
+        .await
+        .unwrap();
+    assert!(refused(&db, &stream_id("build", "a2")).await);
+    // Pruned at 5: an older server may still be at it.
+    db.adopt_old_log_prunes(Timestamp(5), 10).await.unwrap();
+    let a3 = stream_id("build", "a3");
+    assert!(refused(&db, &a3).await, "not taken over yet");
+    db.adopt_old_log_prunes(Timestamp(6), 10).await.unwrap();
+    for old in ["a1", "a2"] {
+        assert!(refused(&db, &stream_id("build", old)).await, "{old}");
+    }
+    let by_prefix = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM log_prune_pending")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(by_prefix().await, 0);
+    let due = db.log_runs_to_redelete(Timestamp(6), 10).await.unwrap();
+    assert_eq!(due, std::slice::from_ref(&run));
+
+    db.record_attempt(&run, &step, &attempt("a3", 7))
+        .await
+        .unwrap();
+    let third = AttemptId("a3".into());
+    scarab_testkit::seed_log_row(&db, &run, &step, &third, "k3", 1).await;
+
+    revert_down_to(&tdb.pool, 196).await;
+    assert_eq!(by_prefix().await, 0);
+    let again = include_str!("../../../../rollback/0196_revert.sql");
+    sqlx::raw_sql(again).execute(&tdb.pool).await.unwrap();
+    assert_eq!(db.log_chunks(&run, &step, &third).await.unwrap().len(), 1);
+    db.migrate().await.expect("0196 runs again");
+    tdb.cleanup().await;
+}
 
 /// RT-m2: two units with one handle (Pod names end in a 32-bit hash): the
 /// handle names the newer one, whatever their ids sort as. Kills: the

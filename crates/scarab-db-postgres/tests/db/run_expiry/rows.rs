@@ -53,6 +53,7 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
     ("leases", RunRows::ByText("resource")),
     ("log_chunks", RunRows::Before),
     ("log_prune_pending", RunRows::Before),
+    ("log_redeletes", RunRows::Before),
     ("artifacts", RunRows::Before),
     ("depot_drain_records", RunRows::Before),
     ("depot_fence_borrows", RunRows::Before),
@@ -73,6 +74,14 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
     (
         "org_security_events",
         RunRows::Stay("the audit log refuses a delete"),
+    ),
+    (
+        "run_file_deletions",
+        RunRows::Stay("who deleted a Run's files, and why: it refuses a delete"),
+    ),
+    (
+        "run_file_deletion_kinds",
+        RunRows::Stay("it refuses a delete, as run_file_deletions does"),
     ),
     (
         "cache_entries",

@@ -585,7 +585,7 @@ impl LogStore for PostgresDb {
         };
         let mut out = scarab_engine::PendingReads::default();
 
-        // Units with a ledger: settled, not purged, run not pruned, fewer
+        // Units with a ledger: settled, not purged, its log not pruned, fewer
         // than `stream_count` terminal streams.
         let (r0, s0, a0) = key(&cursor.ledger);
         let rows = sqlx::query(&format!(
@@ -598,7 +598,7 @@ impl LogStore for PostgresDb {
              WHERE u.settled_at IS NOT NULL AND NOT u.purged
                AND (u.run_id, u.step_id, u.attempt_id) > ($1, $2, $3)
                AND {TERMINAL_STREAMS} < u.stream_count
-               AND NOT EXISTS (SELECT 1 FROM log_prune_pending p WHERE p.run_id = u.run_id)
+               AND NOT scarab_log_unit_pruned(u.run_id, u.step_id, u.attempt_id)
              ORDER BY u.run_id, u.step_id, u.attempt_id
              LIMIT $4"
         ))
@@ -632,7 +632,7 @@ impl LogStore for PostgresDb {
              WHERE (l.run_id, l.step_id, l.attempt_id) > ($1, $2, $3)
                AND NOT EXISTS (SELECT 1 FROM log_units u WHERE u.run_id = l.run_id
                                  AND u.step_id = l.step_id AND u.attempt_id = l.attempt_id)
-               AND NOT EXISTS (SELECT 1 FROM log_prune_pending p WHERE p.run_id = l.run_id)
+               AND NOT scarab_log_unit_pruned(l.run_id, l.step_id, l.attempt_id)
                AND (EXISTS (SELECT 1 FROM runs r WHERE r.id = l.run_id
                               AND r.status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered'))
                     OR (a.run_id IS NOT NULL
@@ -679,7 +679,7 @@ impl LogStore for PostgresDb {
                                  AND u.step_id = a.step_id AND u.attempt_id = a.attempt_id)
                AND NOT EXISTS (SELECT 1 FROM log_legacy_units l WHERE l.run_id = a.run_id
                                  AND l.step_id = a.step_id AND l.attempt_id = a.attempt_id)
-               AND NOT EXISTS (SELECT 1 FROM log_prune_pending p WHERE p.run_id = a.run_id)
+               AND NOT scarab_log_unit_pruned(a.run_id, a.step_id, a.attempt_id)
              ORDER BY a.started_at, a.run_id, a.step_id, a.attempt_id
              LIMIT $4"
         ))

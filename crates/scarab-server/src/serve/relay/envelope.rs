@@ -546,6 +546,8 @@ fn security_kind_is_sent(name: &str) -> Option<bool> {
         | kind::LEFT_ORG_ACCESS_REMOVED
         | kind::PERSON_REMOVED
         | kind::PERSON_RESTORED
+        | kind::RUN_FILES_DELETION_REQUESTED
+        | kind::RUN_FILES_DELETION_FINISHED
         | kind::ACCESS_OPERATOR_ENDED
         | kind::ACCESS_REVIEW_READ
         | kind::REPOSITORY_DIFFERENCES_READ

@@ -791,6 +791,12 @@ pub mod security_event_kind {
         /// put on the owners list (caller `server:owners_list`). They hold
         /// nothing until somebody gives them a role.
         PERSON_RESTORED = "person.restored";
+        /// An Admin had files of an ended Run deleted before their period was over.
+        /// The target is the Run; the detail holds the reason and the kinds of files.
+        /// Nobody reads them from then on.
+        RUN_FILES_DELETION_REQUESTED = "run.files.deletion_requested";
+        /// The bytes of all of them are deleted (caller `server:retention`).
+        RUN_FILES_DELETION_FINISHED = "run.files.deletion_finished";
         /// `scarab-server admin end-access`: an operator ended the sessions and
         /// tokens of everybody, or one kind of them, as after a restore. The
         /// detail holds which, how many, the host, the OS user and the reason.

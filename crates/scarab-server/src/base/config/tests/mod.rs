@@ -109,6 +109,17 @@ fn the_report_on_old_runs_has_two_modes_and_no_on() {
     assert!(on.to_string().contains("cannot delete Runs"), "{on}");
     let typo = read(&[("SCARAB_RUN_EXPIRY", "of")]).unwrap_err();
     assert!(matches!(typo, ConfigError::InvalidRunExpiry(_)), "{typo}");
+    let deletion = |vars: &'static [(&'static str, &'static str)]| {
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+            .map(|c| c.run_file_deletion)
+    };
+    assert!(deletion(&[]).unwrap());
+    assert!(!deletion(&[("SCARAB_RUN_FILE_DELETION", "off")]).unwrap());
+    let typo = deletion(&[("SCARAB_RUN_FILE_DELETION", "of")]).unwrap_err();
+    assert!(
+        matches!(typo, ConfigError::InvalidRunFileDeletion(_)),
+        "{typo}"
+    );
     let zero = read(&[("SCARAB_RETENTION_RUN_DAYS", "0")]).unwrap_err();
     assert!(
         matches!(zero, ConfigError::InvalidRunRetention(_)),

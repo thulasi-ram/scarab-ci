@@ -569,6 +569,7 @@ mod tests {
                 "oauth.consent",
                 "passkey.add",
                 "plugin.frame.mint",
+                "run.files.delete",
                 "secret.match",
                 "secret.match_limits",
                 "service_account.create",

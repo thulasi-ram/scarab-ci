@@ -28,7 +28,8 @@ macro_rules! kept_for {
                  THEN 'approved' ELSE 'fork_approved' END
              WHEN r.snapshots_pinned_at IS NOT NULL THEN 'pinned'
              WHEN EXISTS (SELECT 1 FROM log_chunks c WHERE c.run_id = r.id)
-               OR EXISTS (SELECT 1 FROM log_prune_pending p WHERE p.run_id = r.id) THEN 'logs'
+               OR EXISTS (SELECT 1 FROM log_prune_pending p WHERE p.run_id = r.id)
+               OR EXISTS (SELECT 1 FROM log_redeletes p WHERE p.run_id = r.id) THEN 'logs'
              WHEN EXISTS (SELECT 1 FROM artifacts a WHERE a.run_id = r.id) THEN 'artifacts'
              WHEN EXISTS (SELECT 1 FROM depot_drain_records d WHERE d.run = r.id) THEN 'outputs'
          END"
