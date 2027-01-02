@@ -514,11 +514,10 @@ async fn a_move_to_an_app_another_org_registered_or_unconfirmed_is_blocked() {
 /// other's connection still there, and the roles outlive both.
 #[tokio::test]
 async fn two_connections_deleted_at_once_still_end_the_roles() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = migrated_db().await else {
         return;
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
-    db.migrate().await.unwrap();
     for id in ["one", "two"] {
         db.put_connection(&scarab_forge::ForgeConnection {
             id: id.into(),
