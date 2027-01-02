@@ -9,7 +9,7 @@ use axum::response::Response;
 use axum::Json;
 use futures::stream;
 use futures::stream::{BoxStream, StreamExt};
-use scarab_engine::{DbError, RunId, StepId};
+use scarab_engine::{DbError, FilesRead, RunFileKind, RunId, StepId};
 use scarab_identity::Action;
 use serde::Deserialize;
 use std::convert::Infallible;
@@ -18,6 +18,7 @@ use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
 use crate::auth::access_log::{note_attempt, note_object, note_resumed};
 use crate::auth::still_allowed::until_refused;
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
+use crate::base::closed_files::ClosedFiles;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
@@ -34,7 +35,7 @@ use crate::state::AppState;
     get,
     path = "/v1/runs/{id}/logs",
     params(("id" = String, Path, description = "run id")),
-    responses((status = 200, description = "SSE stream of step log output (`data` events), with `event: marker` for each note the server stored with the log (data `{\"kind\",\"reason\"?,\"text\"}`, an id like a data event's)"))
+    responses((status = 200, description = "SSE stream of step log output (`data` events), with `event: marker` for each note the server stored with the log (data `{\"kind\",\"reason\"?,\"text\"}`, an id like a data event's)"), (status = 410, description = "an admin deleted these logs before their retention ended"))
 )]
 pub(crate) async fn get_logs(
     State(st): State<AppState>,
@@ -45,6 +46,12 @@ pub(crate) async fn get_logs(
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
+    if status.is_terminal() {
+        let closed = ClosedFiles::of(st.db.as_ref(), &run).await?;
+        closed
+            .refuse_all_of(st.db.as_ref(), &run, RunFileKind::Logs)
+            .await?;
+    }
     // Attempt ids repeat across steps ("a1"), so a run-wide cursor would be
     // ambiguous: this route sends ids but always replays from the start.
     crate::logs::log_stream::sse(
@@ -107,6 +114,7 @@ pub(crate) struct StepLogsQuery {
     responses(
         (status = 200, description = "SSE stream of this step's log output (`data` events), with `event: marker` for each note the server stored with the log (data `{\"kind\",\"reason\"?,\"text\"}`, an id like a data event's)"),
         (status = 400, description = "malformed cursor, or a cursor naming an attempt outside the selection"),
+        (status = 410, description = "an admin deleted these logs before their retention ended"),
         (status = 404, description = "no such run or step")
     )
 )]
@@ -141,6 +149,17 @@ pub(crate) async fn get_step_logs(
         }
         None => None,
     };
+
+    let closed = ClosedFiles::of(st.db.as_ref(), &run).await?;
+    match &pinned {
+        Some(attempt) => {
+            closed.refuse(RunFileKind::Logs, FilesRead::Attempt(&step, Some(attempt)))?
+        }
+        None if status.is_terminal() => {
+            closed.refuse_all_in(RunFileKind::Logs, std::slice::from_ref(&sr))?
+        }
+        None => {}
+    }
 
     // Sidecar logs (ADR-0058) are stored under a synthetic step id
     // (`{step}::service-{i}`) but keyed on the step's REAL attempt ids (a sidecar
@@ -327,6 +346,7 @@ async fn raw_log_response(
     responses(
         (status = 200, description = "the try's log as text/plain, sent as an attachment; the X-Scarab-Log-Markers header counts the log's marker rows", content_type = "text/plain"),
         (status = 400, description = "`markers` is not `none` or `lines`"),
+        (status = 410, description = "an admin deleted these logs before their retention ended"),
         (status = 404, description = "no such run or step, the step has no attempt yet, or `attempt` is not one of the step's attempt ids (the message lists them)")
     )
 )]
@@ -380,6 +400,9 @@ pub(crate) async fn get_step_logs_raw(
     };
     let attempt = sr.attempts[try_no - 1].id.clone();
     note_attempt(&attempt.0);
+    ClosedFiles::of(st.db.as_ref(), &run)
+        .await?
+        .refuse(RunFileKind::Logs, FilesRead::Attempt(&step, Some(&attempt)))?;
     let read_step = match q.sidecar {
         Some(i) => crate::logs::sidecar_stream_key(&step, i),
         None => step.clone(),
@@ -461,6 +484,7 @@ pub(crate) struct ServiceLogsQuery {
     responses(
         (status = 200, description = "SSE stream of this service's log output (`data` events), with `event: marker` for each note the server stored with the log (data `{\"kind\",\"reason\"?,\"text\"}`, an id like a data event's)"),
         (status = 400, description = "malformed cursor, or a cursor for another Take"),
+        (status = 410, description = "an admin deleted these logs before their retention ended"),
         (status = 404, description = "no such run or service")
     )
 )]
@@ -479,6 +503,9 @@ pub(crate) async fn get_service_logs(
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
+    ClosedFiles::of(st.db.as_ref(), &run)
+        .await?
+        .refuse(RunFileKind::Logs, FilesRead::Take(take))?;
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
     note_attempt(&attempt.0);
     let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
@@ -545,6 +572,7 @@ fn service_take(
     responses(
         (status = 200, description = "the service's log as text/plain, sent as an attachment; the X-Scarab-Log-Markers header counts the log's marker rows", content_type = "text/plain"),
         (status = 400, description = "`markers` is not `none` or `lines`"),
+        (status = 410, description = "an admin deleted these logs before their retention ended"),
         (status = 404, description = "no such run, or no such service (at that Take)")
     )
 )]
@@ -560,6 +588,9 @@ pub(crate) async fn get_service_logs_raw(
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
+    ClosedFiles::of(st.db.as_ref(), &run)
+        .await?
+        .refuse(RunFileKind::Logs, FilesRead::Take(take))?;
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
     note_attempt(&attempt.0);
     let filename = raw_service_log_filename(&run, &service, take);

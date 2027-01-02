@@ -76,6 +76,14 @@ const RUN_ROWS: &[(&str, RunRows)] = &[
         RunRows::Stay("the audit log refuses a delete"),
     ),
     (
+        "run_file_deletions",
+        RunRows::Stay("who deleted a Run's files, and why: it refuses a delete"),
+    ),
+    (
+        "run_file_deletion_kinds",
+        RunRows::Stay("it refuses a delete, as run_file_deletions does"),
+    ),
+    (
         "cache_entries",
         RunRows::Stay("a cache outlives the Run that saved it, whose id is only shown"),
     ),

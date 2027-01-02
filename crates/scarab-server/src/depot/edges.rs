@@ -12,8 +12,8 @@ use sqlx::PgConnection;
 use tokio::time::Instant;
 
 /// Whether the statement it is part of sees the table whole.
-pub(crate) const IS_COMPLETE_SQL: &str = "EXISTS (SELECT 1 FROM depot_fence_borrows \
-     WHERE borrower_fence = '#complete' AND owner_fence = '#complete')";
+pub(crate) const IS_COMPLETE_SQL: &str =
+    scarab_db_postgres::sql::file_deletions::BORROWS_ARE_COMPLETE;
 
 /// The mark of a version that computes the rows of borrowers anew one by one.
 /// None does: `depot repair-records --mode exact` writes them all in one transaction.

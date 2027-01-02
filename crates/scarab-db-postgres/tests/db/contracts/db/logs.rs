@@ -1023,7 +1023,7 @@ async fn a_pruned_attempt_takes_no_stream_and_the_next_one_does(db: &dyn Db) {
         .await
         .unwrap();
     let pending: Vec<_> = pending.reads.into_iter().map(|read| read.unit).collect();
-    assert_eq!(pending, [next.clone()]);
+    assert_eq!(pending, std::slice::from_ref(&next));
     let w = writer(db, &next, "a", 60_000).await;
     let output = NewLogRow::output(body("k2", 5), 0);
     db.append_log_row(&next, &output, &w, Timestamp(3))

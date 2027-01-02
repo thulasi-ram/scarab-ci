@@ -482,6 +482,37 @@ pub struct InMemoryDb {
     outbox_enqueues: AtomicU64,
     /// How often `asks_of_gates` was called ([`ask_reads`](Self::ask_reads)).
     ask_reads: AtomicU64,
+    file_deletions: Mutex<Vec<scarab_engine::RunFileDeletion>>,
+}
+
+impl InMemoryDb {
+    /// An admin has asked to delete `kinds` of the files of `run` early, and it is not
+    /// finished.
+    pub fn delete_run_files(&self, run: &RunId, kinds: &[scarab_engine::RunFileKind]) {
+        let kinds = kinds
+            .iter()
+            .map(|kind| scarab_engine::FileDeletionProgress {
+                kind: *kind,
+                state: scarab_engine::FileDeletionState::Waiting,
+                objects: 0,
+                bytes: 0,
+                finished_at: None,
+                kept: 0,
+                needed_by: Vec::new(),
+            });
+        let deletion = scarab_engine::RunFileDeletion {
+            id: format!("deletion-of-{}", run.0),
+            run: run.clone(),
+            requested_by: "ada".into(),
+            requested_at: Timestamp(0),
+            reason: "a token was printed".into(),
+            attempts: Default::default(),
+            last_take: None,
+            finished_at: None,
+            kinds: kinds.collect(),
+        };
+        self.file_deletions.lock().unwrap().push(deletion);
+    }
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -499,6 +530,7 @@ impl InMemoryDb {
             interleave: Mutex::new(None),
             clock: Mutex::new(None),
             policy_log: Mutex::new(None),
+            file_deletions: Mutex::default(),
             spec_reads: Mutex::default(),
             outbox_enqueues: AtomicU64::new(0),
             ask_reads: AtomicU64::new(0),

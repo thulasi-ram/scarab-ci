@@ -218,6 +218,7 @@ impl From<DispatchError> for ApiError {
             DispatchError::File(claimed @ FileRefusal::Claimed { .. }) => {
                 ApiError::Conflict(claimed.to_string())
             }
+            DispatchError::File(FileRefusal::Deleted(why)) => ApiError::Gone(why),
             DispatchError::File(FileRefusal::Unavailable(why)) => ApiError::Unavailable(why),
             DispatchError::Secret(refused @ SecretRefusal::NotAPerson(_)) => {
                 ApiError::Denied(refused.to_string())

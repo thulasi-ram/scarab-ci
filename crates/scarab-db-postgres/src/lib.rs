@@ -83,7 +83,7 @@ mod policies;
 /// a cloud identity last.
 mod schedules;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
-pub use db::{run_expiry, sql};
+pub use db::{file_deletions, run_expiry, sql};
 // The stores append through this name.
 use event_log::security_events;
 pub use forge::repository_settings::{
@@ -1714,6 +1714,9 @@ async fn drop_replaced_outbox_index(conn: &mut sqlx::PgConnection) -> Result<(),
     Ok(())
 }
 
+/// What the trigger `runs_files_being_deleted` refuses a Run with.
+const RUN_FILES_BEING_DELETED: &str = "SC409";
+
 fn db_err(e: sqlx::Error) -> DbError {
     match e {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => DbError::Unavailable,
@@ -1728,6 +1731,9 @@ fn db_err(e: sqlx::Error) -> DbError {
             ) =>
         {
             DbError::FenceTimeout
+        }
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(RUN_FILES_BEING_DELETED) => {
+            DbError::RunFilesBeingDeleted
         }
         other => DbError::Other(other.to_string()),
     }

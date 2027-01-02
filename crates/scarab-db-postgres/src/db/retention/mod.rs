@@ -6,6 +6,7 @@ use scarab_engine::stores::RetentionStore;
 
 use crate::*;
 
+pub mod file_deletions;
 pub mod run_expiry;
 
 impl PostgresDb {
@@ -128,6 +129,18 @@ async fn delete_log_index(
 
 #[async_trait]
 impl RetentionStore for PostgresDb {
+    async fn run_file_deletions(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<scarab_engine::RunFileDeletion>, DbError> {
+        let rows = sqlx::query(sql::file_deletions::OF_RUN)
+            .bind(&run.0)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+        file_deletions::deletions_from_rows(run, rows)
+    }
+
     async fn prune_webhook_deliveries(
         &self,
         before: Timestamp,

@@ -4,7 +4,7 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use scarab_engine::{RearmKind, RearmRequest, RerunError, RunId, StepId};
+use scarab_engine::{DbError, RearmKind, RearmRequest, RerunError, RunId, StepId};
 use scarab_identity::Action;
 use scarab_project::WritePrecondition;
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             | RerunError::NotARejectableGate(_)
             | RerunError::StaleWait { .. }),
         ) => Err(ApiError::Conflict(e.to_string())),
-        Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
+        Err(RerunError::Db(e)) => Err(e.into()),
     }
 }
 
@@ -150,6 +150,17 @@ fn unchanged_since(headers: &HeaderMap) -> Result<Option<Vec<u64>>, ApiError> {
     Ok(Some(counts))
 }
 
+/// 409 while files of `run` are being deleted early: a new Attempt would borrow them
+/// and keep them. The store refuses the change as well, for a deletion that is asked
+/// for after this.
+async fn refuse_while_files_go(st: &AppState, run: &RunId) -> Result<(), ApiError> {
+    let deletions = st.db.run_file_deletions(run).await?;
+    if deletions.iter().any(|d| d.finished_at.is_none()) {
+        return Err(DbError::RunFilesBeingDeleted.into());
+    }
+    Ok(())
+}
+
 /// What the three POST handlers share. The refusals come in this order:
 /// 401/403, 400 (a body, a malformed `If-Match`), 404, 409 for a Run whose
 /// creation did not finish, 412, then the 409s of the plan.
@@ -169,6 +180,7 @@ async fn rearm_step(
     let caller = authorize_scoped_caller(st, headers, Action::Write, scope.as_ref()).await?;
     refuse_body(body)?;
     let unchanged_since = unchanged_since(headers)?;
+    refuse_while_files_go(st, &run).await?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(st);
     // The EXECUTED plan comes back as the body (git-bug 4afaa3e): the preview →
@@ -230,7 +242,7 @@ async fn rearm_step(
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
+        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`")
     )
 )]
 pub(crate) async fn rerun_step(
@@ -265,7 +277,7 @@ pub(crate) async fn rerun_step(
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
+        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`")
     )
 )]
 pub(crate) async fn ask_anyway(
@@ -313,7 +325,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
         (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
         (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
-        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
+        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`")
     )
 )]
 pub(crate) async fn retry_step(
@@ -462,7 +474,7 @@ pub struct ExpiredInputDto {
     responses(
         (status = 200, body = RerunPlanResponse),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`")
+        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`; or a step that would run again names a secret input whose value was deleted: `{code: \"secret_expired\", message}`; or files of the run are being deleted early: `{code: \"files_being_deleted\", message}`")
     )
 )]
 pub(crate) async fn rerun_plan(
@@ -475,12 +487,13 @@ pub(crate) async fn rerun_plan(
     // A preview mutates nothing, so Read is the right authority — the same
     // principal who can see the run can see what reruning it would cost.
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    refuse_while_files_go(&st, &run).await?;
     let oracle = snapshot_oracle(&st);
     let plan = scarab_engine::plan_rerun(&*st.db, oracle.as_deref(), &run, &StepId(step))
         .await
         .map_err(|e| match e {
             RerunError::StepNotFound(_) => ApiError::NotFound,
-            RerunError::Db(e) => ApiError::Db(e),
+            RerunError::Db(e) => e.into(),
             e @ RerunError::FileExpired { .. } => file_expired(e),
             e @ RerunError::SecretInputExpired { .. } => secret_expired(e),
             other => ApiError::Conflict(other.to_string()),
@@ -503,7 +516,8 @@ pub(crate) async fn rerun_plan(
     params(("id" = String, Path, description = "run id")),
     responses(
         (status = 200, body = SnapshotRetentionDto, description = "pinned"),
-        (status = 404, description = "no such run")
+        (status = 404, description = "no such run"),
+        (status = 409, description = "files of the run are being deleted early: `{code: \"files_being_deleted\", message}`")
     )
 )]
 pub(crate) async fn pin_run_snapshots(
@@ -514,6 +528,7 @@ pub(crate) async fn pin_run_snapshots(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
+    refuse_while_files_go(&st, &run).await?;
     let via = caller.delegation_trail();
     if !scarab_engine::pin_run_snapshots(
         &*st.db,

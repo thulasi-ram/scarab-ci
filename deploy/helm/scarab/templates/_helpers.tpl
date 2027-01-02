@@ -255,6 +255,22 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* SCARAB_RUN_FILE_DELETION: retention.runFileDeletion as written, a YAML
+     boolean read as its word. Another word fails the render: the server would
+     refuse to start with it. */}}
+{{- define "scarab.runFileDeletion" -}}
+{{- $mode := .Values.retention.runFileDeletion -}}
+{{- if kindIs "bool" $mode -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $mode) -}}
+{{- if not (has (toString $mode) (list "" "on" "off")) -}}
+{{- fail (printf "retention.runFileDeletion is %q: it takes on or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
 {{/* metrics.port, or nothing while /metrics is on the API's port. Another port
      of the Pod, or no port, fails the render: the server would not start. */}}
 {{- define "scarab.metricsPort" -}}

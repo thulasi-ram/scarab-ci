@@ -9,6 +9,7 @@ macro_rules! ended {
     };
 }
 
+pub mod file_deletions;
 pub mod outbox;
 pub mod retention;
 pub mod run_expiry;

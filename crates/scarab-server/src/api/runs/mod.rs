@@ -5,6 +5,7 @@ pub mod browse;
 pub mod create;
 /// Which Runs of fork code wait for an approval before they start: an org's
 /// setting (ADR-0086 §9).
+pub mod file_deletions;
 pub mod fork_run_approval;
 /// The waiting and rejected gate lists of a person's dashboard.
 pub mod gate_lists;

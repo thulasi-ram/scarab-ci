@@ -356,6 +356,24 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("POST", "/v1/runs/{id}/cancel", "run.cancel", "EX", "RUN"),
     (
+        "POST",
+        "/v1/runs/{id}/file-deletions",
+        "run.files.delete",
+        "COND-A", "TX",
+    ),
+    (
+        "GET",
+        "/v1/runs/{id}/file-deletions",
+        "run.read",
+        "READ", "NO",
+    ),
+    (
+        "GET",
+        "/v1/runs/{id}/file-deletions/preview",
+        "run.read",
+        "READ", "NO",
+    ),
+    (
         "GET",
         "/v1/runs/{id}/artifacts",
         "run.artifacts.read",

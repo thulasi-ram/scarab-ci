@@ -74,7 +74,7 @@ release.yml uses that version's section as the GitHub Release text. See
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0197_revert.sql`, `0196_revert.sql`, `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An
@@ -138,6 +138,13 @@ release.yml uses that version's section as the GitHub Release text. See
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify
   that an image came from our release workflow. Earlier releases have none of this.
   [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
+
+- **Delete one Run's files early.** An admin of the org can close the files of an ended Run at once, in a browser with a passkey and a
+  reason, for a log that shows what it must not. From then on nobody can read them through Scarab; the bytes of logs and artifacts go after, most of the time within
+  15 minutes. The Run, its events and the record of who did it and why stay. Stored outputs, with the uploaded files and secret inputs, can be
+  closed too. Until a deletion is finished the Run cannot be rerun. Upgrade every server first: an older one still shows the
+  files until the bytes are deleted. `retention.runFileDeletion: off` refuses it.
+  [Delete one Run's files early](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#delete-one-runs-files-early).
 
 ### Enhancement
 

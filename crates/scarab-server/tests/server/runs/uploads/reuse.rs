@@ -19,7 +19,7 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::{RunFileRoot, SignedInVia, Upload, UploadTotals};
 use scarab_engine::stores::*;
-use scarab_engine::{RunId, RunPipelineSource, Timestamp};
+use scarab_engine::{RunFileKind, RunId, RunPipelineSource, Timestamp};
 use scarab_identity::PrincipalTokenKind;
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
@@ -170,6 +170,34 @@ async fn seed_run(
         .unwrap();
     }
     run
+}
+
+/// The Depot still has the file of a Run whose uploaded files an admin has had
+/// deleted, and no Run takes it. One whose logs alone were deleted still gives its
+/// file. Kills: a reuse that asks only whether the bytes are there, which stores the
+/// file again for another 14 days; one that refuses for any deletion.
+#[tokio::test]
+async fn a_file_an_admin_deleted_is_not_reused() {
+    let tier = Arc::new(MemTier::default());
+    let cas = tier.clone() as Arc<dyn Cas>;
+    let w = world_reading(Some(CLOSED), UploadLimits::default(), None, Some(cas)).await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    for (id, kinds) in [
+        ("deleted", RunFileKind::ALL.as_slice()),
+        ("logs-only", &[RunFileKind::Logs]),
+    ] {
+        let bytes: &[u8] = b"hello";
+        let (cas, stored) = (tier.as_ref(), Some(bytes));
+        let run = seed(&w, cas, id, "acme", "Web", NOTES_FILE, bytes, stored).await;
+        w.h.db.delete_run_files(&run, kinds);
+    }
+    let runs = w.runs().await;
+    let (st, b) = dispatch_as(&w, &s, "notes", reuse("deleted", "notes")).await;
+    assert_eq!(st, StatusCode::GONE, "{b}");
+    assert!(b.to_string().contains("an admin deleted"), "{b}");
+    assert_eq!(w.runs().await, runs, "no Run was written");
+    let (st, b) = dispatch_as(&w, &s, "notes", reuse("logs-only", "notes")).await;
+    assert_ne!(st, StatusCode::GONE, "{b}");
 }
 
 /// Dispatch `pipeline` as the session's person, its `notes` set to `notes`.

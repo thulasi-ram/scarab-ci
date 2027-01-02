@@ -17,4 +17,4 @@ mod runs;
 pub mod sql;
 mod steps;
 
-pub use retention::run_expiry;
+pub use retention::{file_deletions, run_expiry};

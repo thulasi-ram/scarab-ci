@@ -356,6 +356,15 @@ impl InMemoryState {
 
 #[async_trait]
 impl RetentionStore for InMemoryDb {
+    /// What a test put there: only Postgres takes a request.
+    async fn run_file_deletions(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<scarab_engine::RunFileDeletion>, DbError> {
+        let all = self.file_deletions.lock().unwrap();
+        Ok(all.iter().filter(|d| &d.run == run).cloned().collect())
+    }
+
     async fn prune_webhook_deliveries(
         &self,
         before: Timestamp,

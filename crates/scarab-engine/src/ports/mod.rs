@@ -1753,6 +1753,11 @@ pub trait JournalStore: Send + Sync {
 /// pins that hold a Run's Workspace Snapshots past their TTL.
 #[async_trait]
 pub trait RetentionStore: Send + Sync {
+    /// The early deletions of files of `run`, the first one first. Who reads a file
+    /// of a Run asks this first.
+    async fn run_file_deletions(&self, run: &RunId)
+        -> Result<Vec<crate::RunFileDeletion>, DbError>;
+
     /// Delete up to `limit` webhook deliveries that arrived before `before`
     /// and that no try holds (a live lease keeps a delivery), each with
     /// every outcome recorded for it, in one transaction (ADR-0083 §8).
