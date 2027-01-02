@@ -28927,7 +28927,7 @@
           },
           "subject": {
             "type": "string",
-            "description": "The person: a handle (`github:alice`) or a Principal id (ADR-0080)."
+            "description": "The person: a handle (`github:alice`) or a Principal id."
           }
         },
         "additionalProperties": false
@@ -32826,7 +32826,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Forge logins to import, as a filter over the collaborator list. Empty\nor absent = everyone, which is a re-sync (ADR-0069 §5)."
+            "description": "Forge logins to import, as a filter over the collaborator list. Empty\nor absent = everyone, which is a re-sync."
           }
         },
         "additionalProperties": false
@@ -33664,7 +33664,7 @@
               "string",
               "null"
             ],
-            "description": "PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN\nauthorize redirect and therefore holds one (ADR-0049 amendment). Absent\n= the pre-PKCE API shape, still accepted: this path never had a\nserver-side browser flow to carry a verifier through."
+            "description": "PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN\nauthorize redirect and therefore holds one. Absent\n= the pre-PKCE API shape, still accepted: this path never had a\nserver-side browser flow to carry a verifier through."
           },
           "credential": {
             "type": "string"
@@ -33674,7 +33674,7 @@
               "string",
               "null"
             ],
-            "description": "Which login provider issued `credential` (ADR-0069) — a provider id\nfrom `GET /v1/auth/providers`. Absent = the default provider."
+            "description": "Which login provider issued `credential` — a provider id\nfrom `GET /v1/auth/providers`. Absent = the default provider."
           },
           "redirect_uri": {
             "type": [

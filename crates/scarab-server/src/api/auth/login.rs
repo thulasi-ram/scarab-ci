@@ -24,12 +24,12 @@ use crate::state::AppState;
 pub struct LoginRequest {
     pub credential: String,
     /// PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN
-    /// authorize redirect and therefore holds one (ADR-0049 amendment). Absent
+    /// authorize redirect and therefore holds one. Absent
     /// = the pre-PKCE API shape, still accepted: this path never had a
     /// server-side browser flow to carry a verifier through.
     #[serde(default)]
     pub code_verifier: Option<String>,
-    /// Which login provider issued `credential` (ADR-0069) — a provider id
+    /// Which login provider issued `credential` — a provider id
     /// from `GET /v1/auth/providers`. Absent = the default provider.
     #[serde(default)]
     pub provider: Option<String>,

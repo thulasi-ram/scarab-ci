@@ -26,7 +26,7 @@ use crate::state::AppState;
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BindingRequest {
-    /// The person: a handle (`github:alice`) or a Principal id (ADR-0080).
+    /// The person: a handle (`github:alice`) or a Principal id.
     pub subject: String,
     /// `viewer` | `member` | `admin` | `owner`.
     pub role: String,
@@ -76,7 +76,7 @@ pub struct BindingDto {
 #[serde(deny_unknown_fields)]
 pub struct ImportBindingsRequest {
     /// Forge logins to import, as a filter over the collaborator list. Empty
-    /// or absent = everyone, which is a re-sync (ADR-0069 §5).
+    /// or absent = everyone, which is a re-sync.
     #[serde(default)]
     pub subjects: Vec<String>,
 }

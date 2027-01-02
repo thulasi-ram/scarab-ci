@@ -4855,7 +4855,7 @@ export interface components {
             project?: string | null;
             /** @description `viewer` | `member` | `admin` | `owner`. */
             role: string;
-            /** @description The person: a handle (`github:alice`) or a Principal id (ADR-0080). */
+            /** @description The person: a handle (`github:alice`) or a Principal id. */
             subject: string;
         };
         /** @description One input in the scope of a Step's invocation. */
@@ -6992,7 +6992,7 @@ export interface components {
         ImportBindingsRequest: {
             /**
              * @description Forge logins to import, as a filter over the collaborator list. Empty
-             *     or absent = everyone, which is a re-sync (ADR-0069 §5).
+             *     or absent = everyone, which is a re-sync.
              */
             subjects?: string[];
         };
@@ -7425,14 +7425,14 @@ export interface components {
         LoginRequest: {
             /**
              * @description PKCE (RFC 7636) verifier, for an API/CLI client that ran its OWN
-             *     authorize redirect and therefore holds one (ADR-0049 amendment). Absent
+             *     authorize redirect and therefore holds one. Absent
              *     = the pre-PKCE API shape, still accepted: this path never had a
              *     server-side browser flow to carry a verifier through.
              */
             code_verifier?: string | null;
             credential: string;
             /**
-             * @description Which login provider issued `credential` (ADR-0069) — a provider id
+             * @description Which login provider issued `credential` — a provider id
              *     from `GET /v1/auth/providers`. Absent = the default provider.
              */
             provider?: string | null;
