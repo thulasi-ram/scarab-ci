@@ -6,15 +6,15 @@
 - **Builds on:** 0046 (forge connections), 0049 (roles), 0060 (Org settings), 0089 (one GitHub App per connection),
   0111 (how access ends), 0112 (the starter does not approve), 0113 (early deletion)
 - **Changes:** the rule that an Org's name is the forge owner of its repositories (CONTEXT.md, *Org*; git-bug 19b0a45)
-- **Confirmed by the owner:** a Run belongs to one Org; the first release enables a repository in one Org at a time; sharing a
-  repository comes later, with a pipeline directory for each Project; Runs made before a move stay in the old Org, and the
-  Project starts afresh in the new one (section 7)
+- **Confirmed by the owner:**
+  - a Run belongs to one Org. The first release enables a repository in one Org at a time; sharing one comes later, with a pipeline directory
+    for each Project;
+  - the first use of an account needs an install-wide owner, even when the account owns the Org's GitHub App, and an owner can take the
+    approval back, which stops work at once (section 2);
+  - a move carries no secrets and no roles. Runs made before it stay in the old Org, and the Project starts afresh in the new one (section 7)
 - **Assumed, not yet confirmed by the owner:**
-  - the first use of an account needs an install-wide owner even when the account owns the Org's GitHub App (section 2);
-  - taking the approval back stops work at once (section 2);
-  - a move carries no secrets and no roles (section 7);
   - `from_run` does not reach across Orgs (section 6);
-  - a repository that comes back to an Org gets its old Project and id, with its old access switched off until an admin confirms it (section 9)
+  - a repository that comes back to an Org gets its old Project and id, and the admin picks which old settings come back (section 9)
 - **Built:** nothing. The code facts below were read at 3c28fd2a1.
 
 ## Context
@@ -219,8 +219,24 @@ other. Hiding archived Projects from lists, and deleting one, are left for later
 | **Another repository with the same name** (another forge id) | not the same Project. Refused while the archived one holds the name, unless an admin takes the old Project over, as the Repair for a recreated repository does today |
 | The old Project has no recorded forge id | nothing proves it is the same. The admin confirms |
 
-What comes back is the history. Roles, secrets, overlays and grants may be out of date, so they are listed and stay off until an Org admin
-confirms them. Runs made in `acme-biz` meanwhile stay there, in a Project archived in turn.
+**There and back.** `repo5` is live in `acme-biz`, and the tech team wants it again:
+
+| Step | `acme/repo5` | `acme-biz/repo5` |
+|---|---|---|
+| Before the first move | active, Runs #1 to #412 | |
+| Moved to `acme-biz` | archived | active, a new id, Runs #1 to #30 |
+| `acme` presses Enable | refused: a repository is enabled in one Org at a time | goes on |
+| `acme-biz` disables it | archived | archived, its 30 Runs stay |
+| `acme` enables it | active, the same id as before, next Run #413 | archived |
+| `acme-biz` gets it again later | archived | active, its own old id, next Run #31 |
+
+- `acme` cannot take the repository while `acme-biz` has it. An admin of `acme-biz` disables it, or an install-wide owner does.
+- The Enable form lists the secrets, roles, overlays, grants and cloud identities the old Project had, with the date each was last changed and
+  nothing ticked. What the admin ticks is on again when the Project becomes active, so no Run starts in between without it. The rest stays off.
+- Schedules are read from the repository as it is now. A slot that passed while the Project was archived is not made up for.
+- The Project's page says that it was archived from one date to another. It says which Org had the repository only to somebody who may read
+  that Org.
+- Each Org keeps one Project for a repository, however often it moves.
 
 ## Boundary cases
 
