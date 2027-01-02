@@ -57,12 +57,20 @@ release.yml uses that version's section as the GitHub Release text. See
   - To keep it as it was, set `metrics.port: ""`. A server without the chart keeps it on the API's port until you set `SCARAB_METRICS_ADDR`.
 
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
+- **Postgres refuses to change or delete a Run's events.** SQL of your own that cleans up the table `events` fails with
+  `events is append-only: DELETE refused for Run …`, and its transaction is rolled back. Scarab itself never deletes from it.
+  - To delete the events of one Run, name it first in the same transaction: `SET LOCAL scarab.removing_run = '<run id>'`, one transaction for each Run.
+    Changing an event is always refused. `TRUNCATE` is not stopped.
+  - A backup and its restore are not affected.
+  - The first start after the upgrade waits up to 5 seconds for running writes. If it fails with a lock timeout, the restart tries again.
+
+  [Can the records be altered](https://thulasi-ram.github.io/scarab-ci/usage/security-and-audits/#can-the-records-be-altered).
 - **A JSON body with a missing or mistyped field gets 400, and no longer 422,** from every call for Environments, Policies, libraries, GitHub Apps,
   plugin frames, loopback redirects and linking an identity. Other calls already did this. The text still names the field. A script that looks for 422 from
   these has to look for 400.
   - Linking an identity now refuses a field it does not know. The other calls did that before.
   - Login, OAuth and passkey requests still answer 422, and still take fields they do not know.
-- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
+- **To roll back to 0.37**, scale the servers to zero, back up the database and run `0195_revert.sql`, `0194_revert.sql`, `0193_revert.sql`, `0192_revert.sql`, `0191_revert.sql`, `0190_revert.sql`, then `0189_revert.sql`, in
   `crates/scarab-db-postgres/rollback/`. People whose access was removed can sign in again on 0.37, so block them at the login provider
   first. They hold no role or token there, and are removed again after the next upgrade.
   Take `self_approval` and `unknown_starter` out of the Helm values first: 0.37 does not know the keys and does not start with them. An

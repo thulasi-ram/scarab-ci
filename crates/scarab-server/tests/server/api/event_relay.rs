@@ -242,8 +242,14 @@ impl World {
     /// Take the Run events after `seq` out of the log, and let Postgres give
     /// their numbers to later ones.
     async fn lose_run_events_after(&self, seq: i64) {
-        let lose =
-            format!("DELETE FROM events WHERE seq > {seq}; SELECT setval('events_seq_seq', {seq})");
+        // A failover to a standby that was behind runs no DELETE, so the
+        // trigger that refuses one is off.
+        let lose = format!(
+            "ALTER TABLE events DISABLE TRIGGER events_append_only;
+             DELETE FROM events WHERE seq > {seq};
+             ALTER TABLE events ENABLE TRIGGER events_append_only;
+             SELECT setval('events_seq_seq', {seq})"
+        );
         sqlx::raw_sql(&lose).execute(&self.tdb.pool).await.unwrap();
         self.clock.advance(1_000);
     }

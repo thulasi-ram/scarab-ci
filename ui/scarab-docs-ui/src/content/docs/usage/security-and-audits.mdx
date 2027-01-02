@@ -140,8 +140,9 @@ They need not: a Step can ask for a [cloud identity](/scarab-ci/usage/cloud-iden
 
 ### Can the records be altered?
 
-Not through Scarab. In Postgres, a trigger refuses to change or delete a security event. It does not stop `TRUNCATE`, and the server's own login owns the table and could remove it.
-Run events, approvals among them, have no such guard. So [send events](/scarab-ci/usage/sending-events/) to a store where nobody can alter them. The steps before a change, such as a
+Not through Scarab. In Postgres, a trigger refuses to change or delete a security event, and another one a Run's event, approvals among them. They stop a
+bug, a stray statement and a clean-up script. They do not stop `TRUNCATE`, and the server's own login owns both tables and can remove the triggers. A
+transaction that names one Run first can delete the events of that Run. So [send events](/scarab-ci/usage/sending-events/) to a store where nobody can alter them. The steps before a change, such as a
 confirmed passkey, are not sent and stay in Scarab.
 
 **Evidence:** the events in your store. Each delivery is signed with a key that Scarab and the receiver share, so it shows your receiver that Scarab sent it, and proves nothing to a third party.
