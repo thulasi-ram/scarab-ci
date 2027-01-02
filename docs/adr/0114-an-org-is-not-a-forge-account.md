@@ -7,11 +7,12 @@
   0111 (how access ends), 0112 (the starter does not approve), 0113 (early deletion)
 - **Changes:** the rule that an Org's name is the forge owner of its repositories (CONTEXT.md, *Org*; git-bug 19b0a45)
 - **Confirmed by the owner:** a Run belongs to one Org; the first release enables a repository in one Org at a time; sharing a
-  repository comes later, with a pipeline directory for each Project; Runs made before a split stay in the old Org (section 7; told to the
-  compliance session on 2027-01-02)
+  repository comes later, with a pipeline directory for each Project; Runs made before a move stay in the old Org, and the
+  Project starts afresh in the new one (section 7)
 - **Assumed, not yet confirmed by the owner:**
   - the first use of an account needs an install-wide owner even when the account owns the Org's GitHub App (section 2);
-  - `from_run` does not reach across Orgs (section 6)
+  - `from_run` does not reach across Orgs (section 6);
+  - a repository that comes back to an Org gets its old Project and id, with its old access switched off until an admin confirms it (section 9)
 - **Open:** who ends the forge-given roles in the old Org after a move, and whether an approval can be taken back (sections 2 and 7)
 - **Built:** nothing. The code facts below were read at 3c28fd2a1.
 
@@ -159,7 +160,7 @@ ended, prints what it will do, and needs `--apply`.
 | the Project's secrets, sealed again: a secret is encrypted for its Org and Project | the old Org's secrets and Environments, which the new Org sets up itself |
 | roles given by an admin on the Project | roles the forge gave; the new Org re-syncs them |
 | overlays and grants for Environments the new Org has | API tokens scoped to the Project, which are revoked |
-| schedules, and the last Run number, so numbers go on | libraries and plugins the new Org lacks |
+| schedules, read again from the repository | the Run number: the new Project starts at #1. Libraries and plugins the new Org lacks |
 
 Old Runs stay where they happened, in `acme`. The events table refuses changes, the deletion record has no end, and moving Runs would rewrite
 evidence. They stay readable for the old Org's people whose role an admin gave, and for install-wide owners. They cannot be rerun there.
@@ -171,6 +172,30 @@ the rule has to change before the move.
 
 Evidence is kept for each Org, so "who can run code from `acme/repo4`" has an answer in each. Install-wide owners get a page: forge account, the
 Orgs approved for it, and the repositories each has enabled. The access review without `org` names the account beside each repository.
+
+### 9. A Project has an id, and can be archived
+
+A Project has no record of its own today. It is the name (Org, repository name), and disabling it deletes the binding, with the forge's id of
+the repository. Enabling a repository of that name later brings back the old secrets, roles, Runs and Run numbers, even when it is a
+different repository on the forge.
+
+Release 1 adds a `projects` table: an id Scarab makes, the Org, the name, the forge host and the forge's id of the repository, and a state,
+`active` or `archived`. Disable and the move command archive the Project; neither deletes it. The other tables keep their key
+(Org, name), so this is one new table and not a migration of all of them.
+
+An archived Project can be read by people who hold a role on it. It takes no delivery, schedule, dispatch or Rerun. Retention goes on as for any
+other. Hiding archived Projects from lists, and deleting one, are left for later.
+
+| What comes to the Org | Result |
+|---|---|
+| `acme/repo5` moves from `acme` to `acme-biz` | a new Project with a new id, and Run #1. The old one is archived in `acme` |
+| **The same repository comes back to `acme`** (the forge's id is the same) | the old Project, with **the same id**. Its Runs are there and numbers go on: #412, then #413 |
+| It had another name on the forge when it came back | the same Project and id. Giving it the new name touches every table keyed by name, so it is refused at first, and the answer says why |
+| **Another repository with the same name** (another forge id) | not the same Project. Refused while the archived one holds the name, unless an admin takes the old Project over, as the Repair for a recreated repository does today |
+| The old Project has no recorded forge id | nothing proves it is the same. The admin confirms |
+
+What comes back is the history. Roles, secrets, overlays and grants may be out of date, so they are listed and stay off until an Org admin
+confirms them. Runs made in `acme-biz` meanwhile stay there, in a Project archived in turn.
 
 ## Boundary cases
 
