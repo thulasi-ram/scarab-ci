@@ -55,7 +55,7 @@ Scarab on an older database would delete what the first one stored since.
      enabled: true          # checks the bucket, for step 7
    ```
 
-   If something other than the chart's Ingress sends people here, such as a Gateway, close it too. {/* TO PROVE: 3 */}
+   If something other than the chart's Ingress sends people here, such as a Gateway, close it too.
 
 6. **Look at the master key gauge**, before you do anything else. Keep the port-forward for the next steps.
 
@@ -64,7 +64,7 @@ Scarab on an older database would delete what the first one stored since.
    curl -s http://localhost:8080/metrics | grep '^scarab_secrets_rows_under_nonactive_key'
    ```
 
-   It must be 0. With another master key the server starts all the same and only logs a warning, and the gauge is above 0. {/* TO PROVE: 6 */}
+   It must be 0. With another master key the server starts all the same and only logs a warning, and the gauge is above 0.
    Correct the key and restart the server: the gauge is counted at a start. If it is still not 0, restore the dump again, into another empty
    database. What a server stores while it has the wrong key cannot be read with the right one.
 
@@ -72,7 +72,7 @@ Scarab on an older database would delete what the first one stored since.
 
 8. **[End the access that came back](#end-access-that-came-back)**, before anybody else can reach the server.
 
-9. **Cancel the Runs that must not go on.** In `role: api` a cancelled Run ends at once, and nothing starts meanwhile. {/* TO PROVE: 3 */} This lists
+9. **Cancel the Runs that must not go on.** In `role: api` a cancelled Run ends at once, and nothing starts meanwhile. This lists
    every Run that has not ended:
 
    ```sh
@@ -87,7 +87,7 @@ Scarab on an older database would delete what the first one stored since.
    Those you leave go on in step 11: a queued Run starts, and a Step that ran at the dump and has a `retry:` runs again. **If that Step
    deployed after the dump, it deploys a second time.** A Run at a Gate waits for its approval. A schedule that was missed fires once.
 
-10. **Open the hostname** to everyone: your Ingress as it was, and the DNS record. Runs that people start now wait for step 11. {/* TO PROVE: 3 */}
+10. **Open the hostname** to everyone: your Ingress as it was, and the DNS record. Runs that people start now wait for step 11.
 
 11. **Set `role` and `plugins` back** to your values. Runs start, and so do plugins. If [somebody had killed a plugin](#what-comes-back) after the
     dump, kill it again first.
@@ -107,7 +107,7 @@ Scarab on an older database would delete what the first one stored since.
 | The gauge of step 6 is 0 | the master key opens the stored secrets |
 | `GET /readyz` of the server and of the Data Depot answers 200 | each reaches the database and the bucket |
 | `depot verify` ends with 0 | every workspace file a Run recorded is in the bucket, with the right content |
-| `scarab config export <org>` equals the one you kept | the org's settings. {/* TO PROVE: 14 */} |
+| `scarab config export <org>` equals the one you kept | the org's settings. |
 | `scarab access export --org <org>` equals the one you kept | who has access in that org |
 | [`scarab-server admin repair list`](/scarab-ci/usage/repairs/) | repositories that changed on the forge since |
 | Open the newest Run and an old one: log, artifacts, files | logs and artifacts, for those two Runs |
@@ -122,11 +122,11 @@ kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -
 ```
 
 It ends with 1 when something is missing or damaged, and names it, with 2 when it could not check, and with 3 when it checked a part.
-{/* TO PROVE: 2 */} It does not look at logs, artifacts or Caches. Nothing checks all of those, so what you open is a sample.
+ It does not look at logs, artifacts or Caches. Nothing checks all of those, so what you open is a sample.
 
 ## End access that came back
 
-A token that was revoked after the dump works again. {/* TO PROVE: 8 */} So does a session that was ended, until at most `scarab.sessions.maxHours` after its
+A token that was revoked after the dump works again. So does a session that was ended, until at most `scarab.sessions.maxHours` after its
 sign-in, 24 hours by default. A role that was taken away is back, and so is a person whose access was removed. Scarab has no command that ends every session
 and token at once.
 
@@ -174,13 +174,13 @@ Then:
 - Everything after the dump: Runs, settings, secrets, people, and security events too. If you [send the events](/scarab-ci/usage/sending-events/) to
   another system, that system has them.
 - The Steps that ran at the moment of the dump. Scarab looks for their Pods, does not find them, and takes the Step as lost. One with a
-  [`retry:`](/scarab-ci/usage/pipeline-syntax/) runs again; one without fails, and you can rerun it. {/* TO PROVE: 4 */}
+  [`retry:`](/scarab-ci/usage/pipeline-syntax/) runs again; one without fails, and you can rerun it.
 - Saved Caches, which are in the volume of the Data Depot. A missing Cache is a miss, and the Step is slower.
 
 What was waiting goes on:
 
-- A Gate that waited at the dump still waits, and can be approved. {/* TO PROVE: 5 */}
-- A Step you rerun gets its stored secrets, and the files of the Steps before it. {/* TO PROVE: 7 */}
+- A Gate that waited at the dump still waits, and can be approved.
+- A Step you rerun gets its stored secrets, and the files of the Steps before it.
 - A schedule that missed several times fires once. If the forge cannot be read within a minute, the Run page shows that time as missed.
 - [Events](/scarab-ci/usage/sending-events/) go on from where the dump was. The receiver gets some of them again, with the same id.
 
@@ -202,7 +202,7 @@ one stops at the dump, so only a copy of the events in another system has the re
 
 ## When the bucket is older than the database
 
-The database then names objects that are not there. The Runs are still listed, and opening what is missing gives an error. {/* TO PROVE: 11 */} `depot verify` lists the
+The database then names objects that are not there. The Runs are still listed. A log that is missing gives an error, and an artifact or a file answers "not found". `depot verify` lists the
 workspaces this affects. Rerun the Steps whose files you need.
 
 ## A new hostname
@@ -284,7 +284,7 @@ The other secrets are the database and bucket logins, `resultsTokenSecret`, `wor
 provider, `oauthRefreshKey`, the webhook secrets, the GitHub App's key, and the signing key of cloud identities. You can make new ones, but for many of them
 somebody then has to enter the new one at the other end: in the forge, the login provider or the cloud.
 
-You do not need the volume of the Data Depot. It is a cache of what is in the bucket, and it fills again by itself. {/* TO PROVE: 7 */}
+You do not need the volume of the Data Depot. It is a cache of what is in the bucket, and it fills again by itself.
 
 ### The order
 
@@ -293,7 +293,7 @@ You do not need the volume of the Data Depot. It is a cache of what is in the bu
 3. **The bucket**, after the dump has ended.
 
 The database names the objects in the bucket, and an object is stored before the database names it. So a bucket copied after the dump has every
-object the dump names, also when Runs go on meanwhile. {/* TO PROVE: 2 */} In the other order, the dump names objects that the copy does not have.
+object the dump names, also when Runs go on meanwhile. In the other order, the dump names objects that the copy does not have.
 
 Scarab also deletes objects: logs, artifacts and workspaces past their retention. One that goes between the dump and the end of the copy is
 missing from the backup. Two ways to avoid that:
@@ -317,8 +317,8 @@ between these files and the dump shows as a difference.
 ## What we tested
 
 `just test e2e` in our repository takes a dump and a copy of the bucket, starts both as a second Scarab of the same version beside the first, in one cluster, and does
-the checks of this page on it. {/* TO PROVE: 1 */} It then sets `role` back and lets the Runs go on. We have not tested point-in-time recovery, bucket versioning,
+the checks of this page on it. It then sets `role` back and lets the Runs go on. We have not tested point-in-time recovery, bucket versioning,
 replication or the backup services of a cloud. The steps with an Ingress, a passkey or a new hostname are not in that test.
 
 Restore with the version the backup was made with, so that a problem is either from the restore or from the upgrade. A newer version migrates the database at its
-start. {/* TO PROVE: 13 */}
+start. We tried that once, with a dump of 0.37.0.
