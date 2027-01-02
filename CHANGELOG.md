@@ -97,10 +97,11 @@ release.yml uses that version's section as the GitHub Release text. See
   If you have `serviceMonitor.enabled`, the upgrade adds the Data Depot to what Prometheus reads. If a NetworkPolicy of yours limits who
   reaches the Depot, let Prometheus in on its port 8080, or those targets are down. An older server image ignores `metrics.port`.
   [Who can read them](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#who-can-read-them).
-- **The server can write down who read a log or a file.** With `scarab.accessLog: sensitive` (`SCARAB_ACCESS_LOG`) it writes one line to its
+- **The server writes down who read a log or a file.** It writes one line to its
   own log for each read of a log, a workspace, an artifact, a file input, the security events and a few more: who, through which token or
   plugin, what, and whether it was refused. No query string or content is in it, and an email address only as
-  a hash. It is off until you set it, and an older server image ignores it.
+  a hash. It is on after the upgrade: about 400 bytes for each such read, so the server's log grows where a script downloads many artifacts.
+  `scarab.accessLog: off` (`SCARAB_ACCESS_LOG`) turns it off. An older server image ignores the setting and writes nothing.
   [The access log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-access-log).
 - **You can verify a release.** The images and the Helm chart are signed with cosign, and each image has a build provenance and an
   SBOM for each platform. The release notes list every digest, and the SBOMs are files on the GitHub Release. They help you verify

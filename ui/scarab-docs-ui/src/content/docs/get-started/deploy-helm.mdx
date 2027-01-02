@@ -834,8 +834,8 @@ Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS
 
 ### The access log
 
-Scarab records changes in Postgres. It does not record who read something. With the access log on, the server writes one line to its own log,
-on stdout, for each read of the following:
+Scarab records changes in Postgres. Who read something is in the access log: the server writes one line to its own log, on stdout, for each
+read of the following:
 
 - a log of a Run, a Step or a service, streamed or downloaded;
 - the file list of a Step's workspace, and a file in it;
@@ -846,10 +846,11 @@ on stdout, for each read of the following:
 
 ```yaml
 scarab:
-  accessLog: sensitive
+  accessLog: sensitive   # the default
 ```
 
-It is off unless you set this. Outside Helm the setting is `SCARAB_ACCESS_LOG`, and `off` turns it off. A server image from before this
+`off` turns it off. Outside Helm the setting is `SCARAB_ACCESS_LOG`. Each read adds a line of about 400 bytes to the server's log, so a
+script that downloads many artifacts adds many lines. A server image from before this
 setting ignores it and writes no line, so if you pin `image.tag`, raise it with the chart. At its start a server that knows the setting logs
 `access log:` and what it is set to.
 

@@ -1060,7 +1060,9 @@ for wrong in 0 70000 9090/tcp; do
   refuses "metrics.port=$wrong" "from 1 to 65535" --set "metrics.port=$wrong"
 done
 
-# 20. The access log. An unquoted `off` is a boolean in YAML.
+# 20. The access log, on unless it is set to off. An unquoted `off` is a boolean in YAML.
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
+[ "$(pick ConfigMap t-scarab .data.SCARAB_ACCESS_LOG)" = '"sensitive"' ] || fail "the access log is not on by default"
 for unset in '""' null; do
   helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.accessLog=$unset" | grep -q SCARAB_ACCESS_LOG && fail "scarab.accessLog=$unset renders SCARAB_ACCESS_LOG"
 done

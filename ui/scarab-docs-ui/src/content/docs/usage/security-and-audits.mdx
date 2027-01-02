@@ -148,10 +148,10 @@ confirmed passkey, are not sent and stay in Scarab.
 
 ### Who read a log or a file?
 
-The [access log](/scarab-ci/get-started/deploy-helm/#the-access-log) says so, once you set `scarab.accessLog: sensitive`. A line says that access was given, not how much arrived. A request without
+The [access log](/scarab-ci/get-started/deploy-helm/#the-access-log) says so, in the server's own log on stdout. It is on unless you set `scarab.accessLog: off`. A line says that access was given, not how much arrived. A request without
 a valid credential is only counted, and reading settings, Runs or their results leaves no line.
 
-**Evidence:** lines with the target `scarab_access` in your log store.
+**Evidence:** lines with the target `scarab_access` in your log store. Ship the server's log there: Scarab keeps no copy of these lines.
 
 **Helps with:** SOC 2 CC6.1, CC7.2, C1.1. ISO A.8.3, A.8.15 (reading, logging).
 
@@ -189,7 +189,7 @@ An audit often looks back over months, so set these before that period starts. N
 |---|---|---|
 | `scarab.sessions.maxHours` | what your policy says, such as 12 | 24 |
 | `scarab.tokens.maxDays` | what your policy says, such as 90 | 365 |
-| `scarab.accessLog` | `sensitive` | off |
+| `scarab.accessLog` | `sensitive`, and the server's log sent to your log store | `sensitive`; the lines are only in the server's log |
 | `events.webhook.url` and `secrets.eventsWebhookSecret` | your log store, or a service in front of it, and a signing key | none: nothing is sent |
 | `prometheusRule.enabled`, with `serviceMonitor.enabled` or a `selector` | `true` | `false` |
 | `metrics.port` | `9090` | none: `/metrics` is on the API's port and asks for no credential |
