@@ -74,6 +74,7 @@ use crate::api::secrets::{
     SecretMatrix, SecretMatrixRow, SilenceCellRequest,
 };
 use crate::api::system::AboutDto;
+use crate::base::error::CodedError;
 use crate::base::people;
 use crate::govern::libraries;
 use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
@@ -384,6 +385,7 @@ struct StepUpResponses;
 impl utoipa::Modify for StepUpResponses {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use axum::http::Method;
+        use utoipa::openapi::schema::AnyOfBuilder;
         use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
         const STEP_UP: &str = "`step_up_required`: a crown-jewel operation needs a \
              fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` \
@@ -410,8 +412,13 @@ impl utoipa::Modify for StepUpResponses {
                 _ => None,
             };
             let Some(op) = op else { continue };
+            // Any other coded 403, such as a token that may not use the operation.
             let refusal = ContentBuilder::new()
-                .schema(Some(Ref::from_schema_name("StepUpRefusal")))
+                .schema(Some(
+                    AnyOfBuilder::new()
+                        .item(Ref::from_schema_name("StepUpRefusal"))
+                        .item(Ref::from_schema_name("CodedError")),
+                ))
                 .build();
             let responses = &mut op.responses.responses;
             match responses.get_mut("403") {
@@ -419,9 +426,7 @@ impl utoipa::Modify for StepUpResponses {
                     if !resp.description.contains("step_up_required") {
                         resp.description = format!("{} — or {STEP_UP}", resp.description);
                     }
-                    resp.content
-                        .entry("application/json".to_string())
-                        .or_insert(refusal);
+                    resp.content.insert("application/json".to_string(), refusal);
                 }
                 Some(RefOr::Ref(_)) => {}
                 None => {
@@ -444,10 +449,129 @@ impl utoipa::Modify for StepUpResponses {
     }
 }
 
+/// The refusals the server gives on many operations before or around the
+/// handler, so that no handler has to list them, and the type of every error's
+/// body. What an operation wrote itself stays.
+///
+/// - 401 and 403 where a credential is needed;
+/// - 400 where there is a path, a query or a body to read, 413 where there is
+///   a body, and 415 where that body is JSON;
+/// - an error's body is text, or JSON with a `code` ([`CodedError`]). Both are
+///   listed: a client that reads only one of them misses some refusals.
+///
+/// A 500 is never added: it is a bug, and a test of the API against this
+/// document has to see it as one.
+struct ErrorResponses;
+
+impl ErrorResponses {
+    /// The refusals written once, under `components.responses`: each one's
+    /// status, name there, text, and whether it can have a `code`.
+    const SHARED: [(&str, &str, &str, bool); 5] = [
+        (
+            "401",
+            "NotSignedIn",
+            "no credential, or one that is unknown, expired or revoked",
+            false,
+        ),
+        (
+            "403",
+            "NotAllowed",
+            "the caller's role or token does not allow this",
+            true,
+        ),
+        (
+            "400",
+            "Unreadable",
+            "the path, the query or the body cannot be read",
+            true,
+        ),
+        (
+            "413",
+            "TooLarge",
+            "the body is larger than the server reads",
+            true,
+        ),
+        (
+            "415",
+            "NotJson",
+            "the body is not sent as `application/json`",
+            false,
+        ),
+    ];
+
+    /// Lists in `response` the bodies an error can have and it does not name.
+    fn name_bodies(response: &mut utoipa::openapi::Response, coded: bool) {
+        use utoipa::openapi::schema::{ObjectBuilder, Type};
+        use utoipa::openapi::{ContentBuilder, Ref};
+        let content = &mut response.content;
+        content.entry("text/plain".to_string()).or_insert_with(|| {
+            ContentBuilder::new()
+                .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+                .build()
+        });
+        if coded {
+            content
+                .entry("application/json".to_string())
+                .or_insert_with(|| {
+                    ContentBuilder::new()
+                        .schema(Some(Ref::from_schema_name("CodedError")))
+                        .build()
+                });
+        }
+    }
+}
+
+impl utoipa::Modify for ErrorResponses {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{Ref, RefOr, ResponseBuilder};
+        let components = openapi.components.get_or_insert_with(Default::default);
+        for (_, name, text, coded) in Self::SHARED {
+            let mut response = ResponseBuilder::new().description(text).build();
+            Self::name_bodies(&mut response, coded);
+            components
+                .responses
+                .insert(name.to_string(), RefOr::T(response));
+        }
+        for (path, item) in &mut openapi.paths.paths {
+            let public = is_public_path(path);
+            for op in path_item_operations(item) {
+                let body = op.request_body.as_ref();
+                let takes_json = body.is_some_and(|b| b.content.contains_key("application/json"));
+                let takes_body = body.is_some();
+                let takes_input = takes_body || op.parameters.is_some();
+                let responses = &mut op.responses.responses;
+                // `/oauth/` answers errors in the form RFC 6749 gives them.
+                if !path.starts_with("/oauth/") {
+                    for (status, response) in responses.iter_mut() {
+                        if let (true, RefOr::T(response)) =
+                            (status.starts_with(['4', '5']), response)
+                        {
+                            Self::name_bodies(response, !matches!(status.as_str(), "401" | "415"));
+                        }
+                    }
+                }
+                for (status, name, _, _) in Self::SHARED {
+                    let applies = match status {
+                        "401" | "403" => !public,
+                        "400" => takes_input,
+                        "413" => takes_body,
+                        _ => takes_json,
+                    };
+                    if applies {
+                        responses
+                            .entry(status.to_string())
+                            .or_insert_with(|| Ref::from_response_name(name).into());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The generated OpenAPI document. The pipeline request schema is the IR subset.
 #[derive(OpenApi)]
 #[openapi(
-    modifiers(&TagGroups, &SecuritySchemes, &StepUpResponses),
+    modifiers(&TagGroups, &SecuritySchemes, &StepUpResponses, &ErrorResponses),
     paths(
         api::system::healthz,
         api::system::livez,
@@ -938,6 +1062,7 @@ impl utoipa::Modify for StepUpResponses {
         api::libraries::YankLibraryRequest,
         libraries::YankImpactDto,
         CompileErrorDto,
+        CodedError,
         CompileErrorResponse,
         refused_runs::RefusedRunDto,
         refused_runs::RefusedRunListResponse,

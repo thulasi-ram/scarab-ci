@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use scarab_engine::{DbError, RunId};
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// The seconds a client waits before it asks again for a file slot
 /// ([`ApiError::SlotBusy`]): long enough for a small file to finish.
@@ -34,6 +35,15 @@ pub(crate) const IDEMPOTENCY_KEY_REUSED: &str = "idempotency_key_reused";
 /// can name its address and bucket, so it is in the server's log only.
 pub(crate) const LOG_READ_FAILED: &str =
     "log storage read failed: an operator finds the error in the server's log";
+
+/// The JSON body of a refusal a client acts on by its `code`. Some have more
+/// fields beside these two. A refusal without a code is plain text.
+#[derive(Serialize, ToSchema)]
+pub struct CodedError {
+    pub code: &'static str,
+    /// What to tell a person.
+    pub message: String,
+}
 
 pub enum ApiError {
     NotFound,
@@ -79,7 +89,7 @@ pub enum ApiError {
     },
     /// A refusal the client acts on by its `code`: a passkey / step-up
     /// ceremony check, a dispatch whose ref moved since the form was read.
-    /// JSON body `{code, message}`.
+    /// JSON body: a [`CodedError`].
     Coded {
         status: StatusCode,
         code: &'static str,
@@ -272,11 +282,7 @@ impl IntoResponse for ApiError {
                 status,
                 code,
                 message,
-            } => (
-                status,
-                Json(serde_json::json!({ "code": code, "message": message })),
-            )
-                .into_response(),
+            } => (status, Json(CodedError { code, message })).into_response(),
             ApiError::IdempotencyKeyInProgress => (
                 StatusCode::CONFLICT,
                 [(

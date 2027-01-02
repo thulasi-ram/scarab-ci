@@ -223,3 +223,53 @@ fn openapi_document_has_the_plugin_admin_api_but_not_the_broker() {
         ])
     );
 }
+
+/// Every error names what its body is, and every operation that needs a
+/// credential says how it refuses one.
+/// Kills: an operation a generated client cannot tell a sign-in or a role
+/// refusal from a bug on; and a 403 of a crown jewel that says JSON only,
+/// although a missing role answers text.
+#[test]
+fn every_operation_documents_its_refusals_and_their_bodies() {
+    let doc: serde_json::Value = serde_json::from_str(&scarab_server::openapi_json()).unwrap();
+    let mut wrong = Vec::new();
+    let mut with_credential = 0;
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            let Some(responses) = op["responses"].as_object() else {
+                continue;
+            };
+            let has = |status: &str| responses.contains_key(status);
+            let mut miss = |what: &str| wrong.push(format!("{method} {path}: {what}"));
+            if op["security"].as_array().is_some_and(|s| !s.is_empty()) {
+                with_credential += 1;
+                if !has("401") || !has("403") {
+                    miss("needs a credential and lacks 401 or 403");
+                }
+            }
+            let json_body = &op["requestBody"]["content"]["application/json"];
+            if json_body.is_object() && !(has("400") && has("413") && has("415")) {
+                miss("reads JSON and lacks 400, 413 or 415");
+            }
+            if path.starts_with("/oauth/") {
+                continue;
+            }
+            for (status, response) in responses {
+                // Written once, for every operation that can answer it.
+                let shared = response["$ref"].as_str().map(|r| &r[1..]);
+                let response = shared.map_or(response, |at| doc.pointer(at).unwrap());
+                if status.starts_with(['4', '5']) && !response["content"]["text/plain"].is_object()
+                {
+                    miss(&format!("{status} names no text body"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(with_credential > 200, "only {with_credential} operations");
+    assert_eq!(
+        doc["paths"]["/v1/secrets"]["post"]["responses"]["403"]["content"]["application/json"]
+            ["schema"]["anyOf"][0]["$ref"],
+        "#/components/schemas/StepUpRefusal"
+    );
+}

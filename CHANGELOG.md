@@ -102,6 +102,13 @@ release.yml uses that version's section as the GitHub Release text. See
   that an image came from our release workflow. Earlier releases have none of this.
   [Verify a release](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#verify-a-release).
 
+### Enhancement
+
+- **`openapi.json` says how each operation refuses a call.** Every operation that needs a credential lists 401 and 403, and one that
+  reads a path, a query or a body lists 400, 413 and 415 where they apply. Each error names its body: plain text, or JSON with a `code`
+  and a `message`. What the server answers is the same. A client generated from the document gets types for its errors, so it can need
+  a change where it treated them as unknown.
+
 ### Documentation
 
 - **How Scarab compares** with Jenkins, Tekton, Argo Workflows, Drone, Woodpecker and Hatchet, and when it is the wrong choice.
