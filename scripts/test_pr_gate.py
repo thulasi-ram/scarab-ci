@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Tests for scripts/pr_gate.py: python3 -I scripts/test_pr_gate.py
+
+Each gives the gate an answer of GitHub's for one PR and the repository's own
+.github/required-checks.txt, and reads its exit code.
+"""
+
+import contextlib
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_gate  # noqa: E402
+
+PARTS = ("e2e-a", "e2e-b", "e2e-c")
+
+
+def suite(workflow, jobs, status="COMPLETED", at="2027-01-02T10:00:00Z"):
+    """One workflow run. `jobs`: {name: conclusion}, None for one still running."""
+    return {
+        "status": status,
+        "workflowRun": {"workflow": {"name": workflow}},
+        "checkRuns": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {"name": n, "status": "COMPLETED" if c else "IN_PROGRESS", "conclusion": c, "startedAt": at}
+                for n, c in jobs.items()
+            ],
+        },
+    }
+
+
+def e2e(final="SUCCESS", **parts):
+    jobs = {p: parts.get(p[-1], "SUCCESS") for p in PARTS}
+    jobs["e2e-whole"] = "SKIPPED"
+    if final != "absent":
+        jobs["e2e"] = final
+    return suite("e2e", jobs)
+
+
+REST = [
+    suite("ci", {j: "SUCCESS" for j in (
+        "changes", "test-and-coverage", "clippy", "openapi-drift", "ui-tests", "docs-build", "ui-e2e")}),
+    suite("image", {"changes": "SUCCESS", "chart": "SUCCESS"}),
+    suite("security", {"scan": "SUCCESS"}),
+]
+
+
+def gate(*suites, labels=()):
+    """Return (exit code, output) for a PR with these workflow runs."""
+    pull = {
+        "labels": {"nodes": [{"name": n} for n in labels]},
+        "commits": {"nodes": [{"commit": {
+            "oid": "0" * 40,
+            "checkSuites": {"pageInfo": {"hasNextPage": False}, "nodes": list(suites)},
+        }}]},
+    }
+    answer = mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": {"pullRequest": pull}}}))
+    out = io.StringIO()
+    with mock.patch.object(pr_gate.subprocess, "run", return_value=answer), contextlib.redirect_stdout(out):
+        return pr_gate.main(["pr_gate.py", "1"]), out.getvalue()
+
+
+class PrGateTest(unittest.TestCase):
+    def assert_gate(self, given, code, *said, labels=()):
+        got, out = gate(*given, labels=labels)
+        self.assertEqual(got, code, out)
+        for text in said:
+            self.assertIn(text, out)
+
+    def test_every_check_green(self):
+        self.assert_gate([*REST, e2e()], 0)
+
+    def test_without_ci_full_every_e2e_job_skips(self):
+        skipped = {p[-1]: "SKIPPED" for p in PARTS}
+        self.assert_gate([*REST, e2e("SKIPPED", **skipped)], 0)
+        self.assert_gate(REST, 0)
+
+    def test_a_part_that_did_not_pass_as_the_final_job_reports_it(self):
+        for result in ("FAILURE", "CANCELLED", "SKIPPED"):
+            with self.subTest(result):
+                self.assert_gate([*REST, e2e("FAILURE", b=result)], 1, "e2e/e2e-b", "e2e/e2e")
+
+    def test_a_part_that_did_not_pass_and_a_final_job_that_hides_it(self):
+        for result in ("FAILURE", "CANCELLED", "SKIPPED"):
+            for final in ("SUCCESS", "SKIPPED"):
+                with self.subTest(part=result, final=final):
+                    self.assert_gate([*REST, e2e(final, b=result)], 1, "not green: e2e/e2e-b")
+
+    def test_the_final_job_did_not_pass(self):
+        for result in ("FAILURE", "CANCELLED", "SKIPPED"):
+            with self.subTest(result):
+                self.assert_gate([*REST, e2e(result)], 1, "not green: e2e/e2e\n")
+
+    def test_the_final_job_is_not_made_yet(self):
+        started = e2e("absent")
+        started["status"] = "IN_PROGRESS"
+        self.assert_gate([*REST, started], 8, "still running: e2e/e2e\n")
+        # An earlier run on the commit, without ci:full, skipped it.
+        before = e2e("SKIPPED", **{p[-1]: "SKIPPED" for p in PARTS})
+        self.assert_gate([*REST, before, started], 8, "still running: e2e/e2e\n")
+        # The run ended and there never was one.
+        self.assert_gate([*REST, e2e("absent")], 1, "not green: e2e/e2e\n")
+
+    def test_a_later_run_that_skips_hides_no_failure(self):
+        later = suite("e2e", {j: "SKIPPED" for j in (*PARTS, "e2e")}, at="2027-01-02T11:00:00Z")
+        self.assert_gate([*REST, e2e("FAILURE", a="FAILURE"), later], 1, "e2e/e2e-a")
+
+    def test_the_skip_label(self):
+        self.assert_gate([*REST, e2e()], 1, "ci:skip", labels=["ci:skip"])
+
+
+if __name__ == "__main__":
+    unittest.main()

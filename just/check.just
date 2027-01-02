@@ -27,10 +27,18 @@ clippy:
 
 # What CI checks besides the test suites: `cargo check`, clippy, then the contract gate
 # (the CI `openapi-drift` job: rustfmt, then spec and client drift), the chart guard (a step of the CI `chart`
-# job) and the chart render check, in that order; the first failure stops it.
+# job), the chart render check, and the tests of the merge gate (a step of the CI
+# `changes` job), in that order; the first failure stops it.
 # The chart recipes need helm + yq v4.
-[doc('cargo check, then the clippy, fmt, openapi-drift, chart-immutable and chart-render gates')]
-all: default clippy _fmt _openapi-drift _chart-immutable _chart-render
+[doc('cargo check, then the clippy, fmt, openapi-drift, chart-immutable, chart-render and merge-gate gates')]
+all: default clippy _fmt _openapi-drift _chart-immutable _chart-render _gate-tests
+
+# The tests of `just pr` (scripts/pr_gate.py) and of the check that CI's three
+# parts of `just test e2e` add up to all of it (scripts/e2e_parts.py).
+[private]
+_gate-tests:
+    python3 -I scripts/test_pr_gate.py
+    python3 -I scripts/test_e2e_parts.py
 
 # Formatting gate (a step of the CI `openapi-drift` job). The rustfmt version is
 # pinned by rust-toolchain.toml and the style edition by rustfmt.toml.

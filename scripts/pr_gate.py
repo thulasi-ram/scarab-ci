@@ -14,9 +14,9 @@ A PR with the `ci:skip` label never passes: its CI jobs did not run. Remove the
 label (that starts a run), wait for it, and run the gate again.
 
 Exit codes:  0 green  ·  1 a required check failed, is missing, or was
-                         skipped while listed `required`; or the PR has
-                         `ci:skip`  ·
-             8 a required check is still pending  ·  2 usage/tooling error
+                         skipped while listed `required` or while the jobs it
+                         runs `together` with ran; or the PR has `ci:skip`  ·
+             8 a required check is still pending, or not started  ·  2 usage/tooling error
 
 Advisory checks are always reported and never affect the exit code — that is
 the whole point of a probation tier.
@@ -32,13 +32,21 @@ SPEC = Path(__file__).resolve().parent.parent / ".github" / "required-checks.txt
 
 
 def parse_spec(path):
-    """Return [(tier, workflow, job)] from the required-checks file."""
-    out = []
+    """Return ([(tier, workflow, job)], [[(workflow, job), ...]]) from the
+    required-checks file: its checks, and its `together` groups."""
+    out, groups = [], []
     for lineno, raw in enumerate(path.read_text().splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         parts = line.split()
+        if parts[0] == "together":
+            group = [tuple(ref.split("/", 1)) for ref in parts[1:]]
+            listed = {(w, j) for _, w, j in out}
+            if len(group) < 2 or not set(group) <= listed:
+                sys.exit(f"{path}:{lineno}: `together` takes two or more checks listed above it, got: {raw!r}")
+            groups.append(group)
+            continue
         if len(parts) != 2 or parts[0] not in TIERS or "/" not in parts[1]:
             sys.exit(
                 f"{path}:{lineno}: expected `<{'|'.join(TIERS)}> <workflow>/<job>`, got: {raw!r}"
@@ -46,7 +54,7 @@ def parse_spec(path):
         tier, ref = parts
         workflow, job = ref.split("/", 1)
         out.append((tier, workflow, job))
-    return out
+    return out, groups
 
 
 SKIP_LABEL = "ci:skip"
@@ -68,6 +76,7 @@ query($owner: String!, $name: String!, $pr: Int!) {
         checkSuites(first: 100) {
           pageInfo { hasNextPage }
           nodes {
+            status
             workflowRun { workflow { name } }
             checkRuns(first: 100) {
               pageInfo { hasNextPage }
@@ -91,7 +100,8 @@ BUCKETS = {
 
 
 def fetch(pr):
-    """Return (head sha, label names, [(workflow, name, status, conclusion, startedAt)])."""
+    """Return (head sha, label names, [(workflow, name, status, conclusion, startedAt)],
+    [(workflow, names)] of the workflow runs that have not ended)."""
     cmd = [
         "gh", "api", "graphql",
         "-F", "owner={owner}", "-F", "name={repo}", "-F", f"pr={pr}",
@@ -106,19 +116,21 @@ def fetch(pr):
     labels = [n["name"] for n in pull["labels"]["nodes"]]
     commit = pull["commits"]["nodes"][0]["commit"]
     suites = commit["checkSuites"]
-    runs = []
+    runs, unfinished = [], []
     truncated = suites["pageInfo"]["hasNextPage"]
     for suite in suites["nodes"]:
         truncated |= suite["checkRuns"]["pageInfo"]["hasNextPage"]
         if suite["workflowRun"] is None:  # not a GitHub Actions suite
             continue
         workflow = suite["workflowRun"]["workflow"]["name"]
+        if suite["status"] != "COMPLETED":
+            unfinished.append((workflow, {c["name"] for c in suite["checkRuns"]["nodes"]}))
         for c in suite["checkRuns"]["nodes"]:
             runs.append((workflow, c["name"], c["status"], c["conclusion"], c["startedAt"] or ""))
     # A page we did not read could hold the newest result. Refuse, never guess.
     if truncated:
         sys.exit(f"PR #{pr} has more check runs than one query returns; check it by hand")
-    return commit["oid"], labels, runs
+    return commit["oid"], labels, runs, unfinished
 
 
 def latest_buckets(runs):
@@ -149,14 +161,35 @@ def latest_buckets(runs):
     return out
 
 
+def wait_for_unstarted(checks, spec, unfinished):
+    """Mark `pending` each listed check a workflow run in progress has not made yet.
+
+    GitHub makes the check run of a job when the jobs it `needs` have ended, and
+    not before. Until then the check is missing, which looks the same as
+    filtered out: between the end of the e2e parts and the start of the job that
+    adds them up, every check there is would be green.
+    """
+    for _, workflow, job in spec:
+        if any(w == workflow and job not in names for w, names in unfinished):
+            checks[(workflow, job)] = "pending"
+
+
 def main(argv):
     if len(argv) != 2 or not argv[1].isdigit():
         sys.exit(__doc__)
     pr = argv[1]
 
-    spec = parse_spec(SPEC)
-    head, labels, runs = fetch(pr)
+    spec, groups = parse_spec(SPEC)
+    head, labels, runs, unfinished = fetch(pr)
     checks = latest_buckets(runs)
+    wait_for_unstarted(checks, spec, unfinished)
+    # Jobs that run together: when one of them ran, a skip of another is no
+    # filter but a hole.
+    holes = set()
+    for group in groups:
+        skipped = {ref for ref in group if checks.get(ref) in (None, "skipping")}
+        if len(skipped) < len(group):
+            holes |= skipped
     print(f"PR #{pr} head {head[:12]}")
 
     failed, pending, rows = [], [], []
@@ -172,7 +205,10 @@ def main(argv):
         # skipped by mistake reported green.
         if bucket is None or bucket == "skipping":
             how = "skipped" if bucket == "skipping" else "MISSING"
-            if tier == "required-if-run":
+            if (workflow, job) in holes:
+                verdict = f"{how.upper()} (the jobs it runs with did run)"
+                failed.append(ref)
+            elif tier == "required-if-run":
                 verdict = f"{how} (filtered) — OK"
             else:
                 verdict = f"{how.upper()} (did not run)"

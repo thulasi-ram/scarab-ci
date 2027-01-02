@@ -114,7 +114,7 @@ implemented and tested, some in CI and some by hand, but none of them has carrie
   sidecar that captures a step's results. The plugin runtime (`scarab-plugin-k8s`), the Argo CD
   plugin against a fake Argo CD, and a passkey confirmation in a browser. `just test e2e` runs all
   of these on the `scarab-dev` kind cluster, and `.github/workflows/e2e.yml` runs the same recipe
-  on PRs labelled `ci:full` and weekly, not on every PR.
+  on PRs labelled `ci:full` (in three parts, each on a cluster of its own) and weekly, not on every PR.
 - **Tested for one case.** Control-plane crash and resume with a real Pod in flight. The
   `crash_resume` test in `crates/scarab-e2e` SIGKILLs the server from the kind node while a
   step Pod runs; the kubelet restarts the container in the same Pod, and the new process
@@ -327,7 +327,7 @@ Pushes to `main` and `v*` tags ignore both.
 |---|---|
 | none | `ci` runs the workspace suite and the other jobs its path filters select; `image` builds the images whose inputs changed. No cluster job runs. |
 | `ci:skip` | Every job in `ci`, `e2e` and `image` skips without starting a runner. A `ci` or `image` run already in progress finishes. Removing it starts a run. |
-| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite on a kind cluster). Adding it starts a run. |
+| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite) as three jobs, each on a kind cluster of its own. Its last job, also named `e2e`, passes only when the three passed and together ran every pass. Adding it starts a run. |
 
 `ci:skip` wins when both are set. A PR with `ci:skip` never passes
 `just pr <n>`: remove the label, wait for the run, then run the gate.

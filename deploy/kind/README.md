@@ -689,7 +689,15 @@ does. Chaos mode installs nothing.
 ## CI
 
 `.github/workflows/e2e.yml` runs `just test e2e` on PRs labelled `ci:full` and
-weekly, so CI creates the same cluster with the same `up.sh`. The runner gets
+weekly, so CI creates the same cluster with the same `up.sh`. On a PR it runs the
+three parts as the jobs `e2e-a`, `e2e-b` and `e2e-c`, each in its own cluster. Each
+hands on the names of the passes that passed and how many tests ran in each, and
+the last job, `e2e`, fails unless every part ended with `success` and together
+they ran the table: each pass once, each gate in every part, none without a test
+(`scripts/e2e_parts.py`). The weekly run stays whole, in one cluster: restore
+then copies what the other passes left, and crash_resume restarts a server with
+the history of the whole run. A PR without the
+label runs `ci.yml` only (the workspace suite, no cluster). The runner gets
 pinned kind, kubectl, Helm 4 and zig from `.github/actions/kind-tools`, and
 `cargo-zigbuild`. With `cargo-zigbuild` installed, `up.sh` builds for
 `x86_64-unknown-linux-gnu.2.36` there too: a plain `cargo build` on
