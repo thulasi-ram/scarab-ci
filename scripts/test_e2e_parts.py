@@ -90,10 +90,43 @@ class TableTest(unittest.TestCase):
         commands = [n for line in re.findall(r"^    ([\w|-]+)\) ", body, re.M) for n in line.split("|")]
         self.assertEqual(sorted(commands), sorted(e2e_parts.table()))
 
+    def setUp(self):
+        self.jobs_of_parts = [f"e2e-{p}" for p in sorted(set("".join(e2e_parts.table().values())))]
+
     def test_every_part_is_a_required_check(self):
         spec = (ROOT / ".github/required-checks.txt").read_text()
-        for part in set("".join(e2e_parts.table().values())):
-            self.assertRegex(spec, rf"(?m)^required-if-run +e2e/e2e-{part}\b")
+        for job in (*self.jobs_of_parts, "e2e", "e2e-whole"):
+            self.assertRegex(spec, rf"(?m)^required-if-run +e2e/{job} ")
+        together = re.search(r"(?m)^together +(.*)$", spec)[1].split()
+        self.assertEqual(together, [f"e2e/{j}" for j in (*self.jobs_of_parts, "e2e")])
+
+    def test_the_jobs_of_the_workflow(self):
+        """As text: the runner's python3 need not have a YAML parser."""
+        text = (ROOT / ".github/workflows/e2e.yml").read_text()
+        parts = re.split(r"(?m)^  ([\w-]+):\n", text[text.index("\njobs:\n"):])
+        jobs = dict(zip(parts[1::2], parts[2::2]))
+        self.assertEqual(sorted(jobs), sorted([*self.jobs_of_parts, "e2e", "e2e-whole"]))
+        for alias in re.finditer(r"(?m)^[^#\n]*: \*(\w+)$", text):
+            self.assertIn(f": &{alias[1]}", text[:alias.start()])
+
+        def condition(job, anchor=""):
+            found = re.search(rf"(?m)^    if: {anchor}>-\n((?:      .*\n)+)", jobs[job])
+            return " ".join(found[1].split())
+
+        first, *others = self.jobs_of_parts
+        self.assertEqual(condition("e2e"), "always() && " + condition(first, "&labelled "))
+        self.assertIn(f"    needs: [{', '.join(self.jobs_of_parts)}]\n", jobs["e2e"])
+        self.assertIn("    if: github.event_name != 'pull_request'\n", jobs["e2e-whole"])
+        for job in others:
+            self.assertIn("    if: *labelled\n", jobs[job])
+        for job in (*self.jobs_of_parts, "e2e-whole"):
+            with self.subTest(job):
+                part = "all" if job == "e2e-whole" else job[-1]
+                self.assertIn(f"      E2E_PART: {part}\n", jobs[job])
+                for line in ("outputs: {}passes", "steps: {}steps"):
+                    self.assertIn("    " + line.format("&" if job == first else "*") + "\n", jobs[job])
+        self.assertIn('run: just test e2e "part=$E2E_PART"\n', jobs[first])
+        self.assertIn("run: python3 -I scripts/e2e_parts.py union\n", jobs["e2e"])
 
 
 if __name__ == "__main__":

@@ -327,7 +327,7 @@ Pushes to `main` and `v*` tags ignore both.
 |---|---|
 | none | `ci` runs the workspace suite and the other jobs its path filters select; `image` builds the images whose inputs changed. No cluster job runs. |
 | `ci:skip` | Every job in `ci`, `e2e` and `image` skips without starting a runner. A `ci` or `image` run already in progress finishes. Removing it starts a run. |
-| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite) as three jobs, each on a kind cluster of its own. Its last job, also named `e2e`, passes only when the three passed and together ran every pass. Adding it starts a run. |
+| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite) as three jobs, each on a kind cluster of its own. Its last job, also named `e2e`, passes only when the three passed and together ran every pass. The weekly run on `main` is the one job `e2e-whole`, every pass in one cluster. Adding the label starts a run. |
 
 `ci:skip` wins when both are set. A PR with `ci:skip` never passes
 `just pr <n>`: remove the label, wait for the run, then run the gate.

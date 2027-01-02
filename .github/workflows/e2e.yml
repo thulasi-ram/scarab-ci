@@ -184,7 +184,12 @@ jobs:
   #
   # `always()`: without it a part that fails or is cancelled SKIPS this job, and
   # a skip reads as "not wanted on this PR" (scripts/pr_gate.py). The rest of the
-  # condition is the parts' own, so it skips only when they do.
+  # condition is the parts' own, so it skips only when they do
+  # (scripts/test_e2e_parts.py compares the two).
+  #
+  # So a run that a newer push cancels ends red, on a commit that is no longer
+  # the head, and takes a runner for some seconds. `!cancelled()` would stop that;
+  # it is left out because this job would then skip where a part was cancelled.
   e2e:
     needs: [e2e-a, e2e-b, e2e-c]
     if: >-

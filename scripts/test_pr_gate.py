@@ -19,10 +19,12 @@ import pr_gate  # noqa: E402
 PARTS = ("e2e-a", "e2e-b", "e2e-c")
 
 
-def suite(workflow, jobs, status="COMPLETED", at="2027-01-02T10:00:00Z"):
+def suite(workflow, jobs, status="COMPLETED", at="2027-01-02T10:00:00Z", conclusion="SUCCESS"):
     """One workflow run. `jobs`: {name: conclusion}, None for one still running."""
     return {
         "status": status,
+        "conclusion": conclusion,
+        "createdAt": at,
         "workflowRun": {"workflow": {"name": workflow}},
         "checkRuns": {
             "pageInfo": {"hasNextPage": False},
@@ -109,6 +111,33 @@ class PrGateTest(unittest.TestCase):
     def test_a_later_run_that_skips_hides_no_failure(self):
         later = suite("e2e", {j: "SKIPPED" for j in (*PARTS, "e2e")}, at="2027-01-02T11:00:00Z")
         self.assert_gate([*REST, e2e("FAILURE", a="FAILURE"), later], 1, "e2e/e2e-a")
+
+    def test_ci_full_and_no_e2e_job_ran(self):
+        skipped = e2e("SKIPPED", **{p[-1]: "SKIPPED" for p in PARTS})
+        for given in (REST, [*REST, skipped]):
+            self.assert_gate(given, 8, "still running: e2e/e2e-a", "did not run on this", labels=["ci:full"])
+        self.assert_gate([*REST, e2e()], 0, labels=["ci:full"])
+
+    def test_a_workflow_that_did_not_start(self):
+        for name in ("e2e", ".github/workflows/e2e.yml"):
+            for labels in ([], ["ci:full"]):
+                refused = suite(name, {}, conclusion="STARTUP_FAILURE")
+                self.assert_gate([*REST, refused], 1, "without starting a job: e2e", labels=labels)
+        # Cancelled before its first job, and replaced by a run that passed.
+        replaced = suite("e2e", {}, conclusion="CANCELLED")
+        self.assert_gate([*REST, replaced, e2e()], 0)
+        later = suite("e2e", {}, conclusion="STARTUP_FAILURE", at="2027-01-02T11:00:00Z")
+        self.assert_gate([*REST, e2e(), later], 1, "without starting a job: e2e")
+
+    def test_a_whole_run_that_failed(self):
+        whole = suite("e2e", {**{j: "SKIPPED" for j in (*PARTS, "e2e")}, "e2e-whole": "FAILURE"})
+        for given in ([whole, e2e()], [e2e(), whole]):
+            self.assert_gate([*REST, *given], 1, "not green: e2e/e2e-whole\n")
+
+    def test_of_two_runs_in_one_second_the_one_that_did_not_pass_counts(self):
+        cancelled = e2e("CANCELLED", a="CANCELLED")
+        for given in ([cancelled, e2e()], [e2e(), cancelled]):
+            self.assert_gate([*REST, *given], 1, "e2e/e2e-a")
 
     def test_the_skip_label(self):
         self.assert_gate([*REST, e2e()], 1, "ci:skip", labels=["ci:skip"])
