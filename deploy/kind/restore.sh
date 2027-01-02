@@ -5,15 +5,16 @@
 # `PROVED`, in the words of the docs page get-started/backup-and-restore.
 #
 #   1. in the e2e release: a Run that finished, two with a Step running, one at a
-#      Gate, a stored secret, a person with a role, a token and a session
+#      Gate, a stored secret, a person with a role, two tokens and two sessions
 #      (crates/scarab-e2e/tests/restore.rs), and `scarab config export`;
-#   2. pg_dump. Then another Run, and the role, the token and the session ended.
+#   2. pg_dump. Then another Run, and the role, one token and one session ended.
 #      Then the bucket is copied. So the dump is older than the bucket, as the
 #      page tells the reader to do it;
 #   3. pg_restore into an empty database, and the Helm release `scarab-restore`:
 #      a. another master key: the server must report unreadable secrets;
 #      b. on the same database, so that it shows a. harmed nothing stored: the
-#         right key, `role: api` and login on: the checks of the page;
+#         right key, `role: api` and login on: the checks of the page, and every
+#         session and token of the copy ended;
 #      c. `role: converged`: the Runs go on;
 #      d. a pack taken out of the copy: `depot verify` must find it.
 #
@@ -290,7 +291,7 @@ install_values() {
   copy_url="http://127.0.0.1:$fwd_port"
 }
 unreadable() {
-  curl -sf -m 10 "$copy_url/metrics" | awk '$1 == "scarab_secrets_rows_under_nonactive_key" { print $2 }'
+  kc get --raw "/api/v1/namespaces/$copy/services/$copy-metrics:9090/proxy/metrics" | awk '$1 == "scarab_secrets_rows_under_nonactive_key" { print $2 }'
 }
 # verified: wait for the `depot verify` Job of the values just installed, keep
 # what it says in $work/verify, print the end of it, and set verify_code.
@@ -345,7 +346,12 @@ pods="$(kc get pods -n scarab-restore-steps -o name)"
 proved 3 "in role api the Runs of the dump stand still, a new Run waits and gets no Attempt, and no Step Pod starts (watched for 60 seconds)"
 proved 3 "a Run cancelled in role api has ended at once"
 proved 7 "the Depot starts on an empty volume, and the log, the artifact and the workspace file of an old Run have the same bytes as before"
-proved 8 "a token, a session and a role that were ended after the dump work again; the token reads nothing once the role is taken away in the copy, and is refused once it is revoked there"
+proved 8 "a token, a session and a role that were ended after the dump work again; the token reads nothing once the role is taken away in the copy"
+kc exec -n "$copy" deploy/"$copy" -- /opt/scarab/bin/scarab-server \
+  admin end-access --reason "just test e2e restore"
+SCARAB_RESTORE_SOURCE_DATABASE_URL="$pg_url/scarab_e2e" \
+  part every_access_of_the_copy_ended "$copy_url" scarab_restore scarab-restore-steps
+proved 8 "\`scarab-server admin end-access\` ends the sessions and tokens of the copy, and none of the release that runs beside it"
 step "scarab-server admin repair list"
 kc exec -n "$copy" deploy/"$copy" -- /opt/scarab/bin/scarab-server admin repair list
 
