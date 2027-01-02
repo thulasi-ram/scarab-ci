@@ -562,6 +562,8 @@ fn failure_key(f: &GateFailure) -> ListKey {
     }
 }
 
+/// List the gates waiting on your approval
+///
 /// The gates waiting on the caller's approval in the Runs the caller may
 /// read, newest wait first: `manual` gates, Environment approval gates and
 /// Fork Run approval gates whose current wait the caller may approve, each
@@ -792,6 +794,8 @@ async fn wait_timer_runs(st: &AppState, w: &GateWait) -> Result<bool, ApiError> 
     Ok(scarab_engine::environment_approval_met(&events, &w.step).is_some())
 }
 
+/// List the gates that were rejected or expired
+///
 /// The gates a person rejected and the gates that expired in the Runs the
 /// caller may read, since `since` (default 7 days ago, at most 30), newest
 /// first: each one's `outcome`, who rejected it, and, when a token or a

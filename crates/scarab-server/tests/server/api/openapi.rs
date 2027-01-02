@@ -326,3 +326,28 @@ fn every_operation_documents_its_refusals_and_their_bodies() {
         "#/components/schemas/StepUpRefusal"
     );
 }
+
+/// The summary is the title of the operation's page in the API reference, and
+/// of its result in the docs search. A doc comment without a short first
+/// paragraph becomes one whole; the rest belongs in the description.
+#[test]
+fn every_operation_has_a_short_title() {
+    let doc: serde_json::Value = serde_json::from_str(&scarab_server::openapi_json()).unwrap();
+    let mut long = Vec::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            if operation.get("responses").is_none() {
+                continue;
+            }
+            let title = operation["summary"].as_str().unwrap_or_default();
+            if title.is_empty() || title.chars().count() > 80 {
+                long.push(format!("{method} {path}: {title:?}"));
+            }
+        }
+    }
+    assert!(
+        long.is_empty(),
+        "start the handler's doc comment with a title of at most 80 characters, then a blank line:\n{}",
+        long.join("\n")
+    );
+}

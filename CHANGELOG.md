@@ -155,6 +155,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
   release. It checks that the Runs, secrets and settings are there and that the Runs go on, and that the checks of the guide fail with
   another master key and with a missing file.
+- **`just test e2e part=<a|b|c>`** runs one of three parts of the suite. CI runs them side by side on a pull request labelled `ci:full`,
+  and its `e2e` check passes only when together they ran every pass. `just test e2e` still runs everything in one cluster.
 
 ### Documentation
 
@@ -163,6 +165,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The chronicle**: how Scarab got to be the way it is, in order. Nine articles, on files between Pods, the cache rule, the
   deployment tracker we deleted, a paused scheduler leader, half-delivered webhooks, four bugs a model checker found, how to model
   check a race, CI server restarts and CI for Forgejo on Kubernetes. [Chronicle](https://thulasi-ram.github.io/scarab-ci/articles/).
+- **The docs search puts the guides first**, then articles and comparisons, the references and the design records, and each result
+  names its section. The pages of the [API reference](https://thulasi-ram.github.io/scarab-ci/reference/api/) have short titles.
 - **Corrected:** the README said that Woodpecker and Drone strand builds when their server restarts. The issues it cited do not show that.
 - **Search engines are sent to the latest stable docs.** The pages of older releases name the same page of the latest release as the
   original, and no longer compete with it. A page the latest release does not have still names itself.

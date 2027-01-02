@@ -695,7 +695,7 @@ async fn data_call(
         ("installation_id" = String, Path, description = "the installation's id"),
         ("path" = String, Path, description = "a file of the plugin's `/ui/`, or `api/...` for a data call")
     ),
-    summary = "A plugin's framed page: its static files, and its data calls with a frame session's token",
+    summary = "A plugin's framed page: its static files and its data calls",
     responses(
         (status = 200, description = "the plugin's answer, passed on"),
         (status = 304, description = "a static file the browser holds is unchanged"),

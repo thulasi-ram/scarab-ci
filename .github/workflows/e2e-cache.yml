@@ -1,0 +1,62 @@
+# The Rust cache of the e2e workflow. A pull request can read the caches of main
+# and its own, and nobody else's, so an entry must be saved on main to be of use.
+# e2e.yml runs on main once a week, which is too seldom: an entry nobody reads for
+# some hours can be evicted (the repository's limit is 10 GB).
+#
+# On each push to main this restores the entry, which also keeps it from being
+# the least recently used. Only when there is none for this Cargo.lock, these
+# manifests and this toolchain does it compile what `just test e2e` compiles
+# (deploy/kind/e2e-build.sh) and save it. No cluster, no test. It is not a check:
+# a red run here costs pull requests time and hides nothing.
+name: e2e-cache
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 0 * * 1" # Mondays, two hours before the weekly e2e run
+  workflow_dispatch:
+
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
+# A newer push does not stop a compile that is under way; it waits for it.
+concurrency:
+  group: e2e-cache
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    # Started by hand on a branch, it would save an entry only that branch reads.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # check out the repository
+    env:
+      # Part of the cache key, so the same as in e2e.yml.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
+      # The key is `shared-key` with a hash of the manifests, the lockfile, the
+      # toolchain and the CARGO_* environment. e2e.yml uses the same one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          shared-key: e2e
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-nextest,cargo-zigbuild@0.24.0
+      # up.sh asks for kind, kubectl and Helm before it builds, and zigbuild for
+      # zig.
+      - uses: $/.github/actions/kind-tools
+        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Compile what `just test e2e` compiles
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash deploy/kind/e2e-build.sh

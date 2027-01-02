@@ -37,7 +37,14 @@ runs:
         bin="$RUNNER_TEMP/bin"; dl="$RUNNER_TEMP/dl"
         mkdir -p "$bin" "$dl"
         fetch() { # $1 url, $2 file, $3 sha256
-          curl -fsSL --retry 3 -o "$dl/$2" "$1"
+          # A server that stalls or sends under 500 kB a second for 15 s is given
+          # up and asked again; these four files have taken up to 16 minutes. The
+          # last try has no limit, so a network that is only slow still gets
+          # them.
+          curl -fsSL --connect-timeout 15 --speed-limit 500000 --speed-time 15 --retry 3 -o "$dl/$2" "$1" || {
+            echo "::warning::$2 came too slowly or not at all; trying once more with no speed limit"
+            curl -fsSL --retry 3 -o "$dl/$2" "$1"
+          }
           echo "$3  $dl/$2" | sha256sum -c - >/dev/null
         }
         fetch "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64" kind "$KIND_SHA256"

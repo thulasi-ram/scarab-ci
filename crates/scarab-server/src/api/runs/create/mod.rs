@@ -736,6 +736,8 @@ async fn refuse_recreated_repo(
     }
 }
 
+/// Start a pipeline of a repository at a ref
+///
 /// Dispatch a named repo pipeline at a ref. Authorized as a
 /// write (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline
 /// still hits its Environment's protection rules at admission. Returns the new

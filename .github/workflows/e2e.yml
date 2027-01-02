@@ -17,8 +17,15 @@
 # A PR without ci:full runs `ci.yml` only (the workspace suite, no cluster).
 # Pushes to main do not run it.
 #
-# Listed in `.github/required-checks.txt` as `required-if-run`: on a PR without
-# ci:full the job skips, which is correct. Zero auto-retries: a red run is a
+# On a PR the passes run in three parts, e2e-a, e2e-b and e2e-c, each on a
+# runner and a cluster of its own (`just test e2e part=a`; the table is
+# deploy/kind/e2e-passes.sh). The job `e2e` then fails unless every part ended
+# with `success` and their passes add up to the table (scripts/e2e_parts.py).
+# The weekly run and one started by hand are whole: e2e-whole runs every pass in
+# one cluster, where a later pass sees what the earlier ones left.
+#
+# The three parts and `e2e` are listed in `.github/required-checks.txt` as
+# `required-if-run`: on a PR without ci:full they skip, which is correct. Zero auto-retries: a red run is a
 # real timing bug, not flake to mask.
 name: e2e
 
@@ -40,26 +47,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  e2e:
+  # Three named jobs and not a matrix: the lines of required-checks.txt name them.
+  # They share everything but E2E_PART.
+  e2e-a:
     # On a PR: only with ci:full and without ci:skip, and never for a change to
-    # another label. Removing ci:full skips (the label is gone).
-    if: >-
-      github.event_name != 'pull_request' || (
-        contains(github.event.pull_request.labels.*.name, 'ci:full') &&
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
-          (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-          github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
-        )
+    # another label. Removing ci:full skips (the label is gone). The job `e2e`
+    # has the same condition after its `always()`.
+    if: &labelled >-
+      github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'ci:full') &&
+      !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
+        (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+        github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
+    timeout-minutes: 35
+    permissions: &read
       contents: read # check out the repository; the clone cases fetch it with this token
     env:
       # Debuginfo is the bulk of target/ and worthless in CI — without this the
-      # workspace build exhausts the runner's disk (see ci.yml).
+      # workspace build exhausts the runner's disk (see ci.yml). Part of the key
+      # of the Rust cache, so the same in every part and in e2e-cache.yml.
       CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
+      E2E_PART: a
+    outputs: &passes
+      passes: ${{ steps.passes.outputs.passes }}
+    steps: &steps
       # ONLY WHEN SHORT. The cleanup is slow (deleting ~30 GB of small files: 1.5-4
       # billed minutes a run), and today's runner images are 145 GB disks (113 GB
       # free AFTER this cleanup, measured 2026-10). Below 40 GB free it still runs
@@ -90,7 +103,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
         with:
           toolchain: stable
+      # Read only: e2e-cache.yml writes this entry, from main. One that a pull
+      # request saves can be read by that pull request alone.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: e2e
+          save-if: "false"
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest,just,cargo-zigbuild@0.24.0
@@ -109,6 +127,7 @@ jobs:
       - uses: $/.github/actions/kind-tools
       - name: just test e2e
         env:
+          SCARAB_E2E_RECORD: ${{ runner.temp }}/e2e-passes
           # A SHA this event guarantees exists on the forge: the PR head, or
           # the commit on main (the clone cases fetch it). The recipe's
           # default, origin/main, is not in a shallow checkout.
@@ -116,7 +135,15 @@ jobs:
           # The clone cases fetch THIS repo: hand them the run's read-only
           # token (delivered via tmpfs + GIT_ASKPASS).
           SCARAB_TEST_CLONE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: just test e2e
+        run: just test e2e "part=$E2E_PART"
+      - name: Every pass of this part ran
+        id: passes
+        env:
+          SCARAB_E2E_RECORD: ${{ runner.temp }}/e2e-passes
+        run: |
+          passes=$(python3 -I scripts/e2e_parts.py part "$E2E_PART" "$SCARAB_E2E_RECORD")
+          echo "$passes"
+          echo "passes=$passes" >> "$GITHUB_OUTPUT"
       - name: Cluster diagnostics (on failure)
         if: failure()
         run: |
@@ -130,3 +157,73 @@ jobs:
           bash $k logs -n scarab statefulset/scarab-workspace --tail 200 || true
           echo "---- Forgejo log ----"
           bash $k logs -n scarab deploy/scarab-forgejo --tail 100 || true
+
+  e2e-b:
+    if: *labelled
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions: *read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      E2E_PART: b
+    outputs: *passes
+    steps: *steps
+
+  e2e-c:
+    if: *labelled
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions: *read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      E2E_PART: c
+    outputs: *passes
+    steps: *steps
+
+  # The verdict of the three parts, under the name the gate has always read.
+  #
+  # `always()`: without it a part that fails or is cancelled SKIPS this job, and
+  # a skip reads as "not wanted on this PR" (scripts/pr_gate.py). The rest of the
+  # condition is the parts' own, so it skips only when they do
+  # (scripts/test_e2e_parts.py compares the two).
+  #
+  # So a run that a newer push cancels ends red, on a commit that is no longer
+  # the head, and takes a runner for some seconds. `!cancelled()` would stop that;
+  # it is left out because this job would then skip where a part was cancelled.
+  e2e:
+    needs: [e2e-a, e2e-b, e2e-c]
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'ci:full') &&
+      !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
+        (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+        github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Every part passed, and together they ran every pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I scripts/e2e_parts.py union
+
+  # Weekly on main, and by hand: every pass in one cluster, in the order of the
+  # table. Only here does restore copy what eight passes left, crash_resume
+  # restart a server with the whole run's history, and signed-in follow a kubelet
+  # restart.
+  e2e-whole:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: *read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      E2E_PART: all
+    outputs: *passes
+    steps: *steps

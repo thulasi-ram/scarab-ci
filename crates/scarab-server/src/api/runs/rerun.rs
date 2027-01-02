@@ -210,6 +210,8 @@ async fn rearm_step(
     Ok((StatusCode::ACCEPTED, Json(plan)))
 }
 
+/// Rerun a step and the steps that depend on it
+///
 /// Rerun a step and its transitive descendants (smart invalidation) —
 /// **forks a new Take**. The target and every step depending on it are
 /// re-armed and re-run in dependency order; siblings and ancestors are left
@@ -240,6 +242,8 @@ pub(crate) async fn rerun_step(
     rearm_step(&st, &headers, id, step, &body, RearmKind::Rerun).await
 }
 
+/// Ask a person anyway on a gate skipped by its condition
+///
 /// **Ask anyway** on a gate that is Skipped by condition: re-arm it without
 /// its `skip_when` for the reach this starts, so it waits for a person, with
 /// its approvers, step-up and `gate.resolve` Policies (its `approve_when` is
@@ -291,6 +295,8 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
         })
 }
 
+/// Retry a failed step
+///
 /// Retry a **Failed** step — another Attempt **in the
 /// current Take** (no fork). Re-arms the target and its dependent cascade;
 /// rejected `409` if the step is not Failed (use rerun instead).
@@ -442,6 +448,8 @@ pub struct ExpiredInputDto {
     pub root: String,
 }
 
+/// Preview a rerun or retry of a step
+///
 /// Preview a rerun/retry of a step: the resolved scope, and whether expired
 /// Workspace Snapshots widened it.
 #[utoipa::path(
@@ -480,6 +488,8 @@ pub(crate) async fn rerun_plan(
     Ok(Json(plan_response(plan)))
 }
 
+/// Keep a run's workspace snapshots past their retention
+///
 /// **Pin** this run's Workspace Snapshots: keep them past the cold
 /// tier's retention TTL, so an investigation is not raced by the GC sweeper.
 ///
@@ -519,6 +529,8 @@ pub(crate) async fn pin_run_snapshots(
     current_snapshot_retention(&st, &run).await
 }
 
+/// Return a run's workspace snapshots to their retention
+///
 /// Release the [pin](pin_run_snapshots), returning this run's Workspace Snapshots
 /// to the ordinary retention window. Idempotent.
 #[utoipa::path(
@@ -568,7 +580,9 @@ async fn current_snapshot_retention(
     Ok(Json(people::shown(st.identities.as_deref(), dto).await))
 }
 
-/// Cancel a run: drive its non-terminal steps and the run to
+/// Cancel a run
+///
+/// Drive its non-terminal steps and the run to
 /// `Cancelled` durably and enqueue the Pod-teardown intent the driver
 /// executes (SIGTERM + grace via the backend). Idempotent — cancelling a
 /// terminal run is a 409; an unknown run is a 404.

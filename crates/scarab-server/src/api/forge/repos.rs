@@ -57,6 +57,8 @@ pub struct ProjectDto {
     pub reach_unproven_from: Option<String>,
 }
 
+/// List the registered projects
+///
 /// List the registered projects (what the dashboard's
 /// repo cards render). Scoped: global roles see all; otherwise only orgs/
 /// projects the caller's bindings grant Read on.

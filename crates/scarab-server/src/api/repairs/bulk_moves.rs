@@ -272,7 +272,7 @@ pub struct RepairMovesResultDto {
     path = "/v1/orgs/{org}/diagnoses/bulk-moves",
     params(("org" = String, Path, description = "org")),
     request_body = CheckMovesRequest,
-    summary = "Check the moves of a connection's Projects to another connection, for review (admin)",
+    summary = "Check the moves of a connection's Projects to another connection (admin)",
     responses(
         (status = 200, body = CheckMovesResultDto, description = "what was found of each Project; some may be refused or not checked"),
         (status = 400, description = "both ids name one connection (plain text)"),
@@ -450,7 +450,7 @@ impl MoveError {
     path = "/v1/orgs/{org}/diagnoses/bulk-moves/repair",
     params(("org" = String, Path, description = "org")),
     request_body = RepairMovesRequest,
-    summary = "Move several Projects to another connection (admin; one passkey for the named Projects)",
+    summary = "Move several Projects to another connection (admin; one passkey)",
     responses(
         (status = 200, body = RepairMovesResultDto, description = "how each Project ended; some may not have moved"),
         (status = 400, description = "no Project, more than 100, one named twice, or both ids name one connection (plain text); nothing changed"),

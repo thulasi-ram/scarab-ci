@@ -75,6 +75,8 @@ pub struct MaintainedEnvironmentDto {
     pub environment: String,
 }
 
+/// Who am I: the caller's principal
+///
 /// Return the current authenticated principal. In dev (auth disabled) this is
 /// the synthetic Owner.
 #[utoipa::path(

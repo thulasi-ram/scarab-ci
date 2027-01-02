@@ -930,7 +930,7 @@
         "tags": [
           "Cloud Identities"
         ],
-        "summary": "The issuer, JWKS and CA bundle clouds are given to trust cloud identity credentials",
+        "summary": "The issuer, JWKS and CA bundle a cloud needs to trust cloud identities",
         "operationId": "cloud_identity_trust",
         "responses": {
           "200": {
@@ -987,7 +987,7 @@
         "tags": [
           "Forge Connections"
         ],
-        "summary": "Registered forge connections, how many repositories each has enabled, and their health",
+        "summary": "List the forge connections, with their enabled repositories and health",
         "description": "Read-only, and per Org (git-bug 19b0a45): the caller sees the connections\nof the Orgs it administers, and a global admin also sees the unassigned\nones. No credential material is ever returned — only whether the handle\nresolves.",
         "operationId": "list_connections",
         "parameters": [
@@ -1556,7 +1556,7 @@
         "tags": [
           "Forge Connections"
         ],
-        "summary": "Ask GitHub whether the App a connection mints with reaches the connection's installation",
+        "summary": "Ask GitHub whether a connection's App reaches its installation",
         "description": "A live GitHub call, except that an answer younger than a minute for the\nsame App and installation is returned again. A failed call is `unknown`,\nnot `not_found`, and its `detail` is a fixed sentence; the error text is\nin the server log.",
         "operationId": "connection_installation",
         "parameters": [
@@ -1787,7 +1787,7 @@
         "tags": [
           "Forge Connections"
         ],
-        "summary": "Diff a connection's granted permissions and subscribed events against what Scarab needs",
+        "summary": "Compare a connection's permissions and events with what Scarab needs",
         "description": "This exists because both halves of a misconfigured GitHub App fail\n*silently*:\n\n - **No events subscribed.** GitHub delivers `installation` /\n   `installation_repositories` regardless, so the connection registers\n   itself and `GET /v1/repos` looks healthy — while no push ever starts a\n   run. The operator's only signal is that nothing happens.\n - **No `statuses:write`.** Every status post 403s while the run itself goes\n   green, so the forge simply never shows a check.\n\nUntil now the only defence was documentation. `GET /v1/connections` already\nanswers \"does the credential resolve\"; this is the same question one level\ndeeper — *and is it allowed to do the things Scarab will ask of it*.\n\nA live forge round-trip, so it is its **own endpoint** rather than fields on\nthe list: rendering Settings must not fan out a call per connection\nunasked-for (the same reasoning that made `supports_resync` kind-derived\nrather than probed).\n\nIt answers **200 with `status: \"unknown\"`**, not 501, when the adapter cannot\nintrospect. \"Unknown\" is a real health state the UI must render next to the\ncredential line, and the requirement list is still worth showing; a 501 would\nforce every caller to invent that state itself.\n\nNever returns credential material — only names, levels and event ids.",
         "operationId": "connection_preflight",
         "parameters": [
@@ -2223,7 +2223,7 @@
         "tags": [
           "Forge Connections"
         ],
-        "summary": "Report the repos the forge reaches that are not enabled, and move this org's Projects off connections that do not serve it",
+        "summary": "Re-sync a connection's repositories",
         "description": "Enabling a repository is opt-in, so re-sync **creates no Project**. A repo\nthe forge reports that is not bound is listed in `available`; an admin\nenables it from the org's repositories page (`POST\n/v1/connections/{id}/repos`). A repo an admin disabled therefore stays\ndisabled.\n\nThe one change it makes is to an existing Project: a repo of this\nconnection's Org that is bound through a connection that does not serve\nits owner (unassigned, or another Org's) moves to this one, with its\nProject (git-bug 19b0a45). That is how an Org takes its repos back from a\nlegacy connection.\n\nIt **never unbinds**. Unbinding on a forge's say-so would let one failed\nAPI page disable Projects and stop their Runs, so disabling stays an\nexplicit human act. `confirmed` reports the\noverlap so a stale binding is still visible.",
         "operationId": "resync_connection",
         "parameters": [
@@ -2400,7 +2400,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "The gates a person rejected and the gates that expired in the Runs the\ncaller may read, since `since` (default 7 days ago, at most 30), newest\nfirst: each one's `outcome`, who rejected it, and, when a token or a\nplugin installation acted for that person, which (`via`). `total`,\n`expired_total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
+        "summary": "List the gates that were rejected or expired",
+        "description": "The gates a person rejected and the gates that expired in the Runs the\ncaller may read, since `since` (default 7 days ago, at most 30), newest\nfirst: each one's `outcome`, who rejected it, and, when a token or a\nplugin installation acted for that person, which (`via`). `total`,\n`expired_total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
         "operationId": "list_failed_gates",
         "parameters": [
           {
@@ -2498,7 +2499,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed, with one exception:\na gate that has its approvals and was not released, because a forge team\ncould not be read when they were given, is listed for each of its\napprovers until one approves again. Paged by a cursor; `total` counts the\nwhole list.",
+        "summary": "List the gates waiting on your approval",
+        "description": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed, with one exception:\na gate that has its approvals and was not released, because a forge team\ncould not be read when they were given, is listed for each of its\napprovers until one approves again. Paged by a cursor; `total` counts the\nwhole list.",
         "operationId": "list_waiting_gates",
         "parameters": [
           {
@@ -2586,7 +2588,8 @@
         "tags": [
           "Auth & Identity"
         ],
-        "summary": "Return the current authenticated principal. In dev (auth disabled) this is\nthe synthetic Owner.",
+        "summary": "Who am I: the caller's principal",
+        "description": "Return the current authenticated principal. In dev (auth disabled) this is\nthe synthetic Owner.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -5441,7 +5444,7 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "Check the moves of a connection's Projects to another connection, for review (admin)",
+        "summary": "Check the moves of a connection's Projects to another connection (admin)",
         "operationId": "check_moves",
         "parameters": [
           {
@@ -5560,7 +5563,7 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "Move several Projects to another connection (admin; one passkey for the named Projects)",
+        "summary": "Move several Projects to another connection (admin; one passkey)",
         "operationId": "repair_moves",
         "parameters": [
           {
@@ -6382,7 +6385,7 @@
         "tags": [
           "Environments"
         ],
-        "summary": "Delete an org Environment, with its overlays, grants, secrets and cloud identities when asked",
+        "summary": "Delete an org Environment, and what belongs to it when asked",
         "description": "Refused (409) while any Project holds an overlay or privilege grant in\nit (those are never dropped as a side effect), and while\nany Project holds a secret in it (git-bug 52964b4): a secret never\noutlives its Environment, and is never dropped as a side effect either.\nA cloud identity at one of its scopes holds it the same way. The\nrefusal's JSON body lists them, with a count per kind.\n\nWith `?cascade=true` the admin asks for them to go too (git-bug\na144fb1): every Project's overlay and privilege grant, deleted with the\nEnvironment and its eligibility in one transaction, and the\nEnvironment's secrets and cloud identities. Their stores cannot share\nthat transaction, so they are deleted first, under the Environment's\nname claim (no secret or identity write into the Environment can land\nmeanwhile). If a secret\ndelete or the transaction fails, the Environment stays, and a retry\ndeletes what is left. What was deleted, by name, is recorded on the\noperation's `op.completed` event in the OrgSecurityEventLog.",
         "operationId": "delete_org_environment",
         "parameters": [
@@ -6645,7 +6648,7 @@
         "tags": [
           "Environments"
         ],
-        "summary": "Duplicate an org Environment, its rules, eligibility, overlays, grants and secrets",
+        "summary": "Duplicate an org Environment with its rules, grants and secrets",
         "description": "Not copied, and listed in the answer: Policies that select the old\nEnvironment and not the new one, the Projects whose Pipelines name the\nold one (from Run history), the cloud identities defined for it, and\nthe Environment id cloud trust rules pin. Run history, approvals included, and the Cache stay with the old\nEnvironment, which is not changed.\n\nThe secret store is a separate store from the Environment's, so the two\ncannot share a transaction. The secrets are copied first; the\nEnvironment, its eligibility, overlays and grants are then created in\none transaction. If either step fails, the copied secrets are deleted, so\nno partial Environment is left. A crash between the two leaves only\nsecrets under a name no Environment has, which no Run can resolve and\nwhich a retry refuses (409) until an admin deletes them. The new name is\nclaimed throughout: a second Duplicate to it is refused (409) before it\nwrites anything, and so is a create of it by the Environment PUT, so no\nother Environment takes the name while this one's secrets are written.",
         "operationId": "duplicate_org_environment",
         "parameters": [
@@ -8951,7 +8954,8 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "List the open waits of the gates that name the calling plugin. Only a plugin's `scarab-api` token is accepted; another org's list\nis a 404. The query reads current state, so a restarted plugin catches up\nwith nothing to replay.",
+        "summary": "List the gates waiting on the calling plugin",
+        "description": "List the open waits of the gates that name the calling plugin. Only a plugin's `scarab-api` token is accepted; another org's list\nis a 404. The query reads current state, so a restarted plugin catches up\nwith nothing to replay.",
         "operationId": "list_pending_gates",
         "parameters": [
           {
@@ -11234,7 +11238,7 @@
         "tags": [
           "Libraries"
         ],
-        "summary": "Trust a library source with forge credentials, the build sandbox or the registry credential",
+        "summary": "Trust a library source with credentials or the build sandbox",
         "operationId": "trust_library_source",
         "parameters": [
           {
@@ -12370,7 +12374,7 @@
         "tags": [
           "Auth & Identity"
         ],
-        "summary": "Allow or refuse apps on a person's computer (loopback redirects; step-up to allow)",
+        "summary": "Allow or refuse apps on a person's computer (step-up to allow)",
         "operationId": "put_loopback_redirects",
         "parameters": [
           {
@@ -18595,7 +18599,7 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "Check pasted text against the org's current secret values - names only, never values",
+        "summary": "Check pasted text against the org's secret values; answers names only",
         "operationId": "org_secret_match",
         "parameters": [
           {
@@ -19148,7 +19152,7 @@
         "tags": [
           "Auth & Identity"
         ],
-        "summary": "Change an org's Fork Run approval setting (admin; always-ask step-up to loosen it)",
+        "summary": "Change an org's Fork Run approval (admin; step-up to loosen it)",
         "operationId": "put_fork_run_approval",
         "parameters": [
           {
@@ -21001,7 +21005,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "A plugin's framed page: its static files, and its data calls with a frame session's token",
+        "summary": "A plugin's framed page: its static files and its data calls",
         "operationId": "plugin_frame",
         "parameters": [
           {
@@ -21178,7 +21182,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Call a plugin's endpoint at its readable address, with an OAuth token granted for it",
+        "summary": "Call a plugin's endpoint by its readable address, with an OAuth token for it",
         "operationId": "addressed_plugin_endpoint",
         "parameters": [
           {
@@ -21988,7 +21992,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "List the registered projects (what the dashboard's\nrepo cards render). Scoped: global roles see all; otherwise only orgs/\nprojects the caller's bindings grant Read on.",
+        "summary": "List the registered projects",
+        "description": "List the registered projects (what the dashboard's\nrepo cards render). Scoped: global roles see all; otherwise only orgs/\nprojects the caller's bindings grant Read on.",
         "operationId": "list_projects",
         "responses": {
           "200": {
@@ -22151,7 +22156,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "Dispatch a named repo pipeline at a ref. Authorized as a\nwrite (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline\nstill hits its Environment's protection rules at admission. Returns the new\nrun id (mirrors [`create_run`]); creates **no** run on any error.",
+        "summary": "Start a pipeline of a repository at a ref",
+        "description": "Dispatch a named repo pipeline at a ref. Authorized as a\nwrite (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline\nstill hits its Environment's protection rules at admission. Returns the new\nrun id (mirrors [`create_run`]); creates **no** run on any error.",
         "operationId": "dispatch",
         "parameters": [
           {
@@ -22319,7 +22325,7 @@
         "tags": [
           "Environments"
         ],
-        "summary": "The environments this project may deploy into, with baseline/overlay/effective rules",
+        "summary": "List the environments a project may deploy into, with their rules",
         "operationId": "list_environments",
         "parameters": [
           {
@@ -22611,7 +22617,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "The manually-dispatchable catalog at a ref. Resolves `ref` to a\nconcrete commit (echoed back), enumerates every `.scarab/*.{yaml,yml}` at it\n(direct children only — `.scarab/lib/**` is excluded, mirroring webhook\ndiscovery, and so is a file marked `kind: library`), and reports each\npipeline's `manual`/`api` opt-in from a\n**lightweight `on:`-only parse** (no `invoke:` pre-fetch, no full compile —\nthat cost is deferred to the on-selection interface read). A single file that\nfails to parse is flagged with an `error` rather than failing the whole list;\nan absent `.scarab/` yields an empty catalog, not an error. Read capability.",
+        "summary": "List the pipelines a person can start at a ref",
+        "description": "The manually-dispatchable catalog at a ref. Resolves `ref` to a\nconcrete commit (echoed back), enumerates every `.scarab/*.{yaml,yml}` at it\n(direct children only — `.scarab/lib/**` is excluded, mirroring webhook\ndiscovery, and so is a file marked `kind: library`), and reports each\npipeline's `manual`/`api` opt-in from a\n**lightweight `on:`-only parse** (no `invoke:` pre-fetch, no full compile —\nthat cost is deferred to the on-selection interface read). A single file that\nfails to parse is flagged with an `error` rather than failing the whole list;\nan absent `.scarab/` yields an empty catalog, not an error. Read capability.",
         "operationId": "list_pipelines",
         "parameters": [
           {
@@ -22681,7 +22688,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "The recent Runs of each pipeline of a repository, and the pipelines and\nrefs the caller used last. Read capability on the repository, as for its\nlist of Runs.",
+        "summary": "List the recent Runs of each pipeline of a repository",
+        "description": "The recent Runs of each pipeline of a repository, and the pipelines and\nrefs the caller used last. Read capability on the repository, as for its\nlist of Runs.",
         "operationId": "recent_runs",
         "parameters": [
           {
@@ -22751,7 +22759,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "The compiled, typed launch-parameter schema for one selected pipeline\n— the on-selection describe. Resolves `ref` to a concrete\ncommit (echoed back), reads the named pipeline there, and **fully compiles**\nit (reusing the shared [`prefetch_libs_and_compile`] — this is where the\nlib-prefetch cost is justified), returning `interface.inputs` as typed\n[`ParamSpec`](scarab_pipeline::ParamSpec)s. The inputs are a pure function of\nthe compiled IR — the same path dispatch rides, no parallel parser — so a\ncompile error surfaces as a structured 4xx (never a 500), identical to\ndispatch. Read capability.",
+        "summary": "Get a pipeline's launch parameters",
+        "description": "The compiled, typed launch-parameter schema for one selected pipeline\n— the on-selection describe. Resolves `ref` to a concrete\ncommit (echoed back), reads the named pipeline there, and **fully compiles**\nit (reusing the shared [`prefetch_libs_and_compile`] — this is where the\nlib-prefetch cost is justified), returning `interface.inputs` as typed\n[`ParamSpec`](scarab_pipeline::ParamSpec)s. The inputs are a pure function of\nthe compiled IR — the same path dispatch rides, no parallel parser — so a\ncompile error surfaces as a structured 4xx (never a 500), identical to\ndispatch. Read capability.",
         "operationId": "pipeline_interface",
         "parameters": [
           {
@@ -22854,7 +22863,8 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "`GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a\nsearchable ref picker, backed by the repo's `ForgeConnection`.\n`q`, when set, is a case-insensitive substring the ref name must contain\n(applied by the adapter, since neither forge's list API takes a search\nparam). Branches sort before tags, each group name-ascending, so the picker\norder is stable regardless of forge return order. Scoped to branches + tags.\nRead capability.",
+        "summary": "List a repository's branches and tags",
+        "description": "`GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a\nsearchable ref picker, backed by the repo's `ForgeConnection`.\n`q`, when set, is a case-insensitive substring the ref name must contain\n(applied by the adapter, since neither forge's list API takes a search\nparam). Branches sort before tags, each group name-ascending, so the picker\norder is stable regardless of forge return order. Scoped to branches + tags.\nRead capability.",
         "operationId": "list_refs",
         "parameters": [
           {
@@ -22996,7 +23006,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "A repo's most recent runs, newest first — the dashboard's per-repo\nhistory and pass/fail chart source. Scoped to the repo's tenant.",
+        "summary": "List a repository's recent runs",
+        "description": "A repo's most recent runs, newest first — the dashboard's per-repo\nhistory and pass/fail chart source. Scoped to the repo's tenant.",
         "operationId": "list_repo_runs",
         "parameters": [
           {
@@ -23848,7 +23859,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Download one artifact's bytes. Streams through the server (a\npresigned-URL fast path can replace this when the store backend supports\nsigning). Read at the run's tenant; immutable content. The bare name\nresolves to the latest SUCCESSFUL version; `?step=&attempt=`\npins an exact version.",
+        "summary": "Download an artifact",
+        "description": "Streams through the server (a\npresigned-URL fast path can replace this when the store backend supports\nsigning). Read at the run's tenant; immutable content. The bare name\nresolves to the latest SUCCESSFUL version; `?step=&attempt=`\npins an exact version.",
         "operationId": "download_artifact",
         "parameters": [
           {
@@ -23960,7 +23972,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Cancel a run: drive its non-terminal steps and the run to\n`Cancelled` durably and enqueue the Pod-teardown intent the driver\nexecutes (SIGTERM + grace via the backend). Idempotent — cancelling a\nterminal run is a 409; an unknown run is a 404.",
+        "summary": "Cancel a run",
+        "description": "Drive its non-terminal steps and the run to\n`Cancelled` durably and enqueue the Pod-teardown intent the driver\nexecutes (SIGTERM + grace via the backend). Idempotent — cancelling a\nterminal run is a 409; an unknown run is a 404.",
         "operationId": "cancel_run",
         "parameters": [
           {
@@ -24044,7 +24057,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Server-Sent-Events tail of the run's append-only event log — the status\ntimeline: RunCreated, transitions, attempt start/finish.",
+        "summary": "Follow a run's events",
+        "description": "Server-Sent-Events tail of the run's append-only event log — the status\ntimeline: RunCreated, transitions, attempt start/finish.",
         "operationId": "get_events",
         "parameters": [
           {
@@ -24089,8 +24103,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Approve a `manual` gate. The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).",
-        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and so is whoever started or\nreran the Run where the Environment's `self_approval` is `refuse` (403\n`self_approval_refused`). The approvals a 202\nlists are the approvers' only. When its approvers name a forge team, the\nforge is asked who is in it first, unless it was under a minute ago; while\nit does not say, nobody's approval counts through the team. Approvals that\ncomplete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
+        "summary": "Approve a manual gate",
+        "description": "The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).\n\nThe body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and so is whoever started or\nreran the Run where the Environment's `self_approval` is `refuse` (403\n`self_approval_refused`). The approvals a 202\nlists are the approvers' only. When its approvers name a forge team, the\nforge is asked who is in it first, unless it was under a minute ago; while\nit does not say, nobody's approval counts through the team. Approvals that\ncomplete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
         "operationId": "approve_gate",
         "parameters": [
           {
@@ -24240,7 +24254,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "**Ask anyway** on a gate that is Skipped by condition: re-arm it without\nits `skip_when` for the reach this starts, so it waits for a person, with\nits approvers, step-up and `gate.resolve` Policies (its `approve_when` is\nnot decided for that reach), and the Steps after it come back. Only a\n`manual` gate asks a person, so only one can be asked anyway. It adds a\nperson and grants nothing, so it is authorized as a Rerun is: recorded\nas a Rerun of the gate (a new Take) with who asked. In a Fork Run it\nre-arms the Fork Run approval gate too, as any Rerun does.",
+        "summary": "Ask a person anyway on a gate skipped by its condition",
+        "description": "**Ask anyway** on a gate that is Skipped by condition: re-arm it without\nits `skip_when` for the reach this starts, so it waits for a person, with\nits approvers, step-up and `gate.resolve` Policies (its `approve_when` is\nnot decided for that reach), and the Steps after it come back. Only a\n`manual` gate asks a person, so only one can be asked anyway. It adds a\nperson and grants nothing, so it is authorized as a Rerun is: recorded\nas a Rerun of the gate (a new Take) with who asked. In a Fork Run it\nre-arms the Fork Run approval gate too, as any Rerun does.",
         "operationId": "ask_anyway",
         "parameters": [
           {
@@ -24477,8 +24492,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token, in `x-scarab-gate-token`, is\n`sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, \"{run}:{step}\")>`,\nwhere `{step}` is the gate's authored step id even when the path names\nit by its key; verified in constant time, before the step is looked up;\nno per-gate storage. The endpoint is 404 when no token secret is\nconfigured, and only releases gates of kind `external` (manual gates\nstay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The body names the wait it answers (`attempt`) and `passed`; a wait no\nlonger open is 409 and changes nothing. `{\"passed\": false, \"reason\":\n\"…\", \"attempt\": \"…\"}` rejects the gate instead (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so\nit skips the Environment check.\nNo body, a body without `passed` or `attempt` (`null` included), or one\nwith a key other than `passed`, `reason` and `attempt`, is 400 and\nchanges nothing. Each of these is answered only after the token and the\ngate's kind are checked, so a caller without a valid token learns\nnothing new from them.",
+        "summary": "Release an external gate with its token",
+        "description": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token, in `x-scarab-gate-token`, is\n`sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, \"{run}:{step}\")>`,\nwhere `{step}` is the gate's authored step id even when the path names\nit by its key; verified in constant time, before the step is looked up;\nno per-gate storage. The endpoint is 404 when no token secret is\nconfigured, and only releases gates of kind `external` (manual gates\nstay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.\n\nThe body names the wait it answers (`attempt`) and `passed`; a wait no\nlonger open is 409 and changes nothing. `{\"passed\": false, \"reason\":\n\"…\", \"attempt\": \"…\"}` rejects the gate instead (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so\nit skips the Environment check.\nNo body, a body without `passed` or `attempt` (`null` included), or one\nwith a key other than `passed`, `reason` and `attempt`, is 400 and\nchanges nothing. Each of these is answered only after the token and the\ngate's kind are checked, so a caller without a valid token learns\nnothing new from them.",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -24595,7 +24610,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Server-Sent-Events of step **log bodies**: replays every\ncommitted chunk of every step and attempt (decompressed from the object\nstore, indexed by Postgres offsets) in batches of up to 256 KiB, then — while\nthe run is still going — polls the durable index for new chunks. A terminal\nrun yields the full log and closes. Events carry ids like the per-step\nroute, but this route takes no cursor and no tail.",
+        "summary": "Follow the logs of every step of a run",
+        "description": "Server-Sent-Events of step **log bodies**: replays every\ncommitted chunk of every step and attempt (decompressed from the object\nstore, indexed by Postgres offsets) in batches of up to 256 KiB, then — while\nthe run is still going — polls the durable index for new chunks. A terminal\nrun yields the full log and closes. Events carry ids like the per-step\nroute, but this route takes no cursor and no tail.",
         "operationId": "get_logs",
         "parameters": [
           {
@@ -24704,7 +24720,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Download the file a Run took for its file input `name`. The bytes are\nread from the Run's own copy in the Data Depot (the tree root stored\nwhile the Run was created), never from the upload, and checked against\nthe SHA-256 and size the Run recorded. Read at the Run's tenant. Always\nan attachment: the file is untrusted and is never shown inline.",
+        "summary": "Download the file a Run took for a file input",
+        "description": "Download the file a Run took for its file input `name`. The bytes are\nread from the Run's own copy in the Data Depot (the tree root stored\nwhile the Run was created), never from the upload, and checked against\nthe SHA-256 and size the Run recorded. Read at the Run's tenant. Always\nan attachment: the file is untrusted and is never shown inline.",
         "operationId": "download_file_input",
         "parameters": [
           {
@@ -25050,7 +25067,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "The shared services of a run's **current Take**, name-ordered —\neach with its lifecycle status, for the run detail's Services panel beside the\nDAG. A shared service is not a DAG node, so it is never folded into the step\nlist. Read at the run's tenant. Empty when the pipeline declares no shared\nservices.",
+        "summary": "List a run's shared services",
+        "description": "The shared services of a run's **current Take**, name-ordered —\neach with its lifecycle status, for the run detail's Services panel beside the\nDAG. A shared service is not a DAG node, so it is never folded into the step\nlist. Read at the run's tenant. Empty when the pipeline declares no shared\nservices.",
         "operationId": "get_services",
         "parameters": [
           {
@@ -25117,7 +25135,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "SSE of ONE shared service's log output, the source for the\nrun detail's Services panel \"logs\" view. Best-effort, the SAME reliability\nclass and pipeline as step logs: replays committed chunks then\nlive-tails while the run is still going. `?take=` reads an older Take's\ninstance in isolation; absent = the current Take. Read at the run's tenant.",
+        "summary": "Follow the logs of a shared service",
+        "description": "SSE of ONE shared service's log output, the source for the\nrun detail's Services panel \"logs\" view. Best-effort, the SAME reliability\nclass and pipeline as step logs: replays committed chunks then\nlive-tails while the run is still going. `?take=` reads an older Take's\ninstance in isolation; absent = the current Take. Read at the run's tenant.",
         "operationId": "get_service_logs",
         "parameters": [
           {
@@ -25225,7 +25244,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "One shared service instance's whole log as a plain-text download, streamed\nchunk by chunk from the object store (no tail, no cut), the counterpart of\nthe step raw route. `?take=` reads an older Take's instance; absent = the\ncurrent Take. Same authz as the SSE route. Read at the run's tenant.",
+        "summary": "Download the log of a shared service",
+        "description": "One shared service instance's whole log as a plain-text download, streamed\nchunk by chunk from the object store (no tail, no cut), the counterpart of\nthe step raw route. `?take=` reads an older Take's instance; absent = the\ncurrent Take. Same authz as the SSE route. Read at the run's tenant.",
         "operationId": "get_service_logs_raw",
         "parameters": [
           {
@@ -25325,8 +25345,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "**Pin** this run's Workspace Snapshots: keep them past the cold\ntier's retention TTL, so an investigation is not raced by the GC sweeper.",
-        "description": "The pin acts on the cold tier's **time** bound only. It says nothing about the\nwarm workspace service, which is bounded by space and evicts least-recently-\nused by design — a warm miss is slower, never wrong, so there is nothing there\nto protect. Idempotent; recorded with who pinned it and when.",
+        "summary": "Keep a run's workspace snapshots past their retention",
+        "description": "**Pin** this run's Workspace Snapshots: keep them past the cold\ntier's retention TTL, so an investigation is not raced by the GC sweeper.\n\nThe pin acts on the cold tier's **time** bound only. It says nothing about the\nwarm workspace service, which is bounded by space and evicts least-recently-\nused by design — a warm miss is slower, never wrong, so there is nothing there\nto protect. Idempotent; recorded with who pinned it and when.",
         "operationId": "pin_run_snapshots",
         "parameters": [
           {
@@ -25388,7 +25408,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Release the [pin](pin_run_snapshots), returning this run's Workspace Snapshots\nto the ordinary retention window. Idempotent.",
+        "summary": "Return a run's workspace snapshots to their retention",
+        "description": "Release the [pin](pin_run_snapshots), returning this run's Workspace Snapshots\nto the ordinary retention window. Idempotent.",
         "operationId": "unpin_run_snapshots",
         "parameters": [
           {
@@ -25486,7 +25507,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient, until the person may no longer hold it: that is checked again while\nthe shell is open. Disabled (404) unless an attacher is wired (k8s executor only).",
+        "summary": "Open a debug shell in a running step's Pod",
+        "description": "WebSocket: an interactive debug shell into a **running** step's Pod (the\ndebug surface). Gated behind `Administer` — exec is the most privileged\nsurface. Only a running step has a live Pod (they are `restartPolicy: Never`\nand gone once done), so a terminal/pending step is refused. Bridges the\nPod's TTY to the socket: client text/binary → shell stdin, shell output →\nclient, until the person may no longer hold it: that is checked again while\nthe shell is open. Disabled (404) unless an attacher is wired (k8s executor only).",
         "operationId": "attach_step",
         "parameters": [
           {
@@ -25564,7 +25586,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "An attempt's consumption map. Bare = the attempt behind the\nstep's current evidence; `?attempt=` = that attempt. Read at the run's\ntenant. Fetched lazily by the step pane's Outputs tab — deliberately NOT\npart of the polled run-status DTO.",
+        "summary": "What an attempt of a step consumed",
+        "description": "Bare = the attempt behind the\nstep's current evidence; `?attempt=` = that attempt. Read at the run's\ntenant. Fetched lazily by the step pane's Outputs tab — deliberately NOT\npart of the polled run-status DTO.",
         "operationId": "get_attempt_consumed",
         "parameters": [
           {
@@ -25645,7 +25668,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes, as it does when the person loses access. Disabled (404)\nunless a debug launcher is wired (k8s only).",
+        "summary": "Open a debug shell in a fresh Pod of a finished step",
+        "description": "WebSocket: reproduce a **finished** step in a fresh ephemeral Pod — its\nimage, its output workspace snapshot re-materialized at `/workspace` —\nrunning `sleep` so the operator can shell in and debug. The\nlive-attach surface needs a still-running step; this one works after the fact.\nGated behind `Administer`; the debug Pod is TTL-bounded and torn down when\nthe socket closes, as it does when the person loses access. Disabled (404)\nunless a debug launcher is wired (k8s only).",
         "operationId": "debug_pod_step",
         "parameters": [
           {
@@ -25726,7 +25750,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "SSE of ONE step's log bodies, the source for the run detail's\nper-step fold. Same machinery as the run-wide `/logs`, scoped to the step —\nand, with `?attempt=`, to a single attempt so a rerun's earlier (failed)\noutput can be read in isolation. Replays committed chunks in batches of up\nto 256 KiB, each `data` event with `id: <attempt_id>:<next_seq>`; resumes\nfrom `?from=` or `Last-Event-ID`; `?tail=` cuts the replay to the last bytes\nafter an `event: truncated` (`{\"skipped_bytes\",\"total_bytes\"}`). Live-tails\nonly when the run is still going AND the latest attempt is in scope\n(historical attempts are immutable). Read at the run's tenant.",
+        "summary": "Follow the logs of one step",
+        "description": "SSE of ONE step's log bodies, the source for the run detail's\nper-step fold. Same machinery as the run-wide `/logs`, scoped to the step —\nand, with `?attempt=`, to a single attempt so a rerun's earlier (failed)\noutput can be read in isolation. Replays committed chunks in batches of up\nto 256 KiB, each `data` event with `id: <attempt_id>:<next_seq>`; resumes\nfrom `?from=` or `Last-Event-ID`; `?tail=` cuts the replay to the last bytes\nafter an `event: truncated` (`{\"skipped_bytes\",\"total_bytes\"}`). Live-tails\nonly when the run is still going AND the latest attempt is in scope\n(historical attempts are immutable). Read at the run's tenant.",
         "operationId": "get_step_logs",
         "parameters": [
           {
@@ -25843,7 +25868,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "One try's whole log as a plain-text download, streamed chunk by chunk from\nthe object store (no tail, no cut). `?sidecar=` reads that sidecar's log for\nthe same try. Same authz as the SSE route. Read at the run's tenant.",
+        "summary": "Download the log of one try of a step",
+        "description": "One try's whole log as a plain-text download, streamed chunk by chunk from\nthe object store (no tail, no cut). `?sidecar=` reads that sidecar's log for\nthe same try. Same authz as the SSE route. Read at the run's tenant.",
         "operationId": "get_step_logs_raw",
         "parameters": [
           {
@@ -26025,7 +26051,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Rerun a step and its transitive descendants (smart invalidation) —\n**forks a new Take**. The target and every step depending on it are\nre-armed and re-run in dependency order; siblings and ancestors are left\nas-is. Rejected `409` if the target's dependencies have not all succeeded (it\ncould not run).",
+        "summary": "Rerun a step and the steps that depend on it",
+        "description": "Rerun a step and its transitive descendants (smart invalidation) —\n**forks a new Take**. The target and every step depending on it are\nre-armed and re-run in dependency order; siblings and ancestors are left\nas-is. Rejected `409` if the target's dependencies have not all succeeded (it\ncould not run).",
         "operationId": "rerun_step",
         "parameters": [
           {
@@ -26152,7 +26179,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Preview a rerun/retry of a step: the resolved scope, and whether expired\nWorkspace Snapshots widened it.",
+        "summary": "Preview a rerun or retry of a step",
+        "description": "Preview a rerun/retry of a step: the resolved scope, and whether expired\nWorkspace Snapshots widened it.",
         "operationId": "rerun_plan",
         "parameters": [
           {
@@ -26240,7 +26268,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "A step's named results. The read side of the results-ingest\nwrite path (`POST …/steps/{step}/results`): the Inspector's Results tab,\nand the source the Outputs view derives from. Bare = latest evidence;\n`?attempt=` = that attempt's immutable copy. Read at the run's\ntenant.",
+        "summary": "Get a step's named results",
+        "description": "The read side of the results-ingest\nwrite path (`POST …/steps/{step}/results`): the Inspector's Results tab,\nand the source the Outputs view derives from. Bare = latest evidence;\n`?attempt=` = that attempt's immutable copy. Read at the run's\ntenant.",
         "operationId": "get_step_results",
         "parameters": [
           {
@@ -26322,8 +26351,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Ingest a step's named results: the trusted per-Pod egress\nsidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped\ntoken, and the control plane persists them to `step_runs.results`. The\nuntrusted step never calls this — only the sidecar holds the token.",
-        "description": "404 when no token secret is configured; 401 on a bad/missing token; 400\nfor an over-large body (the reason recorded on the step) or one that is\nnot a JSON object; 404 for an unknown step; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
+        "summary": "Store a step's named results (sidecar only)",
+        "description": "Ingest a step's named results: the trusted per-Pod egress\nsidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped\ntoken, and the control plane persists them to `step_runs.results`. The\nuntrusted step never calls this — only the sidecar holds the token.\n\n404 when no token secret is configured; 401 on a bad/missing token; 400\nfor an over-large body (the reason recorded on the step) or one that is\nnot a JSON object; 404 for an unknown step; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
         "operationId": "ingest_step_results",
         "parameters": [
           {
@@ -26440,7 +26469,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Retry a **Failed** step — another Attempt **in the\ncurrent Take** (no fork). Re-arms the target and its dependent cascade;\nrejected `409` if the step is not Failed (use rerun instead).",
+        "summary": "Retry a failed step",
+        "description": "Retry a **Failed** step — another Attempt **in the\ncurrent Take** (no fork). Re-arms the target and its dependent cascade;\nrejected `409` if the step is not Failed (use rerun instead).",
         "operationId": "retry_step",
         "parameters": [
           {
@@ -26567,7 +26597,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "List a directory inside a step's output workspace snapshot. The\nlive Pod workspace is gone once the step ends (`restartPolicy: Never`); what\nsurvives is the content-addressed snapshot, walked read-only here. Read at\nthe run's tenant.",
+        "summary": "List a directory of a step's workspace snapshot",
+        "description": "List a directory inside a step's output workspace snapshot. The\nlive Pod workspace is gone once the step ends (`restartPolicy: Never`); what\nsurvives is the content-addressed snapshot, walked read-only here. Read at\nthe run's tenant.",
         "operationId": "list_workspace",
         "parameters": [
           {
@@ -26673,7 +26704,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Stream one file's bytes from a step's output workspace snapshot.\nRead at the run's tenant; immutable content.",
+        "summary": "Read a file of a step's workspace snapshot",
+        "description": "Stream one file's bytes from a step's output workspace snapshot.\nRead at the run's tenant; immutable content.",
         "operationId": "get_workspace_file",
         "parameters": [
           {
@@ -26787,7 +26819,7 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "List the secret **names** at a scope — never the values.",
+        "summary": "List the secret names at a scope, never the values",
         "operationId": "list_secrets",
         "parameters": [
           {
@@ -26867,8 +26899,8 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "Define (or overwrite) a secret at a scope. The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability. A repository's value for an\nEnvironment that the org has its own value of that name for needs it on the\nOrg.",
-        "description": "`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.\n\nA value of the org that some repositories have their own in front of is\nstored, and answered with their names (200), since their Runs do not get it.",
+        "summary": "Create or overwrite a secret at a scope",
+        "description": "The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability. A repository's value for an\nEnvironment that the org has its own value of that name for needs it on the\nOrg.\n\n`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.\n\nA value of the org that some repositories have their own in front of is\nstored, and answered with their names (200), since their Runs do not get it.",
         "operationId": "put_secret",
         "requestBody": {
           "content": {
@@ -26987,7 +27019,8 @@
         "tags": [
           "Secrets"
         ],
-        "summary": "Delete a secret at a scope. Idempotent. A repository's value that stands in\nfront of the org's own for the Environment needs Administer on the Org.",
+        "summary": "Delete a secret at a scope",
+        "description": "Idempotent. A repository's value that stands in\nfront of the org's own for the Environment needs Administer on the Org.",
         "operationId": "delete_secret",
         "parameters": [
           {
@@ -27716,7 +27749,7 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified); closes seven days after the upgrade",
+        "summary": "Forgejo webhooks at the old shared address (HMAC-verified)",
         "operationId": "forgejo_webhook",
         "requestBody": {
           "description": "the forge's delivery: a JSON object, signed as it was sent",

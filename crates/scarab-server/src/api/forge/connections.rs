@@ -376,7 +376,7 @@ pub(crate) async fn authorize_connection(
 #[utoipa::path(
     get,
     path = "/v1/connections",
-    summary = "Registered forge connections, how many repositories each has enabled, and their health",
+    summary = "List the forge connections, with their enabled repositories and health",
     params(("org" = Option<String>, Query, description = "only the connections serving this org")),
     responses(
         (status = 200, body = [ConnectionDto]),
@@ -626,7 +626,7 @@ fn preflight_unknown(
 #[utoipa::path(
     get,
     path = "/v1/connections/{id}/preflight",
-    summary = "Diff a connection's granted permissions and subscribed events against what Scarab needs",
+    summary = "Compare a connection's permissions and events with what Scarab needs",
     params(("id" = String, Path, description = "connection id")),
     responses(
         (status = 200, body = ConnectionPreflightDto),
@@ -771,7 +771,7 @@ impl From<&InstallationCheck> for ConnectionInstallationDto {
 #[utoipa::path(
     get,
     path = "/v1/connections/{id}/installation",
-    summary = "Ask GitHub whether the App a connection mints with reaches the connection's installation",
+    summary = "Ask GitHub whether a connection's App reaches its installation",
     params(("id" = String, Path, description = "connection id")),
     responses(
         (status = 200, body = ConnectionInstallationDto),
@@ -905,7 +905,7 @@ pub(crate) async fn github_app_info(
 #[utoipa::path(
     post,
     path = "/v1/connections/{id}/resync",
-    summary = "Report the repos the forge reaches that are not enabled, and move this org's Projects off connections that do not serve it",
+    summary = "Re-sync a connection's repositories",
     params(("id" = String, Path, description = "connection id")),
     responses(
         (status = 200, body = ResyncResultDto),

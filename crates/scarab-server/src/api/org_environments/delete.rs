@@ -232,7 +232,7 @@ async fn environment_holdings(
         ("env" = String, Path, description = "environment name"),
         DeleteOrgEnvironmentQuery
     ),
-    summary = "Delete an org Environment, with its overlays, grants, secrets and cloud identities when asked",
+    summary = "Delete an org Environment, and what belongs to it when asked",
     responses(
         (status = 204, description = "deleted"),
         (status = 403, description = "not an org admin, or no step-up"),
