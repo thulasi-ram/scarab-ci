@@ -1612,6 +1612,8 @@
 is not the Org&#39;s, or when an Org of that name already exists and is
 served by another forge or host, or by no connection at all: the same
 rule the installation delivery applies.</p>
+<p>When it was the last connection of the Org it served before, that Org loses
+the roles its forge gave, as when the connection is deleted.</p>
 </div><p class="access astro-d4xez5kb">Takes <a href="/scarab-ci/beta/reference/api/#authentication" class="astro-d4xez5kb">an API token or a signed-in session</a>.</p><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Path</h2><div class="api-fields astro-hvk65ij3"><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">id</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>Connection id</p>
 </div></div></div></section><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Body <small class="astro-d4xez5kb">application/json</small></h2><div class="api-fields astro-hvk65ij3"><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">org</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>The Org the connection is to serve: the forge owner whose
 repositories it binds.</p>

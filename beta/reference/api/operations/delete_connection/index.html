@@ -1621,6 +1621,12 @@ the one <code>github-app</code> handle, so deleting one installation must not pu
 the material out from under the others. The secret is removed only when
 no remaining connection references that handle.</li>
 </ol>
+<p>With an Org&#39;s last connection go the roles its forge gave there, each with
+a <code>forge_role.ended</code> event: nobody would notice any more when one of those
+people leaves the forge account. Roles an admin gave stay, and so do API
+tokens and places on approver lists and in groups, which do nothing while
+their person holds no role. <code>GET /v1/orgs/{org}/forge-roles</code> counts the
+people beforehand.</p>
 </div><p class="access astro-d4xez5kb">Takes <a href="/scarab-ci/beta/reference/api/#authentication" class="astro-d4xez5kb">an API token or a signed-in session</a>.</p><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Path</h2><div class="api-fields astro-hvk65ij3"><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">id</code><span class="type astro-hvk65ij3">string</span><span class="required astro-hvk65ij3">required</span></div><div class="about astro-hvk65ij3"><p>Connection id</p>
 </div></div></div></section><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Query</h2><div class="api-fields astro-hvk65ij3"><div class="field astro-hvk65ij3"><div class="astro-hvk65ij3"><code class="astro-hvk65ij3">unbind_repos</code><span class="type astro-hvk65ij3">boolean</span></div><div class="about astro-hvk65ij3"><p>Acknowledge that the connection&#39;s Projects are disabled with it; their settings are kept</p>
 </div></div></div></section><section class="astro-d4xez5kb"><h2 class="astro-d4xez5kb">Answer <small class="ok astro-d4xez5kb">204</small></h2><p>Connection deleted</p>
