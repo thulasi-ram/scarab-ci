@@ -502,6 +502,12 @@ pub trait ForgePort: Send + Sync {
         status: Status,
     ) -> Result<(), ForgeError>;
 
+    /// The id of the connection calls about `repo` go through, without asking
+    /// the forge. `None` (the default) when it is not known.
+    async fn connection_of(&self, _repo: &RepoRef) -> Option<String> {
+        None
+    }
+
     async fn create_deployment(&self, repo: &RepoRef, environment: &str) -> Result<(), ForgeError>;
 
     async fn post_comment(&self, repo: &RepoRef, issue: u64, body: &str) -> Result<(), ForgeError>;

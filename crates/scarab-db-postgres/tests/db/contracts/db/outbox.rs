@@ -25,6 +25,9 @@ async fn outbox_claim_and_poison_semantics(db: &dyn Db) {
         .await
         .unwrap();
     assert_eq!(db.outbox_depth().await.unwrap(), 1);
+    let kinds = ["post_status", "launch_step"];
+    let oldest = db.oldest_pending_outbox(&kinds).await.unwrap();
+    assert_eq!(oldest, Some(Timestamp(0)));
 
     // Claim hides the message from other drainers for the visibility window.
     let claimed = db.claim_outbox("a", None, 16, 60_000).await.unwrap();
@@ -40,6 +43,7 @@ async fn outbox_claim_and_poison_semantics(db: &dyn Db) {
     // Dispatched: never redelivered, gone from the backlog gauge.
     db.mark_dispatched(m1_id).await.unwrap();
     assert!(db.claim_outbox("b", None, 16, 0).await.unwrap().is_empty());
+    assert_eq!(db.oldest_pending_outbox(&kinds).await.unwrap(), None);
     assert_eq!(db.outbox_depth().await.unwrap(), 0);
 
     // An EXPIRED claim is redeliverable (the crashed-drainer case): claiming
@@ -372,7 +376,9 @@ fn indexes(plan: &serde_json::Value) -> Vec<&str> {
 /// pending messages of every kind.
 #[tokio::test]
 async fn the_pending_statements_read_the_pending_index() {
-    use scarab_db_postgres::sql::outbox::{CLAIM_OF_KIND, COUNT_PENDING, RUN_HAS_PENDING};
+    use scarab_db_postgres::sql::outbox::{
+        CLAIM_OF_KIND, COUNT_PENDING, OLDEST_PENDING, RUN_HAS_PENDING,
+    };
     const INDEX: &str = "outbox_pending_kind_idx";
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
@@ -405,6 +411,7 @@ async fn the_pending_statements_read_the_pending_index() {
         ("claim", CLAIM_OF_KIND, "('a', 16, 60000, 'launch_step')"),
         ("slot", RUN_HAS_PENDING, "('r1', '{launch_step}')"),
         ("count", COUNT_PENDING, ""),
+        ("oldest", OLDEST_PENDING, "('{launch_step,post_status}')"),
     ] {
         sqlx::raw_sql(&format!("PREPARE plan_{name} AS {sql}"))
             .execute(&mut *tx)
@@ -419,11 +426,15 @@ async fn the_pending_statements_read_the_pending_index() {
     // the test.
     tx.rollback().await.unwrap();
 
-    let [claim, slot, count] = &plans[..] else {
+    let [claim, slot, count, oldest] = &plans[..] else {
         unreachable!("one plan per statement")
     };
     assert_eq!(indexes(slot), [INDEX], "{slot:#}");
     assert_eq!(indexes(count), [INDEX], "{count:#}");
+    assert_eq!(indexes(oldest), [INDEX], "{oldest:#}");
+    let sorts =
+        |n: &&serde_json::Value| n["Node Type"].as_str().is_some_and(|t| t.contains("Sort"));
+    assert!(!nodes(oldest).iter().any(sorts), "{oldest:#}");
     for class in ["CTE fresh", "CTE lapsed"] {
         let scan = nodes(claim)
             .into_iter()

@@ -303,4 +303,13 @@ impl JournalStore for PostgresDb {
             .map_err(db_err)?;
         Ok(row.get::<i64, _>("n") as u64)
     }
+
+    async fn oldest_pending_outbox(&self, kinds: &[&str]) -> Result<Option<Timestamp>, DbError> {
+        let at: Option<i64> = sqlx::query_scalar(sql::outbox::OLDEST_PENDING)
+            .bind(kinds)
+            .fetch_one(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(at.map(Timestamp))
+    }
 }

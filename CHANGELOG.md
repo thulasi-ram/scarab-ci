@@ -150,6 +150,15 @@ release.yml uses that version's section as the GitHub Release text. See
   - `GET` and `OPTIONS` of `/v1/plugin-frames/` ask for no API token or session, as before, and the document now says so.
   - Bodies the document left out are in it: login, role bindings and their import, the OAuth consent and token requests, a plugin's endpoint, and webhooks.
 
+### Bug Fixes
+
+- **A forge that does not answer no longer holds up Runs.** The scheduler posted commit statuses itself, one after the other. When
+  a firewall dropped the packets to the forge, each post waited 10 seconds for a connection, and no Step started meanwhile, also in
+  repositories on another forge. Statuses are now posted beside the scheduler. A forge connection that does not answer one post gets
+  no other in that round, so the statuses for another connection wait at most 20 seconds for each one that does not answer. The new metric
+  `scarab_forge_status_oldest_seconds` says how long the oldest status has waited.
+  [Metrics](https://thulasi-ram.github.io/scarab-ci/usage/metrics/#the-server).
+
 ### Tests
 
 - **`just test e2e` restores a backup.** A new pass, `restore`, dumps the database, copies the bucket and starts both as a second
